@@ -2291,6 +2291,55 @@ void Interpreter::runCoreNds(Core &core) {
 #if NOODS_JIT && NOODS_JIT_BLOCKS
         const bool jitOn = Settings::armJit != 0;
 #endif
+#ifndef NOODS_NDS_DUAL_SLICE
+#define NOODS_NDS_DUAL_SLICE 128u
+#endif
+#if NOODS_JIT && NOODS_JIT_BLOCKS && NOODS_NDS_DUAL_SLICE > 0
+        ArmPpcJit::linkMode = 4u;
+        while (core.events.frontCycles > core.globalCycles) {
+            const uint32_t evTarget = core.events.frontCycles;
+            const uint32_t sliceEnd = std::min<uint32_t>(evTarget, core.globalCycles + (uint32_t)NOODS_NDS_DUAL_SLICE);
+            const uint32_t baseCycles = core.globalCycles;
+            if (!arm9.halted && arm9.cycles < sliceEnd) {
+                core.globalCycles = std::max<uint32_t>(baseCycles, arm9.cycles);
+                ArmPpcJit::linkEvTarget = sliceEnd;
+                while (core.globalCycles < sliceEnd && !arm9.halted && core.events.frontCycles == evTarget) {
+                    const uint32_t rem9 = sliceEnd - core.globalCycles;
+                    int c9 = 0;
+                    if (__builtin_expect(jitOn, 1))
+                        c9 = ArmPpcJit::fastDispatch(&arm9, &core, false, 0u, [&](bool) { return rem9; });
+                    if (__builtin_expect(c9 == 0, 0))
+                        c9 = arm9.runOpcode(rem9, rem9);
+                    if (!arm9.halted) {
+                        arm9.cycles = core.globalCycles + c9;
+                        core.globalCycles = arm9.cycles;
+                    }
+                }
+            }
+            const uint32_t evNow = core.events.frontCycles;
+            const uint32_t sliceEnd7 = std::min<uint32_t>(evNow, sliceEnd);
+            if (!arm7.halted && arm7.cycles < sliceEnd7) {
+                core.globalCycles = std::max<uint32_t>(baseCycles, arm7.cycles);
+                ArmPpcJit::linkEvTarget = sliceEnd7;
+                while (core.globalCycles < sliceEnd7 && !arm7.halted && core.events.frontCycles == evNow) {
+                    const uint32_t rem7 = (sliceEnd7 - core.globalCycles + 1u) >> 1;
+                    int c7 = 0;
+                    if (__builtin_expect(jitOn, 1))
+                        c7 = ArmPpcJit::fastDispatch(&arm7, &core, true, 1u, [&](bool) { return rem7; });
+                    if (__builtin_expect(c7 == 0, 0))
+                        c7 = arm7.runOpcode(rem7, rem7);
+                    if (!arm7.halted) {
+                        arm7.cycles = core.globalCycles + (c7 << 1);
+                        core.globalCycles = arm7.cycles;
+                    }
+                }
+            }
+            uint32_t nextCycles = std::min<uint32_t>(arm9.cycles, arm7.cycles);
+            if (nextCycles == 0xFFFFFFFFu || nextCycles > core.events.frontCycles)
+                nextCycles = core.events.frontCycles;
+            core.globalCycles = std::max<uint32_t>(baseCycles, nextCycles);
+        }
+#else
 #if NOODS_JIT && NOODS_JIT_BLOCKS
         ArmPpcJit::linkMode = 2u; // v1.120
 #endif
@@ -2301,8 +2350,6 @@ void Interpreter::runCoreNds(Core &core) {
 #endif
             if (core.globalCycles >= arm9.cycles) {
 #if NOODS_JIT && NOODS_JIT_BLOCKS
-                // v1.101: the remaining-cycle bounds are only needed by loop blocks and by the
-                // slow path, so they are computed lazily.
                 auto remIndep9 = [&]() -> uint32_t { return evTarget - core.globalCycles; };
                 auto remShared9 = [&]() -> uint32_t {
                     uint32_t safeEnd9 = arm7.halted ? evTarget : std::min<uint32_t>(evTarget, std::max<uint32_t>(core.globalCycles + 1u, arm7.cycles));
@@ -2345,6 +2392,7 @@ void Interpreter::runCoreNds(Core &core) {
             }
             core.globalCycles = std::min<uint32_t>(arm9.cycles, arm7.cycles);
         }
+#endif
 
 #if NOODS_NDS_TASK_PROFILE
         ndsCpuTicks += PPCGetTickCount() - cpuStart;
