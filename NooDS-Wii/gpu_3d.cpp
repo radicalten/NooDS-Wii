@@ -1231,6 +1231,12 @@ void Gpu3D::normalCmd(uint32_t param) {
         savedVertex.t = vertex.y >> 12;
     }
 
+    // Set the base vertex color; if no lights are enabled, skip the normal transform and lighting loop
+    if (!enabledLights) {
+        savedVertex.color = emissionColor;
+        return;
+    }
+
     // Input components are in [-4096, 4088], w=0. If all nine used
     // coefficients have magnitude < 131072, every three-product sum fits in
     // signed 32 bits (3*4096*131071 < INT32_MAX). The reference's fourth
@@ -1268,47 +1274,66 @@ void Gpu3D::normalCmd(uint32_t param) {
     normalVector = normalVector * direction;
 #endif
 
-    // Set the base vertex color
-    savedVertex.color = emissionColor;
+    // Calculate the vertex color, keeping RGB in registers across lights
+    int r = (emissionColor >> 0) & 0x3F;
+    int g = (emissionColor >> 6) & 0x3F;
+    int b = (emissionColor >> 12) & 0x3F;
 
-    // Calculate the vertex color
-    // This is a translation of the pseudocode from GBATEK to C++
+    const bool hasSpec = (specularColor != 0);
+    const bool hasDiff = (diffuseColor != 0);
+    const bool hasAmb  = (ambientColor != 0);
+    const int specR = (specularColor >> 0) & 0x3F, specG = (specularColor >> 6) & 0x3F, specB = (specularColor >> 12) & 0x3F;
+    const int diffR = (diffuseColor >> 0) & 0x3F,  diffG = (diffuseColor >> 6) & 0x3F,  diffB = (diffuseColor >> 12) & 0x3F;
+    const int ambR  = (ambientColor >> 0) & 0x3F,  ambG  = (ambientColor >> 6) & 0x3F,  ambB  = (ambientColor >> 12) & 0x3F;
+
     for (int i = 0; i < 4; i++) {
         if (enabledLights & BIT(i)) {
-            int diffuseLevel = -(lightVector[i] * normalVector);
-            if (diffuseLevel < (0 << 12)) diffuseLevel = (0 << 12);
-            if (diffuseLevel > (1 << 12)) diffuseLevel = (1 << 12);
+            const uint32_t lc = lightColor[i];
+            const int lr = (lc >> 0) & 0x3F;
+            const int lg = (lc >> 6) & 0x3F;
+            const int lb = (lc >> 12) & 0x3F;
 
-            int shininessLevel = -(halfVector[i] * normalVector);
-            if (shininessLevel < (0 << 12)) shininessLevel = (0 << 12);
-            if (shininessLevel > (1 << 12)) shininessLevel = (1 << 12);
-            shininessLevel = (shininessLevel * shininessLevel) >> 12;
+            if (hasSpec) {
+                int shininessLevel = -(halfVector[i] * normalVector);
+                if (shininessLevel > 0) {
+                    if (shininessLevel > (1 << 12)) shininessLevel = (1 << 12);
+                    shininessLevel = (shininessLevel * shininessLevel) >> 12;
+                    if (shininessEnabled) shininessLevel = shininess[shininessLevel >> 5] << 4;
+                    if (shininessLevel) {
+                        r += (specR * lr * shininessLevel) >> 18;
+                        g += (specG * lg * shininessLevel) >> 18;
+                        b += (specB * lb * shininessLevel) >> 18;
+                    }
+                } else if (shininessEnabled && shininess[0]) {
+                    const int s0 = shininess[0] << 4;
+                    r += (specR * lr * s0) >> 18;
+                    g += (specG * lg * s0) >> 18;
+                    b += (specB * lb * s0) >> 18;
+                }
+            }
 
-            if (shininessEnabled) shininessLevel = shininess[shininessLevel >> 5] << 4;
+            if (hasDiff) {
+                int diffuseLevel = -(lightVector[i] * normalVector);
+                if (diffuseLevel > 0) {
+                    if (diffuseLevel > (1 << 12)) diffuseLevel = (1 << 12);
+                    r += (diffR * lr * diffuseLevel) >> 18;
+                    g += (diffG * lg * diffuseLevel) >> 18;
+                    b += (diffB * lb * diffuseLevel) >> 18;
+                }
+            }
 
-            int r = (savedVertex.color >> 0) & 0x3F;
-            int g = (savedVertex.color >> 6) & 0x3F;
-            int b = (savedVertex.color >> 12) & 0x3F;
+            if (hasAmb) {
+                r += (ambR * lr) >> 6;
+                g += (ambG * lg) >> 6;
+                b += (ambB * lb) >> 6;
+            }
 
-            r += (((specularColor >> 0) & 0x3F) * ((lightColor[i] >> 0) & 0x3F) * shininessLevel) >> 18;
-            g += (((specularColor >> 6) & 0x3F) * ((lightColor[i] >> 6) & 0x3F) * shininessLevel) >> 18;
-            b += (((specularColor >> 12) & 0x3F) * ((lightColor[i] >> 12) & 0x3F) * shininessLevel) >> 18;
-
-            r += (((diffuseColor >> 0) & 0x3F) * ((lightColor[i] >> 0) & 0x3F) * diffuseLevel) >> 18;
-            g += (((diffuseColor >> 6) & 0x3F) * ((lightColor[i] >> 6) & 0x3F) * diffuseLevel) >> 18;
-            b += (((diffuseColor >> 12) & 0x3F) * ((lightColor[i] >> 12) & 0x3F) * diffuseLevel) >> 18;
-
-            r += ((ambientColor >> 0) & 0x3F) * ((lightColor[i] >> 0) & 0x3F) >> 6;
-            g += ((ambientColor >> 6) & 0x3F) * ((lightColor[i] >> 6) & 0x3F) >> 6;
-            b += ((ambientColor >> 12) & 0x3F) * ((lightColor[i] >> 12) & 0x3F) >> 6;
-
-            if (r < 0) r = 0; if (r > 0x3F) r = 0x3F;
-            if (g < 0) g = 0; if (g > 0x3F) g = 0x3F;
-            if (b < 0) b = 0; if (b > 0x3F) b = 0x3F;
-
-            savedVertex.color = (b << 12) | (g << 6) | r;
+            if (r > 0x3F) r = 0x3F;
+            if (g > 0x3F) g = 0x3F;
+            if (b > 0x3F) b = 0x3F;
         }
     }
+    savedVertex.color = (b << 12) | (g << 6) | r;
 }
 
 void Gpu3D::texCoordCmd(uint32_t param) {

@@ -500,9 +500,15 @@ void Memory::updateMap7(uint32_t start, uint32_t end) {
 }
 
 uint32_t g_vramGen = 1; // v1.111: bumped whenever texture memory may have changed
+uint32_t g_vramTex3DGen[4] = { 1, 1, 1, 1 };
+uint32_t g_vramPal3DGen[6] = { 1, 1, 1, 1, 1, 1 };
 
 void Memory::updateVram() {
     g_vramGen++;
+    uint8_t *prevTex3D[4];
+    uint8_t *prevPal3D[6];
+    memcpy(prevTex3D, tex3D, sizeof(tex3D));
+    memcpy(prevPal3D, pal3D, sizeof(pal3D));
     // Clear the previous VRAM mappings
     memset(engABg, 0, sizeof(engABg));
     memset(engBBg, 0, sizeof(engBBg));
@@ -767,6 +773,14 @@ void Memory::updateVram() {
             engBExtPal[4] = &vramI[0];
             break;
         }
+    }
+
+    // Bump only the 3D texture/palette slots whose mapping actually changed
+    for (int i = 0; i < 4; i++) {
+        if (tex3D[i] != prevTex3D[i]) g_vramTex3DGen[i]++;
+    }
+    for (int i = 0; i < 6; i++) {
+        if (pal3D[i] != prevPal3D[i]) g_vramPal3DGen[i]++;
     }
 
     // Update the memory maps at the VRAM locations
