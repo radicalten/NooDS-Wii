@@ -453,6 +453,10 @@ public:
         return (codeLineBits[(addr >> 11) & (CODE_LINE_WORDS - 1)] & (1u << ((addr >> 6) & 31u))) != 0;
     }
 
+    static inline bool pageHasCode(uint32_t page) {
+        return page < 0x8000u && (codeLineBits[page * 2u] | codeLineBits[page * 2u + 1u]) != 0u;
+    }
+
     // SMC & Memory map invalidation hooks
     static void invalidateAddr(bool arm7, uint32_t addr);
     static void invalidateRange(bool arm7, uint32_t startAddr, uint32_t endAddr);

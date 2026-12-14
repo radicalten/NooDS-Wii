@@ -344,6 +344,10 @@ void Memory::updateMap9(uint32_t start, uint32_t end, bool tcm) {
             if (core->cp15.dtcmCanWrite)
                 write = &dataTcm[(address - core->cp15.dtcmAddr) & 0x3FFF];
         }
+#if NOODS_JIT
+        if (tcm && write && ArmPpcJit::pageHasCode((uint32_t)(address >> 12)))
+            write = (uint8_t *)((uintptr_t)write | 1u);
+#endif
     }
 
     // For non-TCM updates, update the TCM map as well
@@ -386,7 +390,11 @@ void Memory::updateVramMaps() {
         for (uint32_t k = 0; k < 4; k++) {
             uint8_t *const ptr = base ? base + (k << 12) : nullptr;
             readMap9A[page + k] = ptr;
+#if NOODS_JIT
+            writeMap9A[page + k] = (ptr && ArmPpcJit::pageHasCode(page + k)) ? (uint8_t *)((uintptr_t)ptr | 1u) : ptr;
+#else
             writeMap9A[page + k] = ptr;
+#endif
             readMap9B[page + k] = ptr;
             writeMap9B[page + k] = ptr;
         }
@@ -395,7 +403,11 @@ void Memory::updateVramMaps() {
         VramMapping *mapping = &vram7[(address & 0x3FFFF) >> 17];
         uint8_t *const ptr = (mapping->count == 1) ? &mapping->mappings[0][address & 0x1FFFF] : nullptr;
         readMap7[address >> 12] = ptr;
+#if NOODS_JIT
+        writeMap7[address >> 12] = (ptr && ArmPpcJit::pageHasCode(address >> 12)) ? (uint8_t *)((uintptr_t)ptr | 1u) : ptr;
+#else
         writeMap7[address >> 12] = ptr;
+#endif
     }
     // as updateMap9 / updateMap7 do: refresh the opcode pointers, drop blocks compiled from here
     core->interpreter[0].getOpcode16();
@@ -490,6 +502,10 @@ void Memory::updateMap7(uint32_t start, uint32_t end) {
                 break;
             }
         }
+#if NOODS_JIT
+        if (write && ArmPpcJit::pageHasCode((uint32_t)(address >> 12)))
+            write = (uint8_t *)((uintptr_t)write | 1u);
+#endif
     }
 
     // Update the ARM7 opcode pointer in case it was remapped

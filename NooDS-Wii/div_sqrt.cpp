@@ -22,6 +22,11 @@
 
 void DivSqrt::saveState(FILE *file) {
     flushDiv();
+    updateSquareRoot();
+    if (sqrtDirty && !(sqrtCnt & 0x8000)) {
+        sqrtDirty = false;
+        squareRoot();
+    }
     // Write state data to the file
     fwrite(&divCnt, sizeof(divCnt), 1, file);
     fwrite(&divNumer, sizeof(divNumer), 1, file);
@@ -50,6 +55,7 @@ void DivSqrt::loadState(FILE *file) {
     fread(&sqrtReadyCycle, sizeof(sqrtReadyCycle), 1, file);
     if (!(sqrtCnt & 0x8000)) sqrtReadyCycle = 0;
     divDirty = false;
+    sqrtDirty = (sqrtCnt & 0x8000) != 0;
 }
 
 void DivSqrt::divide() {
@@ -159,12 +165,12 @@ void DivSqrt::updateSquareRoot() {
     if ((sqrtCnt & 0x8000) &&
         (int32_t)(core->globalCycles - sqrtReadyCycle) >= 0) {
         sqrtCnt &= (uint16_t)~0x8000;
-        squareRoot();
     }
 }
 
 void DivSqrt::scheduleSquareRoot() {
     sqrtCnt |= 0x8000;
+    sqrtDirty = true;
     sqrtReadyCycle = core->globalCycles + 26;
 }
 
@@ -175,6 +181,10 @@ uint16_t DivSqrt::readSqrtCnt() {
 
 uint32_t DivSqrt::readSqrtResult() {
     updateSquareRoot();
+    if (sqrtDirty && !(sqrtCnt & 0x8000)) {
+        sqrtDirty = false;
+        squareRoot();
+    }
     return sqrtResult;
 }
 
