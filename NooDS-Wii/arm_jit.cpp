@@ -423,7 +423,7 @@ static inline bool isNativeLoadArm(bool arm7, uint32_t op) {
             if (rn == 15) return false;
             if ((op & (1u << 4)) != 0) return false;
             if ((op & 0xFu) == 15u) return false;
-            if (((op >> 5) & 3u) != 0u) return false;    // only LSL-scaled register offsets
+            if (((op >> 5) & 3u) == 3u && ((op >> 7) & 0x1Fu) == 0u) return false; // exclude RRX
         }
         return true;
     }
@@ -440,8 +440,8 @@ static inline bool isNativeLoadArm(bool arm7, uint32_t op) {
 
 // Native STR / STRB / STRH, pre- or post-indexed, immediate or LSL register offsets, unconditional, Rn/Rd != PC.
 // Excludes P=0, W=1 (unprivileged STRT/STRBT) so privilege-override instructions stay in the interpreter.
-static inline bool isNativeStoreArm(uint32_t op) {
-    if ((op >> 28) != 0xEu) return false;
+static inline bool isNativeStoreArm(bool arm7, uint32_t op) {
+    if (arm7 ? ((op >> 28) != 0xEu) : ((op >> 28) == 0xFu)) return false;
     if ((op & (1u << 20)) != 0) return false;            // L = 0 (store)
     if (((op >> 16) & 0xFu) == 15u) return false;
     if (((op >> 12) & 0xFu) == 15u) return false;
@@ -452,7 +452,7 @@ static inline bool isNativeStoreArm(uint32_t op) {
         if ((op & (1u << 25)) != 0) {
             if ((op & (1u << 4)) != 0) return false;
             if ((op & 0xFu) == 15u) return false;
-            if (((op >> 5) & 3u) != 0u) return false;
+            if (((op >> 5) & 3u) == 3u && ((op >> 7) & 0x1Fu) == 0u) return false; // exclude RRX
         }
         return true;
     }
@@ -531,20 +531,37 @@ static inline bool isNativePushPopThumb(uint16_t op) {
 static inline bool isPcDestLoadTerminatorArm(bool arm7, uint32_t op) {
     (void)arm7;
     if ((op >> 28) == 0xFu) return false;
+    // LDM ... PC (S=0, L=1, R15 in mask) OR conditional LDM/STM (S=0, cond != AL, no R15)
+    if ((op & 0x0E400000u) == 0x08000000u) {
+        const uint16_t mask = (uint16_t)(op & 0xFFFFu);
+        if (mask == 0u) return false;
+        const uint8_t rn = (uint8_t)((op >> 16) & 0xFu);
+        if (rn == 15u) return false;
+        if ((op & (1u << 21)) != 0u && (mask & (1u << rn)) != 0u) return false;
+        const bool isLoad = (op & (1u << 20)) != 0u;
+        if (isLoad && (mask & (1u << 15)) != 0u) return true; // LDM ... PC
+        if ((op >> 28) != 0xEu && (mask & (1u << 15)) == 0u) return true; // conditional LDM/STM (no PC)
+        return false;
+    }
     if (((op >> 12) & 0xFu) != 15u) return false;
     if ((op & (1u << 20)) == 0) return false;              // L (load)
-    if ((op & (1u << 24)) == 0) return false;              // P (pre-indexed only)
-    if (((op >> 16) & 0xFu) == 15u && (op & (1u << 21)) != 0) return false; // PC base with writeback
+    const bool pre = (op & (1u << 24)) != 0;
+    const bool wb  = (op & (1u << 21)) != 0;
+    const uint8_t rn = (uint8_t)((op >> 16) & 0xFu);
+    if (!pre && wb) return false;                          // LDRT / LDRBT
+    if (rn == 15u && (!pre || wb)) return false;           // PC base with post-index or writeback
     if ((op & 0x0C000000u) == 0x04000000u) {               // LDR / LDRB
         if ((op & (1u << 25)) != 0) {                      // register offset
+            if (rn == 15u) return false;
             if ((op & (1u << 4)) != 0) return false;
             if ((op & 0xFu) == 15u) return false;
-            if (((op >> 5) & 3u) != 0u) return false;      // only LSL-scaled register offsets
+            if (((op >> 5) & 3u) == 3u && ((op >> 7) & 0x1Fu) == 0u) return false; // exclude RRX      // only LSL-scaled register offsets
         }
         return true;
     }
     if ((op & 0x0E000090u) == 0x00000090u && (op & 0xF0u) == 0xB0u) { // LDRH only
         if ((op & (1u << 22)) == 0) {                      // register offset (unshifted)
+            if (rn == 15u) return false;
             if ((op & 0xF00u) != 0) return false;
             if ((op & 0xFu) == 15u) return false;
         }
@@ -2541,9 +2558,15 @@ void ArmPpcJit::emitLinkStub(Interpreter *cpu, bool thumb) {
         *p++ = lbz(R9, R9, lo(&core->cp15.mpuRestricted));
         *p++ = cmpwi(0, R9, 0);
         uint32_t *bNoMpu = p++;
+        *p++ = lis(R9, hi(&core->cp15.mpuFastPriv));
+        *p++ = lbz(R9, R9, lo(&core->cp15.mpuFastPriv));
+        *p++ = cmpwi(0, R9, 0); fail(1);
         *p++ = lwz(R9, R31, (int16_t)offsetof(Interpreter, cpsr));
         *p++ = andi_rc(R9, R9, 0x1F);
         *p++ = cmpwi(0, R9, 0x10); fail(1);  // user mode: dispatcher takes its slow path
+        *p++ = lis(R9, hi(&core->cp15.execOkPriv));
+        *p++ = lwz(R9, R9, lo(&core->cp15.execOkPriv));
+        *p++ = cmpwi(0, R9, 0); fail(1);
         *p++ = lis(R9, hi(&core->cp15.execOkPage));
         *p++ = lwz(R9, R9, lo(&core->cp15.execOkPage));
         *p++ = srwi(R0, R10, 12);
@@ -2699,13 +2722,21 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
     *p++ = lbz(R10, R7, 0);
     *p++ = cmpwi(0, R10, 0);
     uint32_t *const bNoMpu = p++;
+    emitLoadImm32(p, R7, (uint32_t)(uintptr_t)&core->cp15.mpuFastPriv);
+    *p++ = lbz(R10, R7, 0);
+    *p++ = cmpwi(0, R10, 0); fail(1);
     *p++ = andi_rc(R10, R9, 0x1F);
     *p++ = cmpwi(0, R10, 0x10); fail(1);
+    emitLoadImm32(p, R7, (uint32_t)(uintptr_t)&core->cp15.execOkPriv);
+    *p++ = lwz(R10, R7, 0);
+    *p++ = cmpwi(0, R10, 0);
+    uint32_t *const bPrivBad = p++;
     emitLoadImm32(p, R7, (uint32_t)(uintptr_t)&core->cp15.execOkPage);
     *p++ = lwz(R10, R7, 0);
     *p++ = srwi(R4, R5, 12);
     *p++ = cmpw(0, R10, R4);
     uint32_t *const bPageOk = p++;
+    *bPrivBad = beq((int16_t)((p - bPrivBad) * 4));
     // Another page than the last one checked: ask the same question the dispatcher asks
     // (linkMpuPage), then start over - the page now matches, or we leave.
     *p++ = mr(R28, R3);
@@ -2761,6 +2792,7 @@ int ArmPpcJit::linkMpuPage(Interpreter *cpu, uint32_t page) {
     Cp15 &c = cpu->core->cp15;
     if (!c.mpuFastPriv || !(c.getPagePerm(page) & 0x04)) return 0;
     c.execOkPage = page;
+    c.execOkPriv = 1;
     return 1;
 }
 
@@ -3242,17 +3274,10 @@ bool ArmPpcJit::emitPcDestLoadTerminatorArm(uint32_t *&p, Interpreter *cpu, uint
     const uint8_t cond = (uint8_t)(opcode >> 28);
     if (cond == 0xFu) return false;
     if (!isPcDestLoadTerminatorArm(cpu->arm7, opcode)) return false;
-    const bool single = (opcode & 0x0C000000u) == 0x04000000u;
-    const bool isByte = single && (opcode & (1u << 22)) != 0;
-    const bool isHalf = !single;
-    const bool up = (opcode & (1u << 23)) != 0;
-    const bool wb = (opcode & (1u << 21)) != 0;
-    const bool immOff = single ? ((opcode & (1u << 25)) == 0) : ((opcode & (1u << 22)) != 0);
-    const uint8_t rn = (uint8_t)((opcode >> 16) & 0xF);
-    const uint8_t rm = (uint8_t)(opcode & 0xF);
-    const uint8_t shift = single ? (uint8_t)((opcode >> 7) & 0x1F) : 0;
-    const uint32_t imm = single ? (opcode & 0xFFFu) : (uint32_t)(((opcode >> 4) & 0xF0u) | (opcode & 0xFu));
 
+    const bool isBlockXfer = (opcode & 0x0E400000u) == 0x08000000u;
+    const bool isLdmPc = isBlockXfer && (opcode & (1u << 20)) != 0u && (opcode & (1u << 15)) != 0u;
+    const bool isCondPushPop = isBlockXfer && !isLdmPc;
     const uint32_t brAddr = instrPC + (uint32_t)totalDelta;
     const uint32_t r15Instr = brAddr + 8u;
     const int16_t offR15   = (int16_t)(offsetof(Interpreter, registersUsr) + 15 * 4);
@@ -3279,8 +3304,8 @@ bool ArmPpcJit::emitPcDestLoadTerminatorArm(uint32_t *&p, Interpreter *cpu, uint
     };
 
     // Forward branches into the interpreter-handler path (kind: 0 = beq, 1 = bne, 2 = blt, 3 = bgt)
-    uint32_t *slowFix[8];
-    uint8_t slowKind[8];
+    uint32_t *slowFix[10];
+    uint8_t slowKind[10];
     int slowCount = 0;
     auto fixSlow = [&](uint8_t kind) { slowFix[slowCount] = p++; slowKind[slowCount] = kind; slowCount++; };
 
@@ -3295,16 +3320,142 @@ bool ArmPpcJit::emitPcDestLoadTerminatorArm(uint32_t *&p, Interpreter *cpu, uint
         (void)okCond;
     }
 
-    // Effective address in R3; PC-relative bases use the compile-time instruction PC, never the runtime R15
+    if (isCondPushPop) {
+        // Set R15 to r15Instr before emitNativePushPop so slow path sees exact R15
+        emitLoadImm32(p, JitPpc::R5, r15Instr);
+        *p++ = JitPpc::stw(JitPpc::R5, JitPpc::R31, offR15);
+        int ppCycles = 0;
+        if (!emitNativePushPop(p, cpu, (uint16_t)(opcode & 0xFFFFu), (opcode & (1u << 20)) != 0u,
+                               opcode, false, ppCycles,
+                               (uint8_t)((opcode >> 16) & 0xFu), (opcode & (1u << 24)) != 0u,
+                               (opcode & (1u << 23)) != 0u, (opcode & (1u << 21)) != 0u)) {
+            return false;
+        }
+        *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R31, offPcDat);
+        if (totalDelta != 0) *p++ = JitPpc::addi(JitPpc::R4, JitPpc::R4, (int16_t)totalDelta);
+        *p++ = JitPpc::stw(JitPpc::R4, JitPpc::R31, offPcDat);
+        *p++ = JitPpc::addi(JitPpc::R5, JitPpc::R4, -4);
+        *p++ = JitPpc::lwbrx(JitPpc::R6, 0, JitPpc::R5);
+        *p++ = JitPpc::lwbrx(JitPpc::R7, 0, JitPpc::R4);
+        *p++ = JitPpc::stw(JitPpc::R6, JitPpc::R31, offPipe0);
+        *p++ = JitPpc::stw(JitPpc::R7, JitPpc::R31, offPipe1);
+        emitReturn(prefixCycles + ppCycles, false);
+    } else if (isLdmPc) {
+        const uint16_t regMask = (uint16_t)(opcode & 0xFFFFu);
+        const int m = __builtin_popcount((unsigned)regMask);
+        const uint8_t rn = (uint8_t)((opcode >> 16) & 0xFu);
+        const bool pre = (opcode & (1u << 24)) != 0;
+        const bool up  = (opcode & (1u << 23)) != 0;
+        const bool wb  = (opcode & (1u << 21)) != 0;
+        int32_t startDelta, wbFromStart;
+        if (up) {
+            startDelta  = pre ? 4 : 0;
+            wbFromStart = pre ? (4 * (m - 1)) : (4 * m);
+        } else {
+            startDelta  = pre ? (-4 * m) : (-4 * (m - 1));
+            wbFromStart = pre ? 0 : -4;
+        }
+        emitLoadGuestReg(p, JitPpc::R3, rn);
+        if (startDelta != 0) *p++ = JitPpc::addi(JitPpc::R3, JitPpc::R3, (int16_t)startDelta);
+        // Word-aligned and all m words within the same 4 KB page
+        *p++ = JitPpc::andi_rc(JitPpc::R0, JitPpc::R3, 3u);
+        fixSlow(1); // bne slow
+        if (m > 1) {
+            *p++ = JitPpc::addi(JitPpc::R4, JitPpc::R3, (int16_t)(4 * (m - 1)));
+            *p++ = JitPpc::xor_(JitPpc::R5, JitPpc::R3, JitPpc::R4);
+            *p++ = JitPpc::srwi(JitPpc::R5, JitPpc::R5, 12);
+            *p++ = JitPpc::cmpwi(0, JitPpc::R5, 0);
+            fixSlow(1); // bne slow
+        }
+        *p++ = JitPpc::rlwinm(JitPpc::R5, JitPpc::R3, 22, 10, 29);
+        emitLoadImm32(p, JitPpc::R4, (uint32_t)(uintptr_t)cpu->core + offReadMap);
+        *p++ = JitPpc::lwzx(JitPpc::R6, JitPpc::R4, JitPpc::R5);
+        *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
+        fixSlow(0); // beq slow
+        *p++ = JitPpc::rlwinm(JitPpc::R7, JitPpc::R3, 0, 20, 29);
+        *p++ = JitPpc::add(JitPpc::R7, JitPpc::R6, JitPpc::R7); // R7 = host ptr to word 0
+        // Peek loaded PC (last word) BEFORE modifying any guest registers!
+        if (m > 1) {
+            *p++ = JitPpc::addi(JitPpc::R9, JitPpc::R7, (int16_t)(4 * (m - 1)));
+            *p++ = JitPpc::lwbrx(JitPpc::R8, 0, JitPpc::R9);
+        } else {
+            *p++ = JitPpc::lwbrx(JitPpc::R8, 0, JitPpc::R7);
+        }
+        if (!cpu->arm7) {
+            // If ARM9 target is THUMB (bit 0 == 1), bail cleanly to interpreter before dirtying regs
+            *p++ = JitPpc::andi_rc(JitPpc::R10, JitPpc::R8, 1);
+            fixSlow(1);
+        }
+        // Check ARM target A = R8 & ~3 is mapped and clear of page ends
+        *p++ = JitPpc::rlwinm(JitPpc::R9, JitPpc::R8, 0, 0, 29);               // R9 = A
+        *p++ = JitPpc::rlwinm(JitPpc::R10, JitPpc::R9, 0, 20, 29);             // R10 = A & 0xFFC
+        *p++ = JitPpc::cmpwi(0, JitPpc::R10, 8);
+        fixSlow(2);
+        *p++ = JitPpc::cmplwi(0, JitPpc::R10, 0xFA0);
+        fixSlow(3);
+        *p++ = JitPpc::rlwinm(JitPpc::R5, JitPpc::R9, 22, 10, 29);
+        *p++ = JitPpc::lwzx(JitPpc::R6, JitPpc::R4, JitPpc::R5);               // R4 still holds readMap!
+        *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
+        fixSlow(0);
+
+        // Fast path committed: pop R0..R14, writeback Rn, refill pipeline, and dynamically link!
+        int slot = 0;
+        for (int reg = 0; reg < 15; reg++) {
+            if (!(regMask & (1u << reg))) continue;
+            if (slot > 0) *p++ = JitPpc::addi(JitPpc::R7, JitPpc::R7, 4);
+            *p++ = JitPpc::lwbrx(JitPpc::R8, 0, JitPpc::R7);
+            emitStoreGuestReg(p, JitPpc::R8, (uint8_t)reg);
+            slot++;
+        }
+        if (wb) {
+            if (wbFromStart != 0) *p++ = JitPpc::addi(JitPpc::R3, JitPpc::R3, (int16_t)wbFromStart);
+            emitStoreGuestReg(p, JitPpc::R3, rn);
+        }
+        *p++ = JitPpc::add(JitPpc::R7, JitPpc::R6, JitPpc::R10);
+        *p++ = JitPpc::lwbrx(JitPpc::R11, 0, JitPpc::R7);
+        *p++ = JitPpc::addi(JitPpc::R7, JitPpc::R7, 4);
+        *p++ = JitPpc::lwbrx(JitPpc::R12, 0, JitPpc::R7);
+        *p++ = JitPpc::stw(JitPpc::R11, JitPpc::R31, offPipe0);
+        *p++ = JitPpc::stw(JitPpc::R12, JitPpc::R31, offPipe1);
+        *p++ = JitPpc::stw(JitPpc::R7, JitPpc::R31, offPcDat);
+        *p++ = JitPpc::addi(JitPpc::R9, JitPpc::R9, 4);
+        *p++ = JitPpc::stw(JitPpc::R9, JitPpc::R31, offR15);
+        emitReturn(prefixCycles + m + 4, false);
+    } else {
+    const bool single = (opcode & 0x0C000000u) == 0x04000000u;
+    const bool isByte = single && (opcode & (1u << 22)) != 0;
+    const bool isHalf = !single;
+    const bool pre = (opcode & (1u << 24)) != 0;
+    const bool up = (opcode & (1u << 23)) != 0;
+    const bool wb = ((opcode & (1u << 21)) != 0) || !pre;
+    const bool immOff = single ? ((opcode & (1u << 25)) == 0) : ((opcode & (1u << 22)) != 0);
+    const uint8_t rn = (uint8_t)((opcode >> 16) & 0xF);
+    const uint8_t rm = (uint8_t)(opcode & 0xF);
+    const uint8_t shift = single ? (uint8_t)((opcode >> 7) & 0x1F) : 0;
+    const uint32_t imm = single ? (opcode & 0xFFFu) : (uint32_t)(((opcode >> 4) & 0xF0u) | (opcode & 0xFu));
+
+    // Effective address in R3 (and writeback address in R28 if wb); PC-relative bases use compile-time PC
     if (rn == 15) emitLoadImm32(p, JitPpc::R3, r15Instr);
     else emitLoadGuestReg(p, JitPpc::R3, rn);
-    if (immOff) {
-        if (imm != 0) *p++ = JitPpc::addi(JitPpc::R3, JitPpc::R3, (int16_t)(up ? (int32_t)imm : -(int32_t)imm));
+    if (pre) {
+        if (immOff) {
+            if (imm != 0) *p++ = JitPpc::addi(JitPpc::R3, JitPpc::R3, (int16_t)(up ? (int32_t)imm : -(int32_t)imm));
+        } else {
+            emitLoadGuestReg(p, JitPpc::R4, rm);
+            if (shift) *p++ = JitPpc::slwi(JitPpc::R4, JitPpc::R4, shift);
+            if (up) *p++ = JitPpc::add(JitPpc::R3, JitPpc::R3, JitPpc::R4);
+            else    *p++ = JitPpc::subf(JitPpc::R3, JitPpc::R4, JitPpc::R3);
+        }
+        if (wb) *p++ = JitPpc::mr(JitPpc::R28, JitPpc::R3);
     } else {
-        emitLoadGuestReg(p, JitPpc::R4, rm);
-        if (shift) *p++ = JitPpc::slwi(JitPpc::R4, JitPpc::R4, shift);
-        if (up) *p++ = JitPpc::add(JitPpc::R3, JitPpc::R3, JitPpc::R4);
-        else    *p++ = JitPpc::subf(JitPpc::R3, JitPpc::R4, JitPpc::R3);
+        if (immOff) {
+            *p++ = JitPpc::addi(JitPpc::R28, JitPpc::R3, (int16_t)(up ? (int32_t)imm : -(int32_t)imm));
+        } else {
+            emitLoadGuestReg(p, JitPpc::R4, rm);
+            if (shift) *p++ = JitPpc::slwi(JitPpc::R4, JitPpc::R4, shift);
+            if (up) *p++ = JitPpc::add(JitPpc::R28, JitPpc::R3, JitPpc::R4);
+            else    *p++ = JitPpc::subf(JitPpc::R28, JitPpc::R4, JitPpc::R3);
+        }
     }
 
     // Mapped read of the loaded value into R8 (same page-map fast path as emitNativeLoadArm)
@@ -3354,7 +3505,7 @@ bool ArmPpcJit::emitPcDestLoadTerminatorArm(uint32_t *&p, Interpreter *cpu, uint
     *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
     fixSlow(0);
 
-    if (wb) emitStoreGuestReg(p, JitPpc::R3, rn);                          // pre-index writeback (fast path only)
+    if (wb) emitStoreGuestReg(p, JitPpc::R28, rn);                         // pre/post-index writeback (fast path only)
 
     *p++ = JitPpc::add(JitPpc::R7, JitPpc::R6, JitPpc::R10);               // pointer to the word at A
     *p++ = JitPpc::lwbrx(JitPpc::R11, 0, JitPpc::R7);                      // pipeline[0]
@@ -3366,6 +3517,7 @@ bool ArmPpcJit::emitPcDestLoadTerminatorArm(uint32_t *&p, Interpreter *cpu, uint
     *p++ = JitPpc::addi(JitPpc::R9, JitPpc::R9, 4);                        // R15 = A + 4
     *p++ = JitPpc::stw(JitPpc::R9, JitPpc::R31, offR15);
     emitReturn(prefixCycles + 5, false);
+    }
 
     // Slow path: the interpreter handler performs the whole instruction (load, R15, THUMB bit, refill)
     uint32_t *slow = p;
@@ -3739,8 +3891,12 @@ bool ArmPpcJit::emitNativeLoadArm(uint32_t *&p, Interpreter *cpu, uint32_t opcod
             } else {
                 uint8_t rm = (uint8_t)(opcode & 0xF);
                 uint8_t sh = single ? (uint8_t)((opcode >> 7) & 0x1F) : (uint8_t)0;
+                uint8_t st = single ? (uint8_t)((opcode >> 5) & 3u) : (uint8_t)0;
                 uint8_t rmR = regOrLoad(p, rm, JitPpc::R4);
-                if (sh) { *p++ = JitPpc::slwi(JitPpc::R4, rmR, sh); rmR = JitPpc::R4; }
+                if (st == 0) { if (sh) { *p++ = JitPpc::slwi(JitPpc::R4, rmR, sh); rmR = JitPpc::R4; } }
+                else if (st == 1) { if (sh) *p++ = JitPpc::srwi(JitPpc::R4, rmR, sh); else *p++ = JitPpc::li(JitPpc::R4, 0); rmR = JitPpc::R4; }
+                else if (st == 2) { *p++ = JitPpc::srawi(JitPpc::R4, rmR, sh ? sh : 31); rmR = JitPpc::R4; }
+                else { *p++ = JitPpc::rotrwi(JitPpc::R4, rmR, sh); rmR = JitPpc::R4; }
                 if (up) *p++ = JitPpc::add(JitPpc::R3, rnR, rmR);
                 else    *p++ = JitPpc::subf(JitPpc::R3, rmR, rnR);
             }
@@ -3757,8 +3913,12 @@ bool ArmPpcJit::emitNativeLoadArm(uint32_t *&p, Interpreter *cpu, uint32_t opcod
             } else {
                 uint8_t rm = (uint8_t)(opcode & 0xF);
                 uint8_t sh = single ? (uint8_t)((opcode >> 7) & 0x1F) : (uint8_t)0;
+                uint8_t st = single ? (uint8_t)((opcode >> 5) & 3u) : (uint8_t)0;
                 uint8_t rmR = regOrLoad(p, rm, JitPpc::R4);
-                if (sh) { *p++ = JitPpc::slwi(JitPpc::R4, rmR, sh); rmR = JitPpc::R4; }
+                if (st == 0) { if (sh) { *p++ = JitPpc::slwi(JitPpc::R4, rmR, sh); rmR = JitPpc::R4; } }
+                else if (st == 1) { if (sh) *p++ = JitPpc::srwi(JitPpc::R4, rmR, sh); else *p++ = JitPpc::li(JitPpc::R4, 0); rmR = JitPpc::R4; }
+                else if (st == 2) { *p++ = JitPpc::srawi(JitPpc::R4, rmR, sh ? sh : 31); rmR = JitPpc::R4; }
+                else { *p++ = JitPpc::rotrwi(JitPpc::R4, rmR, sh); rmR = JitPpc::R4; }
                 if (up) *p++ = JitPpc::add(JitPpc::R28, rnR, rmR);
                 else    *p++ = JitPpc::subf(JitPpc::R28, rmR, rnR);
             }
@@ -3860,7 +4020,11 @@ bool ArmPpcJit::emitNativeStoreArm(uint32_t *&p, Interpreter *cpu, uint32_t opco
             else if (rnR != JitPpc::R3) *p++ = JitPpc::mr(JitPpc::R3, rnR);
         } else {
             uint8_t rmR = regOrLoad(p, rm, JitPpc::R4);
-            if (shift) { *p++ = JitPpc::slwi(JitPpc::R4, rmR, shift); rmR = JitPpc::R4; }
+            const uint8_t st = single ? (uint8_t)((opcode >> 5) & 3u) : (uint8_t)0;
+            if (st == 0) { if (shift) { *p++ = JitPpc::slwi(JitPpc::R4, rmR, shift); rmR = JitPpc::R4; } }
+            else if (st == 1) { if (shift) *p++ = JitPpc::srwi(JitPpc::R4, rmR, shift); else *p++ = JitPpc::li(JitPpc::R4, 0); rmR = JitPpc::R4; }
+            else if (st == 2) { *p++ = JitPpc::srawi(JitPpc::R4, rmR, shift ? shift : 31); rmR = JitPpc::R4; }
+            else { *p++ = JitPpc::rotrwi(JitPpc::R4, rmR, shift); rmR = JitPpc::R4; }
             if (up) *p++ = JitPpc::add(JitPpc::R3, rnR, rmR);
             else    *p++ = JitPpc::subf(JitPpc::R3, rmR, rnR);
         }
@@ -3871,7 +4035,11 @@ bool ArmPpcJit::emitNativeStoreArm(uint32_t *&p, Interpreter *cpu, uint32_t opco
             *p++ = JitPpc::addi(JitPpc::R28, rnR, (int16_t)(up ? (int32_t)imm : -(int32_t)imm));
         } else {
             uint8_t rmR = regOrLoad(p, rm, JitPpc::R4);
-            if (shift) { *p++ = JitPpc::slwi(JitPpc::R4, rmR, shift); rmR = JitPpc::R4; }
+            const uint8_t st = single ? (uint8_t)((opcode >> 5) & 3u) : (uint8_t)0;
+            if (st == 0) { if (shift) { *p++ = JitPpc::slwi(JitPpc::R4, rmR, shift); rmR = JitPpc::R4; } }
+            else if (st == 1) { if (shift) *p++ = JitPpc::srwi(JitPpc::R4, rmR, shift); else *p++ = JitPpc::li(JitPpc::R4, 0); rmR = JitPpc::R4; }
+            else if (st == 2) { *p++ = JitPpc::srawi(JitPpc::R4, rmR, shift ? shift : 31); rmR = JitPpc::R4; }
+            else { *p++ = JitPpc::rotrwi(JitPpc::R4, rmR, shift); rmR = JitPpc::R4; }
             if (up) *p++ = JitPpc::add(JitPpc::R28, rnR, rmR);
             else    *p++ = JitPpc::subf(JitPpc::R28, rmR, rnR);
         }
@@ -4431,7 +4599,7 @@ bool ArmPpcJit::emitNativeMsrCpsrRegArm(uint32_t *&p, Interpreter *cpu, uint32_t
 
 bool ArmPpcJit::emitNativeArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, int &outCycles, bool emitFlags) {
     if (isNativeLoadArm(cpu->arm7, opcode)) return emitNativeLoadArm(p, cpu, opcode, outCycles);
-    if (isNativeStoreArm(opcode)) return emitNativeStoreArm(p, cpu, opcode, outCycles);
+    if (isNativeStoreArm(cpu->arm7, opcode)) return emitNativeStoreArm(p, cpu, opcode, outCycles);
     if (isNativeSwpArm(opcode)) return emitNativeSwpArm(p, cpu, opcode, outCycles);
     if (isNativePushPopArm(opcode)) {
         return emitNativePushPop(p, cpu, (uint16_t)(opcode & 0xFFFFu), (opcode & (1u << 20)) != 0u, opcode, false, outCycles,
@@ -4628,12 +4796,56 @@ bool ArmPpcJit::emitNativeArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, i
         uint8_t rs = (uint8_t)((opcode >> 8) & 0xF);
         uint8_t shiftType = (uint8_t)((opcode >> 5) & 0x3);
         uint8_t rsReg = regOrLoad(p, rs, JitPpc::R6);
-        uint8_t rmReg = regOrLoad(p, rm, JitPpc::R5);
+        uint8_t rmReg = regOrLoad(p, rm, JitPpc::R8);
+        *p++ = JitPpc::rlwinm(JitPpc::R6, rsReg, 0, 24, 31);     // R6 = shift amount (Rs & 0xFF)
+        if (setFlags && logicalOp) {
+            hasShifterCarry = true;
+            carrySrcReg = JitPpc::R10;
+            carrySrcBit = 0;
+            uint8_t cr = cpsrOrLoad(p, JitPpc::R10);
+            *p++ = JitPpc::rlwinm(JitPpc::R10, cr, 3, 31, 31);   // R10 = old CPSR.C (used if R6 == 0)
+        }
         if (shiftType == 3) {
-            *p++ = JitPpc::neg(JitPpc::R6, rsReg);               // rotate left by -n (mod 32)
-            *p++ = JitPpc::rlwnm(JitPpc::R5, rmReg, JitPpc::R6, 0, 31);
+            *p++ = JitPpc::neg(JitPpc::R7, JitPpc::R6);          // rotate left by -n (mod 32)
+            *p++ = JitPpc::rlwnm(JitPpc::R5, rmReg, JitPpc::R7, 0, 31);
+            if (setFlags && logicalOp) {
+                *p++ = JitPpc::cmpwi(1, JitPpc::R6, 0);
+                uint32_t *bZero = p++;
+                *p++ = JitPpc::srwi(JitPpc::R10, JitPpc::R5, 31);
+                *bZero = JitPpc::beq((int16_t)((p - bZero) * 4), 1);
+            }
         } else {
-            *p++ = JitPpc::rlwinm(JitPpc::R6, rsReg, 0, 24, 31);
+            if (setFlags && logicalOp) {
+                *p++ = JitPpc::cmpwi(1, JitPpc::R6, 0);
+                uint32_t *bZero = p++;
+                if (shiftType == 0) {
+                    *p++ = JitPpc::cmplwi(1, JitPpc::R6, 32);
+                    uint32_t *bGt = p++;
+                    *p++ = JitPpc::subfic(JitPpc::R7, JitPpc::R6, 32);
+                    *p++ = JitPpc::srw(JitPpc::R10, rmReg, JitPpc::R7);
+                    uint32_t *bDone = p++;
+                    *bGt = JitPpc::bgt((int16_t)((p - bGt) * 4), 1);
+                    *p++ = JitPpc::li(JitPpc::R10, 0);
+                    *bDone = JitPpc::b((int32_t)((p - bDone) * 4));
+                } else if (shiftType == 1) {
+                    *p++ = JitPpc::cmplwi(1, JitPpc::R6, 32);
+                    uint32_t *bGt = p++;
+                    *p++ = JitPpc::addi(JitPpc::R7, JitPpc::R6, -1);
+                    *p++ = JitPpc::srw(JitPpc::R10, rmReg, JitPpc::R7);
+                    uint32_t *bDone = p++;
+                    *bGt = JitPpc::bgt((int16_t)((p - bGt) * 4), 1);
+                    *p++ = JitPpc::li(JitPpc::R10, 0);
+                    *bDone = JitPpc::b((int32_t)((p - bDone) * 4));
+                } else {
+                    *p++ = JitPpc::addi(JitPpc::R7, JitPpc::R6, -1);
+                    *p++ = JitPpc::cmplwi(1, JitPpc::R7, 31);
+                    uint32_t *bLe = p++;
+                    *p++ = JitPpc::li(JitPpc::R7, 31);
+                    *bLe = JitPpc::ble((int16_t)((p - bLe) * 4), 1);
+                    *p++ = JitPpc::srw(JitPpc::R10, rmReg, JitPpc::R7);
+                }
+                *bZero = JitPpc::beq((int16_t)((p - bZero) * 4), 1);
+            }
             *p++ = JitPpc::cmplwi(1, JitPpc::R6, 32);
             uint32_t *b = p++;
             *p++ = JitPpc::li(JitPpc::R6, 32);                   // slw/srw/sraw use 6 bits: 32 = "all out"
@@ -4859,7 +5071,7 @@ void *ArmPpcJit::compileStub(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
     s_emitInstrR15 = instrPC + (thumb ? 4u : 8u);
     bool memStub = thumb
         ? (isNativeLoadThumb((uint16_t)opcode) || isNativeStoreThumb((uint16_t)opcode) || isNativePushPopThumb((uint16_t)opcode))
-        : (isNativeLoadArm(cpu->arm7, opcode) || isNativeStoreArm(opcode) || isNativePushPopArm(opcode));
+        : (isNativeLoadArm(cpu->arm7, opcode) || isNativeStoreArm(cpu->arm7, opcode) || isNativePushPopArm(opcode));
     bool ok = !memStub && (thumb ? emitNativeThumb(p, cpu, (uint16_t)opcode, nativeCycles)
                                  : emitNativeArm(p, cpu, opcode, nativeCycles));
     if (ok) {
@@ -5038,23 +5250,20 @@ static inline bool canTranslateNativeThumb(bool arm7, uint16_t opcode) {
 // v1.113: ARM9 data processing with a register-specified shift (Rm shifted by Rs).
 // Logical S forms need the shifter carry and stay with the interpreter; so does any PC operand.
 static inline bool isRegShiftAluArm(bool arm7, uint32_t opcode) {
-    if (arm7) return false;
+    (void)arm7;
     if ((opcode & 0x0E000090u) != 0x00000010u) return false;
     if (((opcode >> 12) & 0xFu) == 15u || ((opcode >> 16) & 0xFu) == 15u ||
         ((opcode >> 8) & 0xFu) == 15u || (opcode & 0xFu) == 15u) return false;
     uint8_t aluOp = (uint8_t)((opcode >> 21) & 0xFu);
     bool s = (opcode & (1u << 20)) != 0;
     if (aluOp >= 0x8u && aluOp <= 0xBu && !s) return false;
-    if ((aluOp == 0x5u || aluOp == 0x6u || aluOp == 0x7u) && s) return false;
-    bool logical = (aluOp == 0x0 || aluOp == 0x1 || aluOp == 0x8 || aluOp == 0x9 || aluOp >= 0xC);
-    if (logical && s) return false;
     return true;
 }
 
 // ---------------------------------------------------------------------------
 static inline bool canTranslateNativeArm(bool arm7, uint32_t opcode) {
     if (isNativeLoadArm(arm7, opcode)) return true;
-    if (isNativeStoreArm(opcode)) return true;
+    if (isNativeStoreArm(arm7, opcode)) return true;
     if (isNativeSwpArm(opcode)) return true;
     if (isNativePushPopArm(opcode)) return true;
     if (isNativeMrcArm(arm7, opcode)) return true;
@@ -5106,8 +5315,7 @@ static inline bool isCondSafeArm(uint32_t opcode) {
     if (((opcode >> 12) & 0xFu) == 0xFu) return false;        // R15 destination
     bool isImm = (opcode & (1u << 25)) != 0;
     if (!isImm) {
-        if ((opcode & (1u << 4)) != 0) return false;          // multiply / swap / halfword group
-        if ((opcode & (1u << 7)) != 0) return false;          // register-specified shift => 2 cycles
+        if ((opcode & (1u << 4)) != 0) return false;          // multiply / swap / halfword / reg-shift
         uint8_t shiftType = (uint8_t)((opcode >> 5) & 0x3u);
         uint8_t shiftImm  = (uint8_t)((opcode >> 7) & 0x1Fu);
         if (shiftType == 3u && shiftImm == 0u) return false;  // RRX reads CPSR.C
@@ -5353,7 +5561,7 @@ static inline bool isAnyStoreOp(bool arm7, uint32_t op, bool thumb) {
     if (thumb) {
         return isNativeStoreThumb((uint16_t)op) || ((op & 0xFE00u) == 0xB400u && (op & 0x01FFu) != 0u);
     }
-    return isNativeStoreArm(op) || isNativeSwpArm(op) || (isNativePushPopArm(op) && (op & (1u << 20)) == 0u);
+    return isNativeStoreArm(arm7, op) || isNativeSwpArm(op) || (isNativePushPopArm(op) && (op & (1u << 20)) == 0u);
 }
 
 static inline uint32_t writtenGuestRegsMask(uint32_t op, bool thumb) {
@@ -5391,7 +5599,7 @@ static inline uint32_t writtenGuestRegsMask(uint32_t op, bool thumb) {
         if (op & (1u << 21)) w |= (1u << ((op >> 16) & 0xFu));
         return w;
     }
-    if (isNativeStoreArm(op)) {
+    if (isNativeStoreArm(false, op)) {
         bool pre = (op & (1u << 24)) != 0;
         bool wb = ((op & (1u << 21)) != 0) || !pre;
         return wb ? (1u << ((op >> 16) & 0xFu)) : 0u;
@@ -5429,7 +5637,7 @@ static inline uint32_t writtenGuestRegsMask(uint32_t op, bool thumb) {
 bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode0, bool thumb, BlockEntry &entry) {
     g_evCnt[5]++;
     s_psrCpu = cpu;
-    s_linkOn = NOODS_BLOCK_LINK && !NOODS_MPU_PURE_JIT && !cpu->core->dsiMode; // v1.119, v1.120
+    s_linkOn = NOODS_BLOCK_LINK && !cpu->core->dsiMode && (cpu->arm7 || !cpu->core->cp15.mpuRestricted || (cpu->core->cp15.mpuFastPriv && cpu->isPrivileged()));
     s_linkBudget = s_linkOn ? NOODS_LINK_BUDGET : 0;
     s_linkBlockPC = instrPC;
     int cpuIdx = cpu->arm7 ? 1 : 0;
@@ -5535,6 +5743,7 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
                 opList[count++] = opM;
                 continue;
             }
+
 #endif
             break;
         }
@@ -6646,7 +6855,7 @@ int ArmPpcJit::executeArmCore(Interpreter *cpu, uint32_t opcode, bool *outPure, 
     const bool headBranch = isBranchHeadArm(cpu->arm7, opcode);
     const bool headPushPop = isNativePushPopArm(opcode);
     const bool headMrc = isNativeMrcArm(cpu->arm7, opcode) || isNativeMcrNopArm(cpu->arm7, opcode);
-    if ((opcode & 0x08000000u) != 0 && !headBranch && !headPushPop && !headMrc) {
+    if ((opcode & 0x08000000u) != 0 && !headBranch && !headPushPop && !headMrc && !isPcDestLoadTerminatorArm(cpu->arm7, opcode)) {
         if (!cpu->arm7 && (opcode & 0x0F000010u) == 0x0E000010u) {
             JIT_STAT(stats.cp15Exits[0]++);
         } else {
