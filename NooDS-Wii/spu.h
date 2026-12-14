@@ -54,6 +54,8 @@ public:
     void runSample();
     void gbaFifoTimer(int timer);
     void wakeSpuSchedule();
+    void syncNdsSpu();
+    void wakeNdsSpu();
 
     // GBA register accessors
     uint8_t  readGbaSoundCntL(int channel);
@@ -66,10 +68,10 @@ public:
     uint8_t  readGbaWaveRam(int index);
 
     // NDS register accessors
-    uint32_t readSoundCnt(int channel)    { return soundCnt[channel]; }
+    uint32_t readSoundCnt(int channel)    { if (enabled & (1u << channel)) syncNdsSpu(); return soundCnt[channel]; }
     uint16_t readMainSoundCnt()           { return mainSoundCnt;      }
     uint16_t readSoundBias()              { return soundBias;          }
-    uint8_t  readSndCapCnt(int channel)   { return sndCapCnt[channel]; }
+    uint8_t  readSndCapCnt(int channel)   { if (sndCapCnt[channel] & 0x80u) syncNdsSpu(); return sndCapCnt[channel]; }
     uint32_t readSndCapDad(int channel)   { return sndCapDad[channel]; }
 
     // GBA register writers
@@ -157,6 +159,8 @@ private:
     int8_t   gbaSampleA = 0, gbaSampleB = 0;
     uint32_t spuSilentNextCycle   = 0;
     uint32_t spuSilentBatch       = 1;
+    uint32_t ndsBatchStartCycle   = 0;
+    uint32_t ndsBatchCount        = 1;
 
     uint16_t enabled              = 0;
 
@@ -196,5 +200,8 @@ private:
     uint16_t sndCapLen[2]      = {};
 
     void pushSample(int16_t sampleLeft, int16_t sampleRight);
+    void pushSamplesBatch(const uint32_t *packed, uint32_t count);
+    void mixNdsSamples(uint32_t count);
+    void mixNdsSamplesWithCapture(uint32_t count);
     void startChannel(int channel);
 };
