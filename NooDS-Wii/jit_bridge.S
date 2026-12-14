@@ -59,11 +59,21 @@
     .align 4
     .globl jit_enter
     .type jit_enter, @function
+#if defined(NOODS_JIT_REGCACHE) && NOODS_JIT_REGCACHE
+#define JIT_BRIDGE_FRAME 64
+#define JIT_BRIDGE_LR    68
+#define JIT_BRIDGE_FIRST 20
+#else
+#define JIT_BRIDGE_FRAME 32
+#define JIT_BRIDGE_LR    36
+#define JIT_BRIDGE_FIRST 28
+#endif
+
 jit_enter:
-    stwu    1, -32(1)
+    stwu    1, -JIT_BRIDGE_FRAME(1)
     mflr    0
-    stw     0, 36(1)
-    stmw    28, 16(1)
+    stw     0, JIT_BRIDGE_LR(1)
+    stmw    JIT_BRIDGE_FIRST, 16(1)
     mr      31, 4
     mr      30, 5
     mtctr   3
@@ -74,9 +84,9 @@ jit_enter:
     .globl jit_exit
     .type jit_exit, @function
 jit_exit:
-    lmw     28, 16(1)
-    lwz     0, 36(1)
+    lmw     JIT_BRIDGE_FIRST, 16(1)
+    lwz     0, JIT_BRIDGE_LR(1)
     mtlr    0
-    addi    1, 1, 32
+    addi    1, 1, JIT_BRIDGE_FRAME
     blr
     .size jit_exit, .-jit_exit
