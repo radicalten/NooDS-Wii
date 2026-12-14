@@ -1359,7 +1359,7 @@ static sptr EmulatorThreadMain(void* /*arg*/) {
             uint32_t *const frameTarget = directFrame ? emuBuffer : tempBuffer;
             bool gotFrame;
             if (texFrame) {
-                struct TexSlotGen { void *buf; uint32_t topGen; uint32_t botGen; };
+                struct TexSlotGen { void *buf; uint32_t topGen; uint32_t botGen; uint32_t topStrips[48]; uint32_t botStrips[48]; };
                 static TexSlotGen s_texSlots[3] = {};
                 static Core *s_texLastCore = nullptr;
                 if (s_texLastCore != ndsCore) {
@@ -1379,7 +1379,9 @@ static sptr EmulatorThreadMain(void* /*arg*/) {
                 uint8_t *const tTop = (uint8_t*)emuBuffer;
                 uint8_t *const tBot = (uint8_t*)(emuBuffer + NDS_SCREEN_WIDTH * NDS_SCREEN_HEIGHT);
                 bool topDirty = true, botDirty = true;
-                gotFrame = ndsCore->gpu.getFrameTex565(tTop, tBot, &slot->topGen, &slot->botGen, &topDirty, &botDirty);
+                uint32_t topRange = 48u, botRange = 48u;
+                gotFrame = ndsCore->gpu.getFrameTex565(tTop, tBot, &slot->topGen, &slot->botGen, &topDirty, &botDirty,
+                                                       slot->topStrips, slot->botStrips, &topRange, &botRange);
                 if (gotFrame) {
                     // one bit that changes when a screen updates, so a texture cache keyed on
                     // content (Dolphin) never mistakes a new frame for the old one
@@ -1387,11 +1389,15 @@ static sptr EmulatorThreadMain(void* /*arg*/) {
                     gen++;
                     if (topDirty) {
                         tTop[1] = (tTop[1] & ~1) | (gen & 1);
-                        DCFlushRange(tTop, NDS_SCREEN_WIDTH * NDS_SCREEN_HEIGHT * 2);
+                        const uint32_t s0 = topRange >> 16, s1 = topRange & 0xFFFFu;
+                        if (s0 > 0) DCFlushRange(tTop, 32);
+                        DCFlushRange(tTop + s0 * 2048u, (s1 - s0) * 2048u);
                     }
                     if (botDirty) {
                         tBot[1] = (tBot[1] & ~1) | (gen & 1);
-                        DCFlushRange(tBot, NDS_SCREEN_WIDTH * NDS_SCREEN_HEIGHT * 2);
+                        const uint32_t s0 = botRange >> 16, s1 = botRange & 0xFFFFu;
+                        if (s0 > 0) DCFlushRange(tBot, 32);
+                        DCFlushRange(tBot + s0 * 2048u, (s1 - s0) * 2048u);
                     }
                 }
             } else {

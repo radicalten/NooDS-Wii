@@ -42,6 +42,7 @@ public:
 
     uint32_t *getFramebuffer() { return framebuffer; }
     uint32_t getFbGen() const { return fbGen; }
+    const uint32_t *getFbStripGen() const { return fbStripGen; }
     uint32_t *getRawLine() { return layers[0]; }
 
     uint32_t readDispCnt() { return dispCnt; }
@@ -168,6 +169,7 @@ private:
     LineCacheKey lineCacheKey[192] = {};
     bool lineCacheValid[192] = {};
     uint32_t fbGen = 1;
+    uint32_t fbStripGen[48] = {};
 
     struct Pre3DCacheKey {
         uint32_t dispCnt;
@@ -191,6 +193,12 @@ private:
     Pre3DCacheKey pre3dKey[192] = {};
     bool pre3dValid[192] = {};
     bool pre3dHasFront[192] = {};
+    bool pre3dOutPure2D[192] = {};
+    uint16_t pre3dOutBright[192] = {};
+    uint64_t pre3dSlot0Mask[192] = {};
+    uint32_t lastSeenSlot0Gen = 0;
+    bool recordingSlot0Mask = false;
+    uint64_t curSlot0Mask = 0;
     uint32_t *pre3dCache = nullptr; // [192 * 256] allocated only for Engine A (192 KB)
     uint8_t *pre3dFlags = nullptr;  // [192 * 256] bit0=front, bit1=canBlend
     void buildWindowMask(int line);

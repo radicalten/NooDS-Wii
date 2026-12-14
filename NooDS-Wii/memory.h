@@ -50,6 +50,25 @@ public:
     uint8_t oam[0x800] = {}; // 2KB OAM
     uint32_t oamGen = 1; // v1.123: bumped on every DS-side write to OAM (see Gpu2D::buildObjectLineDs)
     uint32_t vramBgGen[2] = { 1, 1 };
+    uint32_t vramBgOtherGen[2] = { 1, 1 };
+    uint32_t vramBgSlot0Gen = 1;
+    uint64_t engABgSlot0Dirty = 0;
+    FORCE_INLINE void markEngABgDirty(uint32_t addr, uint32_t len) {
+        vramBgGen[0]++;
+        const uint32_t off = addr & 0x7FFFFu;
+        if (off < 0x4000u) {
+            const uint32_t b0 = off >> 8;
+            const uint32_t endOff = off + len - 1u;
+            const uint32_t b1 = (endOff < 0x4000u) ? (endOff >> 8) : 63u;
+            uint64_t m = (~0ULL << b0);
+            if (b1 < 63u) m &= (1ULL << (b1 + 1u)) - 1ULL;
+            engABgSlot0Dirty |= m;
+            vramBgSlot0Gen++;
+            if (endOff >= 0x4000u) vramBgOtherGen[0]++;
+        } else {
+            vramBgOtherGen[0]++;
+        }
+    }
         uint32_t vramObjGen[2] = { 1, 1 }; // bumped on 2D BG/OBJ VRAM writes or VRAM bank remaps
     uint32_t palGen[2] = { 1, 1 };    // bumped on engine A/B palette writes
     uint32_t oamEngGen[2] = { 1, 1 }; // bumped on engine A/B OAM writes

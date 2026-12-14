@@ -50,6 +50,7 @@ public:
     void drawScanline(int line);
     uint32_t *getLine(int line);
     uint8_t getLineAlphaClass(int line) const { return hwFrame ? hwLineAlphaClass[line] : 2; }
+    bool isHwFrame() const { return hwFrame; }
 #if NOODS_V161_GX_OVERLAY
     void prepareGxOverlay();
 #endif
