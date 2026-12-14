@@ -412,6 +412,7 @@ int Gpu2D::buildObjectLineDs(int line) {
 
 void Gpu2D::drawGbaScanline(int line) {
     l1Needed = true;
+    layer0Empty = false;
     V180_PROFILE_SCOPE(1);
     V180_PROFILE_INC(13);
     // Clear layers with the backdrop (first palette index)
@@ -968,16 +969,18 @@ void Gpu2D::drawScanline(int line) {
 
     // v1.80: one active-object list and one current-line window mask.
     winMaskValid = false;
+    has3DTranslucent = false;
     if (dispCnt & BIT(12)) {
         objectLineCount = buildObjectLineDs(line);
         if (dispCnt & BIT(15)) drawObjects<0>(line, true);
         if (dispCnt & 0xE000) buildWindowMask(line);
-        drawObjects<0>(line, false);
+        if (objectLineCount > 0) drawObjects<0>(line, false);
     }
     else {
         objectLineCount = 0;
         if (dispCnt & 0xE000) buildWindowMask(line);
     }
+    layer0Empty = (objectLineCount == 0 && bgMode == 0);
 
     // v1.114: the second layer (the pixel underneath) is only ever read for alpha blending:
     // by a blend effect, under a 3D pixel, or under a semi-transparent object pixel. Objects
@@ -986,7 +989,7 @@ void Gpu2D::drawScanline(int line) {
     // per pixel instead of six.
     {
         bool need = (bldMode != 0) || (!noTargets2 && (dispCnt & BIT(3)) && (dispCnt & BIT(8)));
-        if (!need && !noTargets2 && (dispCnt & BIT(12))) {
+        if (!need && !noTargets2 && objectLineCount > 0) {
             uint32_t orBits = 0;
             for (int i = 0; i < 256; i++) orBits |= layers[0][i];
             need = (orBits & BIT(25)) != 0;
@@ -1095,10 +1098,14 @@ void Gpu2D::drawScanline(int line) {
     // convert the raw line and emit the framebuffer in one pass. This removes
     // both the per-pixel blend dispatch and the later 1 KB memcpy.
     if (bldMode == 0) {
-        uint32_t orBits = 0;
-        for (int i = 0; i < 256; i++)
-            orBits |= layers[0][i];
-        if (!(orBits & (BIT(25) | BIT(26)))) {
+        bool hasSpecial = false;
+        if (objectLineCount > 0 || ((dispCnt & BIT(3)) && (dispCnt & BIT(8)))) {
+            uint32_t orBits = 0;
+            for (int i = 0; i < 256; i++)
+                orBits |= layers[0][i];
+            hasSpecial = (orBits & (BIT(25) | BIT(26))) != 0;
+        }
+        if (!hasSpecial) {
             if (dispMode == 1) {
                 uint32_t *dst = &framebuffer[line * 256];
                 if (!rawNeeded) {
@@ -1116,6 +1123,69 @@ void Gpu2D::drawScanline(int line) {
                 layers[0][i] = rgb5ToRgb6(layers[0][i]);
             goto copy_display_mode;
         }
+    }
+
+    // Fast path for Mode 0/1 3D+2D compositing with no windows and only BG0/3D as 1st target
+    // (e.g. Gen 5 3D gameplay with bldCnt=0x0941): avoids blendBits loads on opaque 3D and
+    // ordinary 2D pixels, uses packed RB+G >> 6 3D alpha blending, and skips layers[0] writeback
+    // when display capture is inactive.
+    if (dispMode == 1 && !(dispCnt & 0xE000) && bldMode <= 1 &&
+        (dispCnt & BIT(3)) && (dispCnt & BIT(8)) && (bldCnt & 0x3E) == 0) {
+        uint32_t *const lineOut = &framebuffer[line * 256];
+        uint32_t *const l0 = layers[0];
+        const uint32_t *const l1 = layers[1];
+        const int8_t *const b1 = blendBits[1];
+        const int bc = bldCnt;
+        if (!has3DTranslucent && objectLineCount == 0) {
+            if (!rawNeeded) {
+                for (int i = 0; i < 256; i++) {
+                    const uint32_t px = l0[i];
+                    lineOut[i] = (px & BIT(26)) ? px : rgb5ToRgb6(px);
+                }
+            } else {
+                for (int i = 0; i < 256; i++) {
+                    const uint32_t px = l0[i];
+                    const uint32_t c = (px & BIT(26)) ? px : rgb5ToRgb6(px);
+                    l0[i] = c;
+                    lineOut[i] = c;
+                }
+            }
+            goto apply_master_bright;
+        }
+        const uint32_t eva2 = std::min((bldAlpha >> 0) & 0x1F, 16);
+        const uint32_t evb2 = std::min((bldAlpha >> 8) & 0x1F, 16);
+        const bool fastAlpha2 = (eva2 + evb2 <= 16);
+        for (int i = 0; i < 256; i++) {
+            uint32_t px = l0[i];
+            if (px & BIT(26)) {
+                if ((px & 0xFC0000u) != 0xFC0000u && (bc & BIT(8 + b1[i]))) {
+                    const uint32_t eva = ((px >> 18) & 0x3F) + 1;
+                    const uint32_t evb = 64 - eva;
+                    const uint32_t blend = rgb5ToRgb6(l1[i]);
+                    const uint32_t rb = ((px & 0x3F03Fu) * eva + (blend & 0x3F03Fu) * evb) >> 6;
+                    const uint32_t g  = ((px & 0xFC0u)   * eva + (blend & 0xFC0u)   * evb) >> 6;
+                    px = (rb & 0x3F03Fu) | (g & 0xFC0u);
+                }
+            } else {
+                px = rgb5ToRgb6(px);
+                if (__builtin_expect(px & BIT(25), 0) && (bc & BIT(8 + b1[i]))) {
+                    const uint32_t blend = (l1[i] & BIT(26)) ? l1[i] : rgb5ToRgb6(l1[i]);
+                    if (fastAlpha2) {
+                        const uint32_t rb = ((px & 0x3F03Fu) * eva2 + (blend & 0x3F03Fu) * evb2) >> 4;
+                        const uint32_t g  = ((px & 0xFC0u)   * eva2 + (blend & 0xFC0u)   * evb2) >> 4;
+                        px = (rb & 0x3F03Fu) | (g & 0xFC0u);
+                    } else {
+                        uint8_t r = std::min((((px >> 0) & 0x3F) * eva2 + ((blend >> 0) & 0x3F) * evb2) / 16, 63U);
+                        uint8_t g = std::min((((px >> 6) & 0x3F) * eva2 + ((blend >> 6) & 0x3F) * evb2) / 16, 63U);
+                        uint8_t b = std::min((((px >> 12) & 0x3F) * eva2 + ((blend >> 12) & 0x3F) * evb2) / 16, 63U);
+                        px = (b << 12) | (g << 6) | r;
+                    }
+                }
+            }
+            if (rawNeeded) l0[i] = px;
+            lineOut[i] = px;
+        }
+        goto apply_master_bright;
     }
 
     // v1.80: winMaskCache is already current for this line (built immediately
@@ -1136,14 +1206,14 @@ void Gpu2D::drawScanline(int line) {
             if (bc & BIT(8 + blendBits[1][i])) { // Below pixel is blendable
                 // Override the default blending rules and apply special alpha blending
                 // If 3D alpha is max, skip blending; high-res 3D is transposed on these pixels
-                uint8_t eva = ((layers[0][i] >> 18) & 0x3F) + 1;
-                if (eva == 64) continue;
-                uint32_t blend = rgb5ToRgb6(layers[1][i]);
-                uint8_t evb = 64 - eva;
-                uint8_t r = std::min((((layers[0][i] >> 0) & 0x3F) * eva + ((blend >> 0) & 0x3F) * evb) / 64, 63U);
-                uint8_t g = std::min((((layers[0][i] >> 6) & 0x3F) * eva + ((blend >> 6) & 0x3F) * evb) / 64, 63U);
-                uint8_t b = std::min((((layers[0][i] >> 12) & 0x3F) * eva + ((blend >> 12) & 0x3F) * evb) / 64, 63U);
-                layers[0][i] = (b << 12) | (g << 6) | r;
+                const uint32_t px = layers[0][i];
+                if ((px & 0xFC0000u) == 0xFC0000u) continue;
+                const uint32_t eva = ((px >> 18) & 0x3F) + 1;
+                const uint32_t evb = 64 - eva;
+                const uint32_t blend = rgb5ToRgb6(layers[1][i]);
+                const uint32_t rb = ((px & 0x3F03Fu) * eva + (blend & 0x3F03Fu) * evb) >> 6;
+                const uint32_t g  = ((px & 0xFC0u)   * eva + (blend & 0xFC0u)   * evb) >> 6;
+                layers[0][i] = (rb & 0x3F03Fu) | (g & 0xFC0u);
                 continue;
             }
             else if (mode < 2 || !(bc & BIT(blendBits[0][i]))) {
@@ -1350,14 +1420,73 @@ template <bool gbaMode> void Gpu2D::drawText(int bg, int line) {
     V180_PROFILE_SCOPE_IF(18, gbaMode);
     // If 3D is enabled, override BG0 in text mode
     if (!gbaMode && bg == 0 && (dispCnt & BIT(3))) {
-        // In high-res 3D mode, skip every other pixel
-        uint32_t *data = core->gpu3DRenderer.getLine(line);
-        bool resShift = Settings::highRes3D;
-
-        // Draw a scanline of 3D pixels
-        for (int i = 0; i < 256; i++)
-            if (data[i << resShift] & 0xFC0000)
-                drawBgPixel(bg, line, i, data[i << resShift]);
+        const uint32_t *const data = core->gpu3DRenderer.getLine(line);
+        const bool resShift = Settings::highRes3D;
+        const bool winOn = (dispCnt & 0xE000) != 0;
+        if (!resShift && !winOn) {
+            const int8_t prio = bgCnt[0] & 0x3;
+            uint32_t *const l0 = layers[0], *const l1 = layers[1];
+            int8_t *const p0 = priorities[0], *const p1 = priorities[1];
+            int8_t *const b0 = blendBits[0], *const b1 = blendBits[1];
+            bool anyTrans = false;
+            bool wroteAny = false;
+            if (layer0Empty) {
+                if (!l1Needed) {
+                    for (int i = 0; i < 256; i++) {
+                        const uint32_t px = data[i];
+                        if (px & 0xFC0000u) {
+                            l0[i] = px; p0[i] = prio;
+                            if ((px & 0xFC0000u) != 0xFC0000u) anyTrans = true;
+                            wroteAny = true;
+                        }
+                    }
+                } else {
+                    for (int i = 0; i < 256; i++) {
+                        const uint32_t px = data[i];
+                        if (px & 0xFC0000u) {
+                            l0[i] = px; p0[i] = prio; b0[i] = 0;
+                            if ((px & 0xFC0000u) != 0xFC0000u) anyTrans = true;
+                            wroteAny = true;
+                        }
+                    }
+                }
+            } else if (!l1Needed) {
+                for (int i = 0; i < 256; i++) {
+                    const uint32_t px = data[i];
+                    if ((px & 0xFC0000u) && prio <= p0[i]) {
+                        l0[i] = px; p0[i] = prio;
+                        if ((px & 0xFC0000u) != 0xFC0000u) anyTrans = true;
+                    }
+                }
+            } else {
+                for (int i = 0; i < 256; i++) {
+                    const uint32_t px = data[i];
+                    if (px & 0xFC0000u) {
+                        if (prio <= p0[i]) {
+                            l1[i] = l0[i]; p1[i] = p0[i]; b1[i] = b0[i];
+                            l0[i] = px; p0[i] = prio; b0[i] = 0;
+                            if ((px & 0xFC0000u) != 0xFC0000u) anyTrans = true;
+                        } else if (prio <= p1[i]) {
+                            l1[i] = px; p1[i] = prio; b1[i] = 0;
+                        }
+                    }
+                }
+            }
+            if (anyTrans) has3DTranslucent = true;
+            if (wroteAny) layer0Empty = false;
+            return;
+        }
+        // Fallback for high-res 3D or windowed 3D
+        bool anyTrans = false;
+        for (int i = 0; i < 256; i++) {
+            const uint32_t px = data[i << resShift];
+            if (px & 0xFC0000u) {
+                drawBgPixel(bg, line, i, px);
+                if ((px & 0xFC0000u) != 0xFC0000u) anyTrans = true;
+            }
+        }
+        if (anyTrans) has3DTranslucent = true;
+        layer0Empty = false;
         return;
     }
 
@@ -1464,22 +1593,75 @@ template <bool gbaMode> void Gpu2D::drawText(int bg, int line) {
     // Draw a line
     const int screenWidth = gbaMode ? 240 : 256;
     const int width = screenWidth + (hofs & 0x7);
-    const bool fastPut = !slowPut && !winOn && !l1n;
+    const bool noWin = !slowPut && !winOn;
+    const bool emptyL0 = (!gbaMode) && layer0Empty;
     const int ySub = yOffset & 7;
+    const uint8_t *tilePage0 = nullptr;
+    const uint8_t *tilePage1 = nullptr;
+    uint32_t tileOff0 = 0, tileOff1 = 0;
+    uint8_t *const *readMap = nullptr;
+    if constexpr (!gbaMode) {
+        readMap = core->memory.readMap9A;
+        tilePage0 = readMap[tileBase >> 12];
+        tileOff0 = tileBase & 0xFFFu;
+        if (wide) {
+            tilePage1 = readMap[(tileBase + 0x800u) >> 12];
+            tileOff1 = (tileBase + 0x800u) & 0xFFFu;
+        }
+    }
+    bool wroteAny = false;
     if (bgCnt[bg] & BIT(7)) { // 8-bit
         // Set the extended palette slot if enabled; BG 0/1 can optionally use slot 2/3
         uint8_t *extPal = (dispCnt & BIT(30)) ? extPalettes[bg + (bg < 2 && (bgCnt[bg] & BIT(13))) * 2] : nullptr;
+        uint8_t *idxPages[16];
+        const uint8_t *idxContig = nullptr;
+        if constexpr (!gbaMode) {
+            const uint32_t basePage = indexBase >> 12;
+            uint8_t *p0p = readMap[basePage];
+            bool contig = (p0p != nullptr);
+            idxPages[0] = p0p;
+            for (int k = 1; k < 16; k++) {
+                uint8_t *pk = readMap[basePage + k];
+                idxPages[k] = pk;
+                if (contig && pk != p0p + (k << 12)) contig = false;
+            }
+            if (contig) idxContig = p0p;
+        }
         for (int i = 0; i < width; i += 8) {
             int xOffset = (i + hofs) & 0x1FF;
-            uint32_t tileAddr = tileBase + ((xOffset & 0xF8) >> 2);
-            if (xOffset >= 256 && wide)
-                tileAddr += 0x800;
-
-            uint16_t tile = fastRead16T<gbaMode>(tileAddr);
-            uint32_t indexAddr = indexBase + (tile & 0x3FF) * 64 + ((tile & BIT(11)) ? (7 - ySub) : ySub) * 8;
-            uint32_t lo = fastRead32T<gbaMode>(indexAddr);
-            uint32_t hi = fastRead32T<gbaMode>(indexAddr + 4);
+            uint16_t tile;
+            if constexpr (!gbaMode) {
+                const uint32_t colOff = (xOffset & 0xF8) >> 2;
+                if (xOffset >= 256 && wide) {
+                    tile = tilePage1 ? U8TO16(tilePage1, tileOff1 + colOff) : fastRead16(tileBase + 0x800u + colOff);
+                } else {
+                    tile = tilePage0 ? U8TO16(tilePage0, tileOff0 + colOff) : fastRead16(tileBase + colOff);
+                }
+            } else {
+                uint32_t tileAddr = tileBase + ((xOffset & 0xF8) >> 2);
+                if (xOffset >= 256 && wide) tileAddr += 0x800;
+                tile = fastRead16T<true>(tileAddr);
+            }
+            const uint32_t relOff = (uint32_t)(tile & 0x3FF) * 64u + (uint32_t)((tile & BIT(11)) ? (7 - ySub) : ySub) * 8u;
+            uint32_t lo, hi;
+            if constexpr (!gbaMode) {
+                if (idxContig) {
+                    lo = U8TO32(idxContig, relOff);
+                    hi = U8TO32(idxContig, relOff + 4u);
+                } else if (uint8_t *ip = idxPages[relOff >> 12]) {
+                    const uint32_t po = relOff & 0xFFFu;
+                    lo = U8TO32(ip, po);
+                    hi = U8TO32(ip, po + 4u);
+                } else {
+                    lo = fastRead32(indexBase + relOff);
+                    hi = fastRead32(indexBase + relOff + 4u);
+                }
+            } else {
+                lo = fastRead32T<true>(indexBase + relOff);
+                hi = fastRead32T<true>(indexBase + relOff + 4u);
+            }
             if ((lo | hi) == 0) continue;
+            wroteAny = true;
 
             uint8_t *pal = extPal ? &extPal[(tile >> 3) & 0x1E00] : palette;
             const int origin = i - (xOffset & 7);
@@ -1487,20 +1669,44 @@ template <bool gbaMode> void Gpu2D::drawText(int bg, int line) {
             const int step = (tile & BIT(10)) ? -1 : 1;
             int x = origin + ((tile & BIT(10)) ? 7 : 0);
 
-            if (fastPut && interior) {
-                if (lo) {
-                    for (int k = 0; k < 4; k++, x += step, lo >>= 8) {
-                        const uint32_t idx = lo & 0xFFu;
-                        if (idx && prio <= p0[x]) { l0[x] = U8TO16(pal, idx * 2) | BIT(15); p0[x] = prio; }
+            if (noWin && interior) {
+                if (emptyL0) {
+                    auto emitEmpty8 = [&](uint32_t w) __attribute__((always_inline)) {
+                        for (int k = 0; k < 4; k++, x += step, w >>= 8) {
+                            const uint32_t idx = w & 0xFFu;
+                            if (idx) {
+                                l0[x] = U8TO16(pal, idx * 2) | BIT(15);
+                                p0[x] = prio;
+                                if (l1n) b0[x] = bg;
+                            }
+                        }
+                    };
+                    if (lo) emitEmpty8(lo); else x += step * 4;
+                    if (hi) emitEmpty8(hi);
+                } else if (!l1n) {
+                    if (prio == 0) {
+                        if (lo) { for (int k = 0; k < 4; k++, x += step, lo >>= 8) { const uint32_t idx = lo & 0xFFu; if (idx) { l0[x] = U8TO16(pal, idx * 2) | BIT(15); p0[x] = 0; } } } else x += step * 4;
+                        if (hi) { for (int k = 0; k < 4; k++, x += step, hi >>= 8) { const uint32_t idx = hi & 0xFFu; if (idx) { l0[x] = U8TO16(pal, idx * 2) | BIT(15); p0[x] = 0; } } }
+                    } else {
+                        if (lo) { for (int k = 0; k < 4; k++, x += step, lo >>= 8) { const uint32_t idx = lo & 0xFFu; if (idx && prio <= p0[x]) { l0[x] = U8TO16(pal, idx * 2) | BIT(15); p0[x] = prio; } } } else x += step * 4;
+                        if (hi) { for (int k = 0; k < 4; k++, x += step, hi >>= 8) { const uint32_t idx = hi & 0xFFu; if (idx && prio <= p0[x]) { l0[x] = U8TO16(pal, idx * 2) | BIT(15); p0[x] = prio; } } }
                     }
                 } else {
-                    x += step * 4;
-                }
-                if (hi) {
-                    for (int k = 0; k < 4; k++, x += step, hi >>= 8) {
-                        const uint32_t idx = hi & 0xFFu;
-                        if (idx && prio <= p0[x]) { l0[x] = U8TO16(pal, idx * 2) | BIT(15); p0[x] = prio; }
-                    }
+                    auto emitL18 = [&](uint32_t w) __attribute__((always_inline)) {
+                        for (int k = 0; k < 4; k++, x += step, w >>= 8) {
+                            const uint32_t idx = w & 0xFFu;
+                            if (!idx) continue;
+                            const uint32_t c = U8TO16(pal, idx * 2) | BIT(15);
+                            if (prio <= p0[x]) {
+                                l1[x] = l0[x]; p1[x] = p0[x]; b1[x] = b0[x];
+                                l0[x] = c; p0[x] = prio; b0[x] = bg;
+                            } else if (prio <= p1[x]) {
+                                l1[x] = c; p1[x] = prio; b1[x] = bg;
+                            }
+                        }
+                    };
+                    if (lo) emitL18(lo); else x += step * 4;
+                    if (hi) emitL18(hi);
                 }
             } else {
                 if (lo) {
@@ -1523,32 +1729,127 @@ template <bool gbaMode> void Gpu2D::drawText(int bg, int line) {
         }
     }
     else { // 4-bit
+        uint8_t *idxPages[8];
+        const uint8_t *idxContig = nullptr;
+        if constexpr (!gbaMode) {
+            const uint32_t basePage = indexBase >> 12;
+            uint8_t *p0p = readMap[basePage];
+            bool contig = (p0p != nullptr);
+            idxPages[0] = p0p;
+            for (int k = 1; k < 8; k++) {
+                uint8_t *pk = readMap[basePage + k];
+                idxPages[k] = pk;
+                if (contig && pk != p0p + (k << 12)) contig = false;
+            }
+            if (contig) idxContig = p0p;
+        }
+        const uint32_t prio4 = (uint32_t)(uint8_t)prio * 0x01010101u;
+        const uint32_t bg4 = (uint32_t)(uint8_t)bg * 0x01010101u;
         for (int i = 0; i < width; i += 8) {
             int xOffset = (i + hofs) & 0x1FF;
-            uint32_t tileAddr = tileBase + ((xOffset & 0xF8) >> 2);
-            if (xOffset >= 256 && wide)
-                tileAddr += 0x800;
-
-            uint16_t tile = fastRead16T<gbaMode>(tileAddr);
-            uint32_t indexAddr = indexBase + (tile & 0x3FF) * 32 + ((tile & BIT(11)) ? (7 - ySub) : ySub) * 4;
-            uint32_t indices = fastRead32T<gbaMode>(indexAddr);
+            uint16_t tile;
+            if constexpr (!gbaMode) {
+                const uint32_t colOff = (xOffset & 0xF8) >> 2;
+                if (xOffset >= 256 && wide) {
+                    tile = tilePage1 ? U8TO16(tilePage1, tileOff1 + colOff) : fastRead16(tileBase + 0x800u + colOff);
+                } else {
+                    tile = tilePage0 ? U8TO16(tilePage0, tileOff0 + colOff) : fastRead16(tileBase + colOff);
+                }
+            } else {
+                uint32_t tileAddr = tileBase + ((xOffset & 0xF8) >> 2);
+                if (xOffset >= 256 && wide) tileAddr += 0x800;
+                tile = fastRead16T<true>(tileAddr);
+            }
+            const uint32_t relOff = (uint32_t)(tile & 0x3FF) * 32u + (uint32_t)((tile & BIT(11)) ? (7 - ySub) : ySub) * 4u;
+            uint32_t indices;
+            if constexpr (!gbaMode) {
+                if (idxContig) {
+                    indices = U8TO32(idxContig, relOff);
+                } else if (uint8_t *ip = idxPages[relOff >> 12]) {
+                    indices = U8TO32(ip, relOff & 0xFFFu);
+                } else {
+                    indices = fastRead32(indexBase + relOff);
+                }
+            } else {
+                indices = fastRead32T<true>(indexBase + relOff);
+            }
             if (!indices) continue;
+            wroteAny = true;
 
             uint8_t *pal = &palette[(tile & 0xF000) >> 7];
             const int origin = i - (xOffset & 7);
             const bool interior = (origin >= 0 && origin + 8 <= screenWidth);
-            const int step = (tile & BIT(10)) ? -1 : 1;
-            int x = origin + ((tile & BIT(10)) ? 7 : 0);
 
-            if (fastPut && interior) {
-                for (; indices != 0; x += step, indices >>= 4) {
-                    const uint32_t idx = indices & 0xFu;
-                    if (idx && prio <= p0[x]) {
-                        l0[x] = U8TO16(pal, idx * 2) | BIT(15);
-                        p0[x] = prio;
+            if (noWin && interior) {
+                // Solid-fill 8-pixel tile fast path (all 8 nibbles identical, non-zero)
+                if (((indices & 0x0FFFFFFFu) == (indices >> 4))) {
+                    const uint32_t c = U8TO16(pal, (indices & 0xFu) * 2) | BIT(15);
+                    if (emptyL0) {
+                        for (int k = 0; k < 8; k++) l0[origin + k] = c;
+                        __builtin_memcpy(p0 + origin, &prio4, 4);
+                        __builtin_memcpy(p0 + origin + 4, &prio4, 4);
+                        if (l1n) {
+                            __builtin_memcpy(b0 + origin, &bg4, 4);
+                            __builtin_memcpy(b0 + origin + 4, &bg4, 4);
+                        }
+                        continue;
+                    } else if (!l1n && prio == 0) {
+                        for (int k = 0; k < 8; k++) l0[origin + k] = c;
+                        __builtin_memcpy(p0 + origin, &prio4, 4);
+                        __builtin_memcpy(p0 + origin + 4, &prio4, 4);
+                        continue;
+                    }
+                }
+                const int step = (tile & BIT(10)) ? -1 : 1;
+                int x = origin + ((tile & BIT(10)) ? 7 : 0);
+                if (emptyL0) {
+                    if (!l1n) {
+                        for (; indices != 0; x += step, indices >>= 4) {
+                            const uint32_t idx = indices & 0xFu;
+                            if (idx) { l0[x] = U8TO16(pal, idx * 2) | BIT(15); p0[x] = prio; }
+                        }
+                    } else {
+                        for (; indices != 0; x += step, indices >>= 4) {
+                            const uint32_t idx = indices & 0xFu;
+                            if (idx) { l0[x] = U8TO16(pal, idx * 2) | BIT(15); p0[x] = prio; b0[x] = bg; }
+                        }
+                    }
+                } else if (!l1n) {
+                    if (prio == 0) {
+                        for (; indices != 0; x += step, indices >>= 4) {
+                            const uint32_t idx = indices & 0xFu;
+                            if (idx) { l0[x] = U8TO16(pal, idx * 2) | BIT(15); p0[x] = 0; }
+                        }
+                    } else {
+                        for (; indices != 0; x += step, indices >>= 4) {
+                            const uint32_t idx = indices & 0xFu;
+                            if (idx && prio <= p0[x]) { l0[x] = U8TO16(pal, idx * 2) | BIT(15); p0[x] = prio; }
+                        }
+                    }
+                } else if (prio == 0) {
+                    for (; indices != 0; x += step, indices >>= 4) {
+                        const uint32_t idx = indices & 0xFu;
+                        if (idx) {
+                            l1[x] = l0[x]; p1[x] = p0[x]; b1[x] = b0[x];
+                            l0[x] = U8TO16(pal, idx * 2) | BIT(15); p0[x] = 0; b0[x] = bg;
+                        }
+                    }
+                } else {
+                    for (; indices != 0; x += step, indices >>= 4) {
+                        const uint32_t idx = indices & 0xFu;
+                        if (!idx) continue;
+                        const uint32_t c = U8TO16(pal, idx * 2) | BIT(15);
+                        if (prio <= p0[x]) {
+                            l1[x] = l0[x]; p1[x] = p0[x]; b1[x] = b0[x];
+                            l0[x] = c; p0[x] = prio; b0[x] = bg;
+                        } else if (prio <= p1[x]) {
+                            l1[x] = c; p1[x] = prio; b1[x] = bg;
+                        }
                     }
                 }
             } else {
+                const int step = (tile & BIT(10)) ? -1 : 1;
+                int x = origin + ((tile & BIT(10)) ? 7 : 0);
                 for (; indices != 0; x += step, indices >>= 4) {
                     const uint32_t idx = indices & 0xFu;
                     if (idx && (unsigned)x < (unsigned)screenWidth)
@@ -1556,6 +1857,9 @@ template <bool gbaMode> void Gpu2D::drawText(int bg, int line) {
                 }
             }
         }
+    }
+    if constexpr (!gbaMode) {
+        if (wroteAny) layer0Empty = false;
     }
 }
 
