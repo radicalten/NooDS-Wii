@@ -943,6 +943,24 @@ void Gpu2D::drawScanline(int line) {
         goto apply_master_bright;
     }
 
+    // Mode 5 with BG2+BG3 only (no sprites/windows/blending): if the higher-priority
+    // direct-color bitmap covers all 256 pixels opaquely, write straight to framebuffer
+    // without touching layers[0]/priorities or reading the occluded lower bitmap.
+    if (dispMode == 1 && bldMode == 0 && bgMode == 5 &&
+        (dispCnt & (0x1F00 | 0xE000)) == 0x0C00) {
+        const int topBg = ((bgCnt[2] & 3) <= (bgCnt[3] & 3)) ? 2 : 3;
+        if (soloOpaqueDirectBitmapLine(topBg, line, rawNeeded)) {
+            winMaskValid = false;
+            objectLineCount = 0;
+            l1Needed = false;
+            internalX[0] += bgPB[0];
+            internalY[0] += bgPD[0];
+            internalX[1] += bgPB[1];
+            internalY[1] += bgPD[1];
+            goto apply_master_bright;
+        }
+    }
+
     for (int i = 0; i < 256; i++) layers[0][i] = backdrop;
     memset(priorities, 4, sizeof(priorities));
     if (needBlendLayers)
@@ -1775,7 +1793,21 @@ bool Gpu2D::soloBitmapLine(int bg, int line, uint32_t backdrop, bool raw) {
         if (n > left) n = left;
         if (n == 0) n = 1; // a 16-bit pixel never straddles a page (addresses are even)
         if (direct) {
-            for (int i = 0; i < n; i++) {
+            int i = 0;
+            if (((uintptr_t)p & 3) == 0) {
+                for (; i + 1 < n; i += 2) {
+                    uint32_t w;
+                    __builtin_memcpy(&w, p + i * 2, 4);
+#ifdef ENDIAN_BIG
+                    w = __builtin_bswap32(w);
+#endif
+                    const uint16_t v0 = (uint16_t)(w & 0xFFFFu);
+                    const uint16_t v1 = (uint16_t)(w >> 16);
+                    out[i] = (v0 & BIT(15)) ? rgb5ToRgb6(v0) : back6;
+                    out[i + 1] = (v1 & BIT(15)) ? rgb5ToRgb6(v1) : back6;
+                }
+            }
+            for (; i < n; i++) {
                 const uint16_t v = U8TO16(p, i * 2);
                 out[i] = (v & BIT(15)) ? rgb5ToRgb6(v) : back6;
             }
@@ -1787,6 +1819,54 @@ bool Gpu2D::soloBitmapLine(int bg, int line, uint32_t backdrop, bool raw) {
         }
         out += n; addr += n * bpp; left -= n;
     }
+    if (raw) memcpy(layers[0], &framebuffer[line * 256], 256 * sizeof(uint32_t));
+    return true;
+}
+
+bool Gpu2D::soloOpaqueDirectBitmapLine(int bg, int line, bool raw) {
+    const uint16_t cnt = bgCnt[bg];
+    if ((cnt & (BIT(7) | BIT(2))) != (BIT(7) | BIT(2))) return false;
+    if (bgPA[bg - 2] != 0x100 || bgPC[bg - 2] != 0) return false;
+    static const uint16_t sizes[] = { 128, 128, 256, 256, 512, 256, 512, 512 };
+    const uint16_t *size = &sizes[((cnt >> 13) & 0x6)];
+    const int sizeX = size[0], sizeY = size[1];
+    const int x0 = internalX[bg - 2] >> 8, y = internalY[bg - 2] >> 8;
+    if (x0 < 0 || x0 + 256 > sizeX || y < 0 || y >= sizeY) return false;
+    const uint32_t xShift = (uint32_t)__builtin_ctz((unsigned)sizeX);
+    uint32_t addr = bgVramAddr + ((cnt << 6) & 0x7C000) + ((((uint32_t)y << xShift) + x0) * 2u);
+    uint8_t **const map = core->memory.readMap9A;
+    for (uint32_t a = addr >> 12; a <= (addr + 511u) >> 12; a++)
+        if (!map[a]) return false;
+
+    uint32_t *out = &framebuffer[line * 256];
+    uint32_t andMask = 0x80008000u;
+    int left = 256;
+    while (left > 0) {
+        const uint8_t *p = map[addr >> 12] + (addr & 0xFFF);
+        int n = (int)((0x1000 - (addr & 0xFFF)) >> 1);
+        if (n > left) n = left;
+        if (n == 0) n = 1;
+        int i = 0;
+        if (((uintptr_t)p & 3) == 0) {
+            for (; i + 1 < n; i += 2) {
+                uint32_t w;
+                __builtin_memcpy(&w, p + i * 2, 4);
+#ifdef ENDIAN_BIG
+                w = __builtin_bswap32(w);
+#endif
+                andMask &= w;
+                out[i] = rgb5ToRgb6(w & 0xFFFFu);
+                out[i + 1] = rgb5ToRgb6(w >> 16);
+            }
+        }
+        for (; i < n; i++) {
+            const uint16_t v = U8TO16(p, i * 2);
+            andMask &= ((uint32_t)v << 16) | v;
+            out[i] = rgb5ToRgb6(v);
+        }
+        out += n; addr += (uint32_t)n * 2u; left -= n;
+    }
+    if ((andMask & 0x80008000u) != 0x80008000u) return false;
     if (raw) memcpy(layers[0], &framebuffer[line * 256], 256 * sizeof(uint32_t));
     return true;
 }

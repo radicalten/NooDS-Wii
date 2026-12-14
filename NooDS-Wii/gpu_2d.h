@@ -133,7 +133,8 @@ private:
     uint8_t winMaskCache[256] = {};
     bool winMaskValid = false;
     bool soloTextLine(int bg, int line, uint32_t backdrop, bool raw);
-    bool soloBitmapLine(int bg, int line, uint32_t backdrop, bool raw); // v1.118
+    bool soloBitmapLine(int bg, int line, uint32_t backdrop, bool raw);
+    bool soloOpaqueDirectBitmapLine(int bg, int line, bool raw); // v1.118
     bool l1Needed = true; // v1.114: this line needs the second (underneath) layer
     void buildWindowMask(int line);
 
