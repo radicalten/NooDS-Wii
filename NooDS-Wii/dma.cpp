@@ -292,6 +292,7 @@ void Dma::transfer(int channel) {
         goto ndsDmaTransferred;
     }
 #endif
+
     // Page-mapped bulk copy/fill fast path for NDS RAM/WRAM DMA transfers.
     // Preserves exact alignment, overlap propagation, unmapped fallback (VRAM/IO), and JIT SMC invalidation.
     if (!core->gbaMode && mode != 7 && !core->memory.mpuDataCheckActive &&
@@ -323,8 +324,20 @@ void Dma::transfer(int channel) {
                         if (dpBase && (((uintptr_t)dpBase & 3u) == 0u)) {
                             const uint32_t chunk = std::min<uint32_t>(remBytes, 0x1000u - dOff);
                             uint32_t *dp = (uint32_t *)(dpBase + dOff);
-                            for (uint32_t n = chunk >> 2; n > 0; --n)
-                                *dp++ = raw;
+                            if (!cpu && (curDst & 0xFF800000u) == 0x06000000u) {
+                                bool changed = false;
+                                for (uint32_t n = chunk >> 2; n > 0; --n) {
+                                    if (*dp != raw) { *dp = raw; changed = true; }
+                                    dp++;
+                                }
+                                if (changed) {
+                                    if (curDst & 0x400000u) core->memory.vramObjGen[(curDst >> 21) & 1u]++;
+                                    else                    core->memory.vramBgGen[(curDst >> 21) & 1u]++;
+                                }
+                            } else {
+                                for (uint32_t n = chunk >> 2; n > 0; --n)
+                                    *dp++ = raw;
+                            }
 #if NOODS_JIT
                             if ((curDst >> 27) == 0u)
                                 ArmPpcJit::invalidateRange(cpu, curDst, curDst + chunk - 1u);
@@ -350,8 +363,20 @@ void Dma::transfer(int channel) {
                         if (dpBase && (((uintptr_t)dpBase & 1u) == 0u)) {
                             const uint32_t chunk = std::min<uint32_t>(remBytes, 0x1000u - dOff);
                             uint16_t *dp = (uint16_t *)(dpBase + dOff);
-                            for (uint32_t n = chunk >> 1; n > 0; --n)
-                                *dp++ = raw;
+                            if (!cpu && (curDst & 0xFF800000u) == 0x06000000u) {
+                                bool changed = false;
+                                for (uint32_t n = chunk >> 1; n > 0; --n) {
+                                    if (*dp != raw) { *dp = raw; changed = true; }
+                                    dp++;
+                                }
+                                if (changed) {
+                                    if (curDst & 0x400000u) core->memory.vramObjGen[(curDst >> 21) & 1u]++;
+                                    else                    core->memory.vramBgGen[(curDst >> 21) & 1u]++;
+                                }
+                            } else {
+                                for (uint32_t n = chunk >> 1; n > 0; --n)
+                                    *dp++ = raw;
+                            }
 #if NOODS_JIT
                             if ((curDst >> 27) == 0u)
                                 ArmPpcJit::invalidateRange(cpu, curDst, curDst + chunk - 1u);
@@ -382,6 +407,12 @@ void Dma::transfer(int channel) {
                             } else {
                                 for (uint32_t k = 0; k < chunk; k += 2u)
                                     std::memcpy(dp + k, sp + k, 2u);
+                            }
+                        } else if (!cpu && (curDst & 0xFF800000u) == 0x06000000u) {
+                            if (std::memcmp(dp, sp, chunk) != 0) {
+                                std::memmove(dp, sp, chunk);
+                                if (curDst & 0x400000u) core->memory.vramObjGen[(curDst >> 21) & 1u]++;
+                                else                    core->memory.vramBgGen[(curDst >> 21) & 1u]++;
                             }
                         } else {
                             std::memmove(dp, sp, chunk);
@@ -416,6 +447,11 @@ void Dma::transfer(int channel) {
         }
     }
 
+    if (!core->gbaMode && !cpu && mode != 7 && wordCounts[channel] > 0 &&
+        (dstAddrs[channel] & 0xFF000000u) == 0x06000000u) {
+        core->memory.vramBgGen[0]++; core->memory.vramBgGen[1]++;
+        core->memory.vramObjGen[0]++; core->memory.vramObjGen[1]++;
+    }
     // Perform the transfer
     if (core->gbaMode && mode == 6 && (channel == 1 || channel == 2)) { // GBA sound DMA
         LOG_INFO("ARM%d DMA channel %d transferring 4 words from 0x%X to 0x%X in mode %d\n",

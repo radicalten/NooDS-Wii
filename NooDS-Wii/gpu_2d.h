@@ -138,6 +138,59 @@ private:
     bool l1Needed = true; // v1.114: this line needs the second (underneath) layer
     bool layer0Empty = false; // true while layers[0] holds only backdrop/prio 4
     bool has3DTranslucent = false; // true if 3D BG0 wrote any alpha<63 pixel on this line
+
+    // Per-scanline dirty cache for static Mode 0 non-3D lines (e.g. static bottom screen)
+    // and pre-3D 2D layer cache for Mode 0 3D+2D lines (Engine A).
+    struct LineCacheKey {
+        uint32_t dispCnt;
+        uint32_t vramBgGen;
+        uint32_t vramObjGen;
+        uint32_t palGen;
+        uint32_t oamGen;
+        uint32_t bgCnt01;
+        uint32_t bgCnt23;
+        uint32_t bgHOfs01;
+        uint32_t bgHOfs23;
+        uint32_t bgVOfs01;
+        uint32_t bgVOfs23;
+        uint32_t bldMisc;    // bldCnt | (bldAlpha << 16)
+        uint32_t brightMisc; // masterBright | (mosaic << 16)
+        uint16_t bldY;
+        bool operator==(const LineCacheKey &o) const {
+            return dispCnt == o.dispCnt && vramBgGen == o.vramBgGen && vramObjGen == o.vramObjGen && palGen == o.palGen &&
+                   oamGen == o.oamGen && bgCnt01 == o.bgCnt01 && bgCnt23 == o.bgCnt23 &&
+                   bgHOfs01 == o.bgHOfs01 && bgHOfs23 == o.bgHOfs23 &&
+                   bgVOfs01 == o.bgVOfs01 && bgVOfs23 == o.bgVOfs23 &&
+                   bldMisc == o.bldMisc && brightMisc == o.brightMisc && bldY == o.bldY;
+        }
+    };
+    LineCacheKey lineCacheKey[192] = {};
+    bool lineCacheValid[192] = {};
+
+    struct Pre3DCacheKey {
+        uint32_t dispCnt;
+        uint32_t vramBgGen;
+        uint32_t vramObjGen;
+        uint32_t palGen;
+        uint32_t oamGen;
+        uint32_t bgCnt01;
+        uint32_t bgCnt23;
+        uint32_t bgHOfs23;
+        uint32_t bgVOfs23;
+        uint32_t bgOfs1;    // bgHOfs[1] | (bgVOfs[1] << 16)
+        uint32_t bldMosaic; // bldCnt | (mosaic << 16)
+        bool operator==(const Pre3DCacheKey &o) const {
+            return dispCnt == o.dispCnt && vramBgGen == o.vramBgGen && vramObjGen == o.vramObjGen && palGen == o.palGen &&
+                   oamGen == o.oamGen && bgCnt01 == o.bgCnt01 && bgCnt23 == o.bgCnt23 &&
+                   bgHOfs23 == o.bgHOfs23 && bgVOfs23 == o.bgVOfs23 &&
+                   bgOfs1 == o.bgOfs1 && bldMosaic == o.bldMosaic;
+        }
+    };
+    Pre3DCacheKey pre3dKey[192] = {};
+    bool pre3dValid[192] = {};
+    bool pre3dHasFront[192] = {};
+    uint32_t *pre3dCache = nullptr; // [192 * 256] allocated only for Engine A (192 KB)
+    uint8_t *pre3dFlags = nullptr;  // [192 * 256] bit0=front, bit1=canBlend
     void buildWindowMask(int line);
 
     // v1.80: one parsed active-object list per scanline. It replaces the old

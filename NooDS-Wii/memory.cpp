@@ -199,6 +199,7 @@ void Memory::loadState(FILE *file) {
     fread(vramI, 1, sizeof(vramI), file);
     fread(oam, 1, sizeof(oam), file);
     oamGen++;
+    vramBgGen[0]++; vramBgGen[1]++; vramObjGen[0]++; vramObjGen[1]++; palGen[0]++; palGen[1]++; oamEngGen[0]++; oamEngGen[1]++;
     fread(&gbaBiosAddr, sizeof(gbaBiosAddr), 1, file);
     fread(&gbaBiosOpenBus, sizeof(gbaBiosOpenBus), 1, file);
     fread(&gbaDmaOpenBus, sizeof(gbaDmaOpenBus), 1, file);
@@ -315,8 +316,12 @@ void Memory::updateMap9(uint32_t start, uint32_t end, bool tcm) {
                 case 0x6600000: mapping = &engBObj[(address & 0x1FFFF) >> 14]; break;
                 default: mapping = &lcdc[(address & 0xFFFFF) >> 14]; break;
             }
-            if (mapping->count == 1)
-                read = write = &mapping->mappings[0][address & 0x3FFF];
+            if (mapping->count == 1) {
+                uint8_t *ptr = &mapping->mappings[0][address & 0x3FFF];
+                read = ptr;
+                if (!tcm || (address & 0xFFE00000u) >= 0x6800000u)
+                    write = ptr;
+            }
             break;
         }
 
@@ -383,10 +388,11 @@ void Memory::updateVramMaps() {
         }
         uint8_t *const base = (mapping->count == 1) ? mapping->mappings[0] : nullptr;
         const uint32_t page = address >> 12;
+        const bool is2DVram = (address < 0x6800000u);
         for (uint32_t k = 0; k < 4; k++) {
             uint8_t *const ptr = base ? base + (k << 12) : nullptr;
             readMap9A[page + k] = ptr;
-            writeMap9A[page + k] = ptr;
+            writeMap9A[page + k] = is2DVram ? nullptr : ptr;
             readMap9B[page + k] = ptr;
             writeMap9B[page + k] = ptr;
         }
@@ -504,6 +510,7 @@ uint32_t g_vramTex3DGen[4] = { 1, 1, 1, 1 };
 uint32_t g_vramPal3DGen[6] = { 1, 1, 1, 1, 1, 1 };
 
 void Memory::updateVram() {
+    vramBgGen[0]++; vramBgGen[1]++; vramObjGen[0]++; vramObjGen[1]++;
     g_vramGen++;
     uint8_t *prevTex3D[4];
     uint8_t *prevPal3D[6];
@@ -1125,9 +1132,16 @@ template <typename T> void Memory::writeFallback(bool arm7, uint32_t address, T 
             ioWrite9<T>(address, value);
             return;
 
-        case 0x5000000: // Palettes
-            data = &palette[address & 0x7FF];
-            break;
+        case 0x5000000: { // Palettes
+            uint8_t *dst = &palette[address & 0x7FF];
+            bool changed = false;
+            for (uint32_t i = 0; i < sizeof(T); i++) {
+                const uint8_t b = (uint8_t)(value >> (i * 8));
+                if (dst[i] != b) { dst[i] = b; changed = true; }
+            }
+            if (changed) palGen[(address >> 10) & 1u]++;
+            return;
+        }
 
         case 0x6000000: { // VRAM
             VramMapping *mapping;
@@ -1139,17 +1153,35 @@ template <typename T> void Memory::writeFallback(bool arm7, uint32_t address, T 
                 default: mapping = &lcdc[(address & 0xFFFFF) >> 14]; break;
             }
             if (mapping->count == 0) break;
-            mapping->write<T>(address & 0x3FFF, value);
+            if ((address & 0xFFE00000u) < 0x6800000u) {
+                const bool changed = (mapping->count > 1) || (mapping->read<T>(address & 0x3FFF) != value);
+                mapping->write<T>(address & 0x3FFF, value);
+                if (changed) {
+                    if (address & 0x400000u) vramObjGen[(address >> 21) & 1u]++;
+                    else                     vramBgGen[(address >> 21) & 1u]++;
+                }
+            } else {
+                mapping->write<T>(address & 0x3FFF, value);
+            }
 #if NOODS_JIT
             ArmPpcJit::invalidateSharedAddr(address);
 #endif
             return;
         }
 
-        case 0x7000000: // OAM
-            data = &oam[address & 0x7FF];
-            oamGen++; // v1.123
-            break;
+        case 0x7000000: { // OAM
+            uint8_t *dst = &oam[address & 0x7FF];
+            bool changed = false;
+            for (uint32_t i = 0; i < sizeof(T); i++) {
+                const uint8_t b = (uint8_t)(value >> (i * 8));
+                if (dst[i] != b) { dst[i] = b; changed = true; }
+            }
+            if (changed) {
+                oamGen++; // v1.123
+                oamEngGen[(address >> 10) & 1u]++;
+            }
+            return;
+        }
 
         case 0xA000000: // GBA SRAM
             core->cartridgeGba.sramWrite(address + 0x4000000, value);
