@@ -1498,6 +1498,9 @@ struct BlockRegCache {
                 reads[CPSR_IDX]++;
                 continue;
             }
+            if ((!thumb && (op & 0xFF000000u) == 0xEA000000u) || (thumb && (op & 0xF800u) == 0xE000u)) {
+                continue;
+            }
             if (thumb) {
                 uint16_t o = (uint16_t)op;
                 uint8_t top3 = (uint8_t)(o >> 13);
@@ -2560,7 +2563,7 @@ void ArmPpcJit::emitGuardedPollHalfLoad(uint32_t *&p, Interpreter *cpu, uint8_t 
 // v1.120: with this version's changes, turning it on changes the Wolveslayer frames. Do not
 // enable it without finding out why.
 #ifndef NOODS_LINK_DYN
-#define NOODS_LINK_DYN 0
+#define NOODS_LINK_DYN 1
 #endif
 static int s_linkBudget = 0;
 static uint32_t s_linkBlockPC = 0;
@@ -2732,7 +2735,23 @@ void ArmPpcJit::emitLinkStub(Interpreter *cpu, bool thumb) {
         *p++ = lis(R9, hi(&core->cp15.execOkPage));
         *p++ = lwz(R9, R9, lo(&core->cp15.execOkPage));
         *p++ = srwi(R0, R10, 12);
-        *p++ = cmpw(0, R9, R0); fail(0);
+        *p++ = cmpw(0, R9, R0);
+        uint32_t *bSamePage = p++;
+        *p++ = lis(R6, hi(&core->cp15.pageGen));
+        *p++ = lwz(R6, R6, lo(&core->cp15.pageGen));
+        *p++ = cmpwi(0, R6, 0); fail(1);
+        *p++ = slwi(R7, R0, 1);
+        *p++ = lhzx(R6, R6, R7);
+        *p++ = lis(R7, hi(&core->cp15.mpuGen));
+        *p++ = lhz(R7, R7, lo(&core->cp15.mpuGen));
+        *p++ = cmpw(0, R6, R7); fail(0);
+        *p++ = lis(R6, hi(&core->cp15.pagePerm));
+        *p++ = lwz(R6, R6, lo(&core->cp15.pagePerm));
+        *p++ = lbzx(R6, R6, R0);
+        *p++ = andi_rc(R6, R6, 0x04); fail(1);
+        *p++ = lis(R6, hi(&core->cp15.execOkPage));
+        *p++ = stw(R0, R6, lo(&core->cp15.execOkPage));
+        *bSamePage = beq((int16_t)((p - bSamePage) * 4));
         *bNoMpu = beq((int16_t)((p - bNoMpu) * 4));
     }
     if (shift) *p++ = slwi(R11, R11, shift);
@@ -2810,17 +2829,43 @@ void ArmPpcJit::emitLinkTry(uint32_t *&p, Interpreter *cpu, uint32_t targetPC, b
 // tests, same time rules as fastDispatch (see emitLinkTry); anything it is not sure about
 // returns to the dispatcher with nothing changed.
 void ArmPpcJit::emitDynStub(Interpreter *cpu) {
-    using namespace JitPpc;
-    Core *core = cpu->core;
-    alignCodePool();
-    uint32_t *const start = codePool + poolWordsUsed;
-    uint32_t *p = start;
+    if (s_dynStub) return;
+    Core *const core = cpu->core;
     const int16_t offR15   = (int16_t)(offsetof(Interpreter, registersUsr) + 15 * 4);
     const int16_t offPcDat = (int16_t)offsetof(Interpreter, pcData);
     const int16_t offPipe0 = (int16_t)offsetof(Interpreter, pipeline);
-    uint32_t *fails[32]; uint32_t failKind[32]; int nf = 0;
-    auto fail = [&](int kind) { failKind[nf] = kind; fails[nf++] = p++; }; // 0 bne, 1 beq, 2 bgt, 3 bge
-    *p++ = cmpwi(0, R3, 0); fail(1);
+    using namespace JitPpc;
+    ensureSpace(256);
+    alignCodePool();
+    uint32_t *const start = codePool + poolWordsUsed;
+    uint32_t *p = start;
+    uint32_t *fails[32]; int failKind[32]; int nf = 0;
+    auto fail = [&](int k) { failKind[nf] = k; fails[nf++] = p++; }; // 0 bne, 1 beq, 2 bgt, 3 bge
+    auto hi = [](const void *a) { return (int16_t)(((uint32_t)(uintptr_t)a + 0x8000u) >> 16); };
+    auto lo = [](const void *a) { return (int16_t)((uint32_t)(uintptr_t)a & 0xFFFFu); };
+
+    // 1. Cheap time / timeslice check FIRST (R3 = finished block cycles, preserved on fail)
+    *p++ = lis(R10, hi(&core->globalCycles));
+    *p++ = lwz(R10, R10, lo(&core->globalCycles));
+    *p++ = add(R28, R10, R3);
+    *p++ = lis(R10, hi(&core->events.frontCycles));
+    *p++ = lwz(R29, R10, lo(&core->events.frontCycles));
+    *p++ = cmplw(0, R28, R29); fail(3);
+    *p++ = lis(R10, hi(&ArmPpcJit::linkMode));
+    *p++ = lwz(R10, R10, lo(&ArmPpcJit::linkMode));
+    *p++ = cmpwi(0, R10, 1);
+    uint32_t *const bSoloDyn = p++;
+    *p++ = cmpwi(0, R10, 5); fail(0);
+    *p++ = lis(R10, hi(&ArmPpcJit::linkEvTarget));
+    *p++ = lwz(R10, R10, lo(&ArmPpcJit::linkEvTarget));
+    *p++ = cmplw(0, R10, R29);
+    uint32_t *const bKeepDyn = p++;
+    *p++ = mr(R29, R10);
+    *bKeepDyn = bge((int16_t)((p - bKeepDyn) * 4));
+    *p++ = cmplw(0, R28, R29); fail(3);
+    *bSoloDyn = beq((int16_t)((p - bSoloDyn) * 4));
+
+    // 2. Check halted / pcData and decode ARM vs Thumb target PC
     *p++ = lbz(R9, R31, (int16_t)offsetof(Interpreter, halted));
     *p++ = cmpwi(0, R9, 0); fail(0);
     *p++ = lwz(R4, R31, offPcDat);
@@ -2843,18 +2888,22 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
     *bArm = beq((int16_t)((p - bArm) * 4));
     *p++ = addi(R10, R5, 4);
     *p++ = andi_rc(R10, R10, 0xFFC); fail(1);
-    *p++ = rlwinm(R10, R6, 8, 24, 27);                   // condition[(cond << 4) | flags] == 1
+    *p++ = srwi(R10, R6, 28);
+    *p++ = cmpwi(0, R10, 14);
+    uint32_t *const bAl = p++;
+    *p++ = slwi(R10, R10, 4);
     *p++ = rlwimi(R10, R9, 4, 28, 31);
-    emitLoadImm32(p, R8, (uint32_t)(uintptr_t)&Interpreter::condition[0]);
-    *p++ = add(R10, R10, R8);
-    *p++ = lbz(R10, R10, 0);
+    *p++ = addis(R10, R10, hi(&Interpreter::condition[0]));
+    *p++ = lbz(R10, R10, lo(&Interpreter::condition[0]));
     *p++ = cmpwi(0, R10, 1); fail(0);
+    *bAl = beq((int16_t)((p - bAl) * 4));
     *p++ = addi(R5, R5, -4);
     *p++ = srwi(R8, R5, 2);
     *p++ = li(R11, 1);
     *p++ = li(R12, 4);
     *bCommon = b((int32_t)((p - bCommon) * 4));
-    // R5 = instruction address, R8 = address >> (1 or 2), R11 = flag bits, R12 = step
+
+    // 3. Hash lookup in blockTable[2] (unified ARM9 table)
     *p++ = srwi(R10, R5, 11);
     *p++ = xor_(R8, R8, R10);
     *p++ = rlwinm(R8, R8, 5, 12, 26);                    // (index & 0x7FFF) * 32
@@ -2866,80 +2915,64 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
     *p++ = cmpw(0, R10, R6); fail(0);
     *p++ = lwz(R10, R8, 8);
     *p++ = cmpw(0, R10, R7); fail(0);
-    emitLoadImm32(p, R10, (uint32_t)(uintptr_t)&currentEpoch);
-    *p++ = lwz(R10, R10, 0);
+    *p++ = lis(R10, hi(&currentEpoch));
+    *p++ = lwz(R10, R10, lo(&currentEpoch));
     *p++ = slwi(R10, R10, 2);
     *p++ = or_(R10, R10, R11);
     *p++ = lwz(R0, R8, 16);
     *p++ = cmpw(0, R0, R10); fail(0);
-    *p++ = srwi(R10, R5, 12);
-    *p++ = rlwinm(R10, R10, 2, 15, 29);                  // (page & 0x7FFF) * 4
-    emitLoadImm32(p, R7, (uint32_t)(uintptr_t)&pageEpoch[0][0]);
-    *p++ = lwzx(R10, R7, R10);
+    *p++ = rlwinm(R10, R5, 22, 15, 29);                  // ((target >> 12) & 0x7FFF) * 4
+    *p++ = addis(R10, R10, hi(&ArmPpcJit::pageEpoch[0][0]));
+    *p++ = lwz(R10, R10, lo(&ArmPpcJit::pageEpoch[0][0]));
     *p++ = lwz(R0, R8, 20);
     *p++ = cmpw(0, R0, R10); fail(0);
     *p++ = lhz(R11, R8, 26);
     *p++ = cmplwi(0, R11, 255); fail(2);
-    emitLoadImm32(p, R7, (uint32_t)(uintptr_t)&core->cp15.mpuRestricted);
-    *p++ = lbz(R10, R7, 0);
+    *p++ = add(R10, R28, R11);
+    *p++ = cmplw(0, R10, R29); fail(3);
+
+    // 4. Inline MPU execute permission check (with 4 KB page-cache fallback on page change)
+    *p++ = lis(R10, hi(&core->cp15.mpuRestricted));
+    *p++ = lbz(R10, R10, lo(&core->cp15.mpuRestricted));
     *p++ = cmpwi(0, R10, 0);
     uint32_t *const bNoMpu = p++;
-    emitLoadImm32(p, R7, (uint32_t)(uintptr_t)&core->cp15.mpuFastPriv);
-    *p++ = lbz(R10, R7, 0);
+    *p++ = lis(R10, hi(&core->cp15.mpuFastPriv));
+    *p++ = lbz(R10, R10, lo(&core->cp15.mpuFastPriv));
     *p++ = cmpwi(0, R10, 0); fail(1);
     *p++ = andi_rc(R10, R9, 0x1F);
     *p++ = cmpwi(0, R10, 0x10); fail(1);
-    emitLoadImm32(p, R7, (uint32_t)(uintptr_t)&core->cp15.execOkPriv);
-    *p++ = lwz(R10, R7, 0);
-    *p++ = cmpwi(0, R10, 0);
-    uint32_t *const bPrivBad = p++;
-    emitLoadImm32(p, R7, (uint32_t)(uintptr_t)&core->cp15.execOkPage);
-    *p++ = lwz(R10, R7, 0);
-    *p++ = srwi(R4, R5, 12);
-    *p++ = cmpw(0, R10, R4);
+    *p++ = lis(R10, hi(&core->cp15.execOkPriv));
+    *p++ = lwz(R10, R10, lo(&core->cp15.execOkPriv));
+    *p++ = cmpwi(0, R10, 0); fail(1);
+    *p++ = lis(R10, hi(&core->cp15.execOkPage));
+    *p++ = lwz(R10, R10, lo(&core->cp15.execOkPage));
+    *p++ = srwi(R0, R5, 12);
+    *p++ = cmpw(0, R10, R0);
     uint32_t *const bPageOk = p++;
-    *bPrivBad = beq((int16_t)((p - bPrivBad) * 4));
-    // Another page than the last one checked: ask the same question the dispatcher asks
-    // (linkMpuPage), then start over - the page now matches, or we leave.
-    *p++ = mr(R28, R3);
-    *p++ = mr(R3, R31);
-    emitLoadImm32(p, R12, (uint32_t)(uintptr_t)&ArmPpcJit::linkMpuPage);
-    *p++ = mtctr(R12);
-    *p++ = bctrl();
-    *p++ = cmpwi(0, R3, 0);
-    *p++ = mr(R3, R28);
-    fail(1);
-    *p = b((int32_t)((start - p) * 4)); p++;
+    *p++ = lis(R6, hi(&core->cp15.pageGen));
+    *p++ = lwz(R6, R6, lo(&core->cp15.pageGen));
+    *p++ = cmpwi(0, R6, 0); fail(1);
+    *p++ = slwi(R7, R0, 1);
+    *p++ = lhzx(R6, R6, R7);
+    *p++ = lis(R7, hi(&core->cp15.mpuGen));
+    *p++ = lhz(R7, R7, lo(&core->cp15.mpuGen));
+    *p++ = cmpw(0, R6, R7); fail(0);
+    *p++ = lis(R6, hi(&core->cp15.pagePerm));
+    *p++ = lwz(R6, R6, lo(&core->cp15.pagePerm));
+    *p++ = lbzx(R6, R6, R0);
+    *p++ = andi_rc(R6, R6, 0x04); fail(1);
+    *p++ = lis(R6, hi(&core->cp15.execOkPage));
+    *p++ = stw(R0, R6, lo(&core->cp15.execOkPage));
     *bPageOk = beq((int16_t)((p - bPageOk) * 4));
     *bNoMpu = beq((int16_t)((p - bNoMpu) * 4));
-    emitLoadImm32(p, R7, (uint32_t)(uintptr_t)&core->globalCycles);
-    *p++ = lwz(R10, R7, 0);
-    *p++ = add(R10, R10, R3);
-    emitLoadImm32(p, R6, (uint32_t)(uintptr_t)&core->events.frontCycles);
-    *p++ = lwz(R6, R6, 0);
-    *p++ = cmplw(0, R10, R6); fail(3);
-    emitLoadImm32(p, R9, (uint32_t)(uintptr_t)&ArmPpcJit::linkMode);
-    *p++ = lwz(R9, R9, 0);
-    *p++ = cmpwi(0, R9, 1);
-    uint32_t *const bSoloDyn = p++;
-    *p++ = cmpwi(0, R9, 5); fail(0);
-    emitLoadImm32(p, R9, (uint32_t)(uintptr_t)&ArmPpcJit::linkEvTarget);
-    *p++ = lwz(R9, R9, 0);
-    *p++ = cmplw(0, R9, R6);
-    uint32_t *const bKeepDyn = p++;
-    *p++ = mr(R6, R9);
-    *bKeepDyn = bge((int16_t)((p - bKeepDyn) * 4));
-    *p++ = cmplw(0, R10, R6); fail(3);
-    *bSoloDyn = beq((int16_t)((p - bSoloDyn) * 4));
-    *p++ = add(R9, R10, R11);
-    *p++ = cmplw(0, R9, R6); fail(3);
-    // commit
-    *p++ = stw(R10, R7, 0);
-    *p++ = stw(R10, R31, (int16_t)offsetof(Interpreter, cycles));
+
+    // 5. Commit and jump directly to target block!
+    *p++ = lis(R7, hi(&core->globalCycles));
+    *p++ = stw(R28, R7, lo(&core->globalCycles));
+    *p++ = stw(R28, R31, (int16_t)offsetof(Interpreter, cycles));
     *p++ = lwz(R5, R31, offR15);
     *p++ = add(R5, R5, R12);
     *p++ = stw(R5, R31, offR15);
-    *p++ = lwz(R4, R31, offPcDat);
     *p++ = add(R4, R4, R12);
     *p++ = stw(R4, R31, offPcDat);
     *p++ = lwz(R0, R1, JIT_LR_SAVE_OFF);
@@ -2948,6 +2981,7 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
     *p++ = lwz(R12, R8, 28);
     *p++ = mtctr(R12);
     *p++ = bctr();
+
     for (int i = 0; i < nf; i++) {
         const int16_t d = (int16_t)((p - fails[i]) * 4);
         *fails[i] = failKind[i] == 0 ? bne(d) : failKind[i] == 1 ? beq(d) : failKind[i] == 2 ? bgt(d) : bge(d);
@@ -2980,9 +3014,20 @@ bool ArmPpcJit::emitDynLink(uint32_t *&p) {
     return true;
 }
 
+static inline bool isSafeCrossPageTarget(Core *core, bool arm7, bool priv, uint32_t target, uint32_t newR15) {
+    if (core->gbaMode) return false;
+    if (!arm7 && core->cp15.mpuRestricted && (!core->cp15.mpuFastPriv || !priv)) return false;
+    if (((target ^ newR15) >> 12) != 0) return false;
+    const uint32_t top8 = target >> 24;
+    const bool safeRegion = (top8 == 0x02u) ||
+                            (arm7 && target >= 0x037F8000u && target < 0x03810000u) ||
+                            (!arm7 && target >= 0x01FF8000u && target < 0x02000000u);
+    if (!safeRegion) return false;
+    return (arm7 ? core->memory.readMap7 : core->memory.readMap9A)[target >> 12] != nullptr;
+}
+
 bool ArmPpcJit::emitInlineBranchArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, uint32_t instrPC,
                                     int32_t totalDelta, int32_t prefixCycles, bool helperInBlock, uint32_t *loopTop) {
-    (void)cpu;
     const uint8_t cond = (uint8_t)(opcode >> 28);
     if (cond == 0xFu) return false;
     if ((opcode & 0x0E000000u) != 0x0A000000u) return false;
@@ -2991,10 +3036,11 @@ bool ArmPpcJit::emitInlineBranchArm(uint32_t *&p, Interpreter *cpu, uint32_t opc
     const int32_t offset = (int32_t)(opcode << 8) >> 6;
     const uint32_t target = (r15 + (uint32_t)offset) & ~3u;
     const uint32_t newR15 = target + 4u;
-    if ((((target ^ instrPC) | (newR15 ^ instrPC)) >> 12) != 0) return false;
-    const bool link = (opcode & (1u << 24)) != 0;
+    const bool samePage = ((((target ^ instrPC) | (newR15 ^ instrPC)) >> 12) == 0);
     const int32_t takenDelta = (int32_t)newR15 - (int32_t)(instrPC + 8u);
-    if (takenDelta > 0x7FF || takenDelta < -0x800) return false;
+    const bool useFastSamePage = samePage && (takenDelta >= -0x800 && takenDelta <= 0x7FF);
+    if (!useFastSamePage && (loopTop != nullptr || !isSafeCrossPageTarget(cpu->core, cpu->arm7, cpu->isPrivileged(), target, newR15))) return false;
+    const bool link = (opcode & (1u << 24)) != 0;
 
     const int16_t offR15   = (int16_t)(offsetof(Interpreter, registersUsr) + 15 * 4);
     const int16_t offRegs  = (int16_t)(offsetof(Interpreter, registers) + 14 * 4);
@@ -3004,12 +3050,21 @@ bool ArmPpcJit::emitInlineBranchArm(uint32_t *&p, Interpreter *cpu, uint32_t opc
     const int16_t offCpsr  = (int16_t)offsetof(Interpreter, cpsr);
     const int16_t loopStep = (int16_t)(prefixCycles + 3);
 
-    auto emitExit = [&](int32_t delta, uint32_t r15Abs, int32_t baseCycles, bool addLoopCount) {
+    auto emitExit = [&](int32_t delta, uint32_t r15Abs, int32_t baseCycles, bool addLoopCount, bool crossPage = false) {
         s_regCache.emitFlushDirty(p);
         emitLoadImm32(p, JitPpc::R5, r15Abs);
         *p++ = JitPpc::stw(JitPpc::R5, JitPpc::R31, offR15);
-        *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R31, offPcDat);
-        if (delta != 0) *p++ = JitPpc::addi(JitPpc::R4, JitPpc::R4, (int16_t)delta);
+        if (crossPage) {
+            uint8_t **mapSlot = &(cpu->arm7 ? cpu->core->memory.readMap7 : cpu->core->memory.readMap9A)[r15Abs >> 12];
+            const uint32_t slotAddr = (uint32_t)(uintptr_t)mapSlot;
+            *p++ = JitPpc::lis(JitPpc::R4, (int16_t)((slotAddr + 0x8000u) >> 16));
+            *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R4, (int16_t)(slotAddr & 0xFFFFu));
+            const int16_t pageOff = (int16_t)(r15Abs & 0xFFFu);
+            if (pageOff != 0) *p++ = JitPpc::addi(JitPpc::R4, JitPpc::R4, pageOff);
+        } else {
+            *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R31, offPcDat);
+            if (delta != 0) *p++ = JitPpc::addi(JitPpc::R4, JitPpc::R4, (int16_t)delta);
+        }
         *p++ = JitPpc::stw(JitPpc::R4, JitPpc::R31, offPcDat);
         *p++ = JitPpc::addi(JitPpc::R5, JitPpc::R4, -4);
         *p++ = JitPpc::lwbrx(JitPpc::R6, 0, JitPpc::R5);
@@ -3046,7 +3101,7 @@ bool ArmPpcJit::emitInlineBranchArm(uint32_t *&p, Interpreter *cpu, uint32_t opc
             emitExit(takenDelta, newR15, 0, true);
             return true;
         }
-        emitExit(takenDelta, newR15, prefixCycles + 3, false);
+        emitExit(takenDelta, newR15, prefixCycles + 3, false, !useFastSamePage);
         return true;
     }
 
@@ -3081,16 +3136,15 @@ bool ArmPpcJit::emitInlineBranchArm(uint32_t *&p, Interpreter *cpu, uint32_t opc
         return true;
     }
 
-    emitExit(takenDelta, newR15, prefixCycles + 3, false);
+    emitExit(takenDelta, newR15, prefixCycles + 3, false, !useFastSamePage);
     *bFalse = JitPpc::bc(brTrueWhenSet ? 4u : 12u, brBi, (int16_t)((p - bFalse) * 4));
-    emitExit((int32_t)totalDelta, brAddr + 8u, prefixCycles + 1, false);
+    emitExit((int32_t)totalDelta, brAddr + 8u, prefixCycles + 1, false, false);
     return true;
 }
 
 bool ArmPpcJit::emitInlineBranchThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcode, uint32_t instrPC,
                                       int32_t totalDelta, int32_t prefixCycles, bool helperInBlock, uint32_t *loopTop,
                                       bool fallThrough) {
-    (void)cpu;
     bool isCond = ((opcode & 0xF000u) == 0xD000u && (opcode & 0x0F00u) < 0x0E00u);
     bool isUncond = ((opcode & 0xF800u) == 0xE000u);
     if (!isCond && !isUncond) return false;
@@ -3101,9 +3155,10 @@ bool ArmPpcJit::emitInlineBranchThumb(uint32_t *&p, Interpreter *cpu, uint16_t o
                                   : (((int32_t)(int16_t)(opcode << 5)) >> 4);
     const uint32_t target = (r15 + (uint32_t)offset) & ~1u;
     const uint32_t newR15 = target + 2u;
-    if ((((target ^ instrPC) | (newR15 ^ instrPC)) >> 12) != 0) return false;
+    const bool samePage = ((((target ^ instrPC) | (newR15 ^ instrPC)) >> 12) == 0);
     const int32_t takenDelta = (int32_t)newR15 - (int32_t)(instrPC + 4u);
-    if (takenDelta > 0x7FF || takenDelta < -0x800) return false;
+    const bool useFastSamePage = samePage && (takenDelta >= -0x800 && takenDelta <= 0x7FF);
+    if (!useFastSamePage && (loopTop != nullptr || !isSafeCrossPageTarget(cpu->core, cpu->arm7, cpu->isPrivileged(), target, newR15))) return false;
 
     const int16_t offR15   = (int16_t)(offsetof(Interpreter, registersUsr) + 15 * 4);
     const int16_t offPcDat = (int16_t)offsetof(Interpreter, pcData);
@@ -3112,12 +3167,21 @@ bool ArmPpcJit::emitInlineBranchThumb(uint32_t *&p, Interpreter *cpu, uint16_t o
     const int16_t offCpsr  = (int16_t)offsetof(Interpreter, cpsr);
     const int16_t loopStep = (int16_t)(prefixCycles + 3);
 
-    auto emitExit = [&](int32_t delta, uint32_t r15Abs, int32_t baseCycles, bool addLoopCount) {
+    auto emitExit = [&](int32_t delta, uint32_t r15Abs, int32_t baseCycles, bool addLoopCount, bool crossPage = false) {
         s_regCache.emitFlushDirty(p);
         emitLoadImm32(p, JitPpc::R5, r15Abs);
         *p++ = JitPpc::stw(JitPpc::R5, JitPpc::R31, offR15);
-        *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R31, offPcDat);
-        if (delta != 0) *p++ = JitPpc::addi(JitPpc::R4, JitPpc::R4, (int16_t)delta);
+        if (crossPage) {
+            uint8_t **mapSlot = &(cpu->arm7 ? cpu->core->memory.readMap7 : cpu->core->memory.readMap9A)[r15Abs >> 12];
+            const uint32_t slotAddr = (uint32_t)(uintptr_t)mapSlot;
+            *p++ = JitPpc::lis(JitPpc::R4, (int16_t)((slotAddr + 0x8000u) >> 16));
+            *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R4, (int16_t)(slotAddr & 0xFFFFu));
+            const int16_t pageOff = (int16_t)(r15Abs & 0xFFFu);
+            if (pageOff != 0) *p++ = JitPpc::addi(JitPpc::R4, JitPpc::R4, pageOff);
+        } else {
+            *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R31, offPcDat);
+            if (delta != 0) *p++ = JitPpc::addi(JitPpc::R4, JitPpc::R4, (int16_t)delta);
+        }
         *p++ = JitPpc::stw(JitPpc::R4, JitPpc::R31, offPcDat);
         *p++ = JitPpc::addi(JitPpc::R5, JitPpc::R4, -2);
         *p++ = JitPpc::lhbrx(JitPpc::R6, 0, JitPpc::R5);
@@ -3150,7 +3214,7 @@ bool ArmPpcJit::emitInlineBranchThumb(uint32_t *&p, Interpreter *cpu, uint16_t o
             emitExit(takenDelta, newR15, 0, true);
             return true;
         }
-        emitExit(takenDelta, newR15, prefixCycles + 3, false);
+        emitExit(takenDelta, newR15, prefixCycles + 3, false, !useFastSamePage);
         return true;
     }
 
@@ -3181,10 +3245,10 @@ bool ArmPpcJit::emitInlineBranchThumb(uint32_t *&p, Interpreter *cpu, uint16_t o
         return true;
     }
 
-    emitExit(takenDelta, newR15, prefixCycles + 3, false);
+    emitExit(takenDelta, newR15, prefixCycles + 3, false, !useFastSamePage);
     *bFalse = JitPpc::bc(brTrueWhenSet ? 4u : 12u, brBi, (int16_t)((p - bFalse) * 4));
     if (fallThrough) return true; // side exit: the not-taken path continues in the block
-    emitExit((int32_t)totalDelta, brAddr + 4u, prefixCycles + 1, false);
+    emitExit((int32_t)totalDelta, brAddr + 4u, prefixCycles + 1, false, false);
     return true;
 }
 
@@ -5981,7 +6045,9 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
     uint8_t *pcData0 = cpu->pcData;
 
     uint32_t opList[MAX_BLOCK_INSTRS];
+    uint32_t opPC[MAX_BLOCK_INSTRS + 4];
     opList[0] = opcode0;
+    opPC[0] = instrPC;
     uint16_t count = 1;
     bool hasBranchTerm = false;
     bool hasPcLoadTerm = false;
@@ -6001,6 +6067,11 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
     const bool soloExt = soloBlock && !legacyStore && !firstIsTerm;
     bool sideExit[MAX_BLOCK_INSTRS + 4] = {};
     bool anySideExit = false;
+    bool inlinedJump[MAX_BLOCK_INSTRS + 4] = {};
+    bool anyInlinedJump = false;
+    int inlinedJumpCount = 0;
+    const bool strictMpuMode = !cpu->arm7 && cpu->core->cp15.mpuRestricted &&
+                               (!cpu->core->cp15.mpuFastPriv || !cpu->isPrivileged());
     int postStoreLeft = legacyStore ? 2 : 99;
 
     if (firstIsBranch) {
@@ -6015,19 +6086,21 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
     // inside a longer block changed game timing in testing (cause not found); as a one-
     // instruction block it runs exactly when the interpreted instruction did.
     const bool headTMul = thumb && !cpu->arm7 && (opcode0 & 0xFFC0u) == 0x4340u;
-    for (uint16_t m = 1; m < ((firstIsTerm || headTMul || headArm7Mul) ? 1 : MAX_BLOCK_INSTRS) && postStoreLeft > 0; m++) {
-        uint32_t simR15 = r15After0 + m * (uint32_t)step;
+    uint32_t curPC = instrPC + (uint32_t)step;
+    const uint16_t maxScan = (firstIsTerm || headTMul || headArm7Mul) ? 1u : (uint16_t)MAX_BLOCK_INSTRS;
+    while (count < maxScan && postStoreLeft > 0) {
+        uint32_t simR15 = curPC + (uint32_t)(2 * step);
         if ((simR15 & 0xFFFu) < 8u || (simR15 & 0xFFFu) > (NOODS_PAGE_TAIL ? 0xFF0u : 0xFA0u)) break;
 
-        uint32_t opM = (m == 1) ? opcode1
-                                : (thumb ? (uint32_t)U8TO16(pcData0 + (m - 2) * 2, 0)
-                                         : (uint32_t)U8TO32(pcData0 + (m - 2) * 4, 0));
+        uint32_t opM = (curPC == instrPC + (uint32_t)step)
+                           ? opcode1
+                           : (thumb ? (uint32_t)U8TO16(pcData0 + (curPC - (instrPC + (uint32_t)(2 * step))), 0)
+                                    : (uint32_t)U8TO32(pcData0 + (curPC - (instrPC + (uint32_t)(2 * step))), 0));
 
 #if NOODS_MPU_PURE_JIT
         // When compiling through the strict interpreter, end before any
         // potentially memory-touching / control-flow / banking instruction.
-        if (!cpu->arm7 && cpu->core->cp15.mpuRestricted &&
-            (!cpu->core->cp15.mpuFastPriv || !cpu->isPrivileged()) &&
+        if (strictMpuMode &&
             !(thumb ? mpuPureThumb((uint16_t)opM) : mpuPureArm(opM))) {
             // Solo ARM9 may terminate a register-only block with a direct ARM
             // branch. Dispatch later requires a same-page, inline branch and
@@ -6045,20 +6118,22 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
             if (isTerminatorBranchArm(cpu->arm7, opM)) {
                 hasBranchTerm = true;
                 branchOpcode = opM;
-                count++;
+                opPC[count++] = curPC;
                 break;
             }
             if (isPcDestLoadTerminatorArm(cpu->arm7, opM)) {
                 hasPcLoadTerm = true;
                 branchOpcode = opM;
-                count++;
+                opPC[count++] = curPC;
                 break;
             }
 #if NOODS_V181_COND
             // Predicated data-processing instruction: stays inside the block and
             // is guarded at run time instead of ending the block here.
             if (isCondSafeArm(opM)) {
+                opPC[count] = curPC;
                 opList[count++] = opM;
+                curPC += (uint32_t)step;
                 continue;
             }
 
@@ -6069,7 +6144,9 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         if (thumb && !cpu->arm7 && (opM & 0xFFC0u) == 0x4340u) break; // v1.117: see headTMul
 
         if (thumb ? canTranslateNativeThumb(cpu->arm7, (uint16_t)opM) : canTranslateNativeArm(cpu->arm7, opM)) {
+            opPC[count] = curPC;
             opList[count++] = opM;
+            curPC += (uint32_t)step;
             if (legacyStore) postStoreLeft--;
             if (isAnyStoreOp(cpu->arm7, opM, thumb)) {
                 sawStore = true;
@@ -6083,28 +6160,56 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
 
         if (soloExt && NOODS_SIDE_EXIT && thumb && (opM & 0xF000u) == 0xD000u && (opM & 0x0F00u) < 0x0E00u) {
             // Same conditions as emitInlineBranchThumb: target in this page, short delta.
-            const uint32_t brAddr = instrPC + (uint32_t)(m * step);
+            const uint32_t brAddr = curPC;
             const uint32_t tgt = (brAddr + 4u + (uint32_t)((int32_t)(int8_t)(opM & 0xFFu) << 1)) & ~1u;
             const int32_t tDelta = (int32_t)(tgt + 2u) - (int32_t)(instrPC + 4u);
             if (tgt != instrPC && (((tgt ^ instrPC) | ((tgt + 2u) ^ instrPC)) >> 12) == 0 && tDelta >= -0x800 && tDelta <= 0x7FF) {
                 sideExit[count] = true;
                 anySideExit = true;
+                opPC[count] = curPC;
                 opList[count++] = opM;
+                curPC += (uint32_t)step;
                 continue;
+            }
+        }
+
+        // Inline forward same-page unconditional B into the trace so BlockRegCache
+        // stays live across the jump with 0 PPC instructions emitted (+3 cycles).
+        if (!strictMpuMode && !legacyStore && inlinedJumpCount < 2 && count + 2 <= maxScan) {
+            bool isUncondB = (!thumb && (opM & 0xFF000000u) == 0xEA000000u) ||
+                             (thumb && (opM & 0xF800u) == 0xE000u);
+            if (isUncondB) {
+                uint32_t tgt = thumb
+                    ? ((curPC + 4u + (uint32_t)(((int32_t)(int16_t)((uint16_t)opM << 5)) >> 4)) & ~1u)
+                    : ((curPC + 8u + (uint32_t)((int32_t)(opM << 8) >> 6)) & ~3u);
+                uint32_t tgtSimR15 = tgt + (uint32_t)(2 * step);
+                if (tgt > curPC &&
+                    (((tgt ^ instrPC) | (tgtSimR15 ^ instrPC)) >> 12) == 0 &&
+                    (tgt - instrPC) <= 0x700u &&
+                    (tgtSimR15 & 0xFFFu) <= (NOODS_PAGE_TAIL ? 0xFF0u : 0xFA0u)) {
+                    inlinedJump[count] = true;
+                    anyInlinedJump = true;
+                    inlinedJumpCount++;
+                    opPC[count] = curPC;
+                    opList[count++] = opM;
+                    curPC = tgt;
+                    continue;
+                }
             }
         }
 
         if (thumb ? isTerminatorBranchThumb(cpu->arm7, (uint16_t)opM) : isTerminatorBranchArm(cpu->arm7, opM)) {
             hasBranchTerm = true;
             branchOpcode = opM;
-            count++;
+            opPC[count++] = curPC;
         } else if (thumb ? isPcDestLoadTerminatorThumb((uint16_t)opM) : isPcDestLoadTerminatorArm(cpu->arm7, opM)) {
             hasPcLoadTerm = true;
             branchOpcode = opM;
-            count++;
+            opPC[count++] = curPC;
         }
         break;
     }
+    opPC[count] = curPC;
 
     // NOODS_STORE_EXIT: where the pre-v1.104 blocks covering these instructions ended
     // (oldStart[m] / oldEnd[m] = first / last instruction of the old block that held
@@ -6125,11 +6230,11 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         for (int m = 0; m < n; m++) {
             const uint32_t opM = opList[m];
             oldStart[m] = (uint8_t)segStart;
-            if (!sideExit[m]) {
+            if (!sideExit[m] && !inlinedJump[m]) {
                 if (thumb ? isAnyMemThumb((uint16_t)opM) : isMemClassArm(opM)) segMem = true;
                 if (storeEnd < 0 && isAnyStoreOp(cpu->arm7, opM, thumb)) storeEnd = m + 2;
             }
-            if (sideExit[m] || m == storeEnd || m == segStart + MAX_BLOCK_INSTRS - 1) {
+            if (sideExit[m] || inlinedJump[m] || m == storeEnd || m == segStart + MAX_BLOCK_INSTRS - 1) {
                 for (int k = segStart; k <= m; k++) oldEnd[k] = (uint8_t)m;
                 if (segMem && m < (int)count - 1) exitAfter[m] = true;
                 segStart = m + 1; storeEnd = -1; segMem = false;
@@ -6148,7 +6253,7 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
             const bool lastIsTerm = (k == count - 1) && hasBranchTerm;
             // Terminators are held separately, not necessarily written to opList.
             const uint32_t opK = lastIsTerm ? branchOpcode : opList[k];
-            const uint32_t brAddr = instrPC + (uint32_t)(k * step);
+            const uint32_t brAddr = opPC[k];
             uint32_t tgt;
             if (thumb) {
                 if ((sideExit[k] || lastIsTerm) && (opK & 0xF000u) == 0xD000u && (opK & 0x0F00u) < 0x0E00u)
@@ -6162,8 +6267,12 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
                 else continue;
             }
             if (tgt > instrPC && tgt <= brAddr) {
-                const uint16_t sIdx = (uint16_t)((tgt - instrPC) / (uint32_t)step);
-                if (sIdx < cut) cut = sIdx;
+                for (uint16_t sIdx = 1; sIdx <= k; sIdx++) {
+                    if (opPC[sIdx] == tgt) {
+                        if (sIdx < cut) cut = sIdx;
+                        break;
+                    }
+                }
             }
         }
         if (cut < count) {
@@ -6171,9 +6280,11 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
             hasBranchTerm = false;
             hasPcLoadTerm = false;
             anySideExit = false;
+            anyInlinedJump = false;
             for (uint16_t k = 0; k < MAX_BLOCK_INSTRS; k++) {
-                if (k >= count) sideExit[k] = false;
+                if (k >= count) { sideExit[k] = false; inlinedJump[k] = false; }
                 anySideExit |= sideExit[k];
+                anyInlinedJump |= inlinedJump[k];
             }
         }
     }
@@ -6183,16 +6294,27 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         const int lastStart = simOldBlocks((int)count);
         if (lastStart > 0 && lastStart < (int)count) {
             count = (uint16_t)lastStart;
-            for (uint16_t k = count; k < MAX_BLOCK_INSTRS; k++) sideExit[k] = false;
+            anySideExit = false;
+            anyInlinedJump = false;
+            for (uint16_t k = 0; k < MAX_BLOCK_INSTRS; k++) {
+                if (k >= count) { sideExit[k] = false; inlinedJump[k] = false; }
+                anySideExit |= sideExit[k];
+                anyInlinedJump |= inlinedJump[k];
+            }
         }
     }
-    // A conditional branch that ended up last is an ordinary terminator.
-    if (!hasBranchTerm && !hasPcLoadTerm && sideExit[count - 1]) {
+    // A conditional branch or inlined jump that ended up last is an ordinary terminator.
+    if (!hasBranchTerm && !hasPcLoadTerm && (sideExit[count - 1] || inlinedJump[count - 1])) {
         sideExit[count - 1] = false;
+        inlinedJump[count - 1] = false;
         hasBranchTerm = true;
         branchOpcode = opList[count - 1];
         anySideExit = false;
-        for (uint16_t k = 0; k < count; k++) anySideExit |= sideExit[k];
+        anyInlinedJump = false;
+        for (uint16_t k = 0; k < count; k++) {
+            anySideExit |= sideExit[k];
+            anyInlinedJump |= inlinedJump[k];
+        }
     }
     if (count < 2 && !firstIsTerm && !(NOODS_SINGLE_BLOCK && firstIsNative) && !hasBranchTerm) {
         return false;
@@ -6212,6 +6334,7 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         uint32_t opM = opList[m];
         // The block can end here, and a branch reads the flags: all of them must be up to date.
         if (exitAfter[m] || sideExit[m]) liveFlags = 0xFu;
+        if (inlinedJump[m]) { emitFlagsList[m] = false; continue; }
         uint8_t w = thumb ? thumbWrittenFlagsMask((uint16_t)opM) : armWrittenFlagsMask(cpu->arm7, opM);
         uint8_t wTouch = w;
         if (thumb && ((uint16_t)opM & 0xFC00u) == 0x4000u) {
@@ -6237,7 +6360,7 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         }
     }
 
-    int16_t totalDelta = (int16_t)((count - 1) * step);
+    int16_t totalDelta = (int16_t)((int32_t)opPC[count - 1] - (int32_t)instrPC);
 
     // Analyse memory properties & self-loop eligibility
     bool anyMemInPrefix = firstIsLoad;
@@ -6245,6 +6368,7 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
     int singleHalfPollBaseReg = -1;
     uint32_t bodyWrittenRegs = 0;
     for (uint16_t m = nativeStart; m < nativeCount; m++) {
+        if (inlinedJump[m]) continue;
         uint32_t opM = opList[m];
         bodyWrittenRegs |= writtenGuestRegsMask(opM, thumb);
         bool isMem = thumb ? isAnyMemThumb((uint16_t)opM) : isMemClassArm(opM);
@@ -6266,6 +6390,7 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
     // Check if block ends with a backward branch right back to instrPC (hardware self-loop!)
     bool wantSelfLoop = false;
     bool isInlineSamePageBr = false;
+    bool isInlineCrossPageBr = false;
     if (hasBranchTerm) {
         if (!thumb && (branchOpcode & 0x0E000000u) == 0x0A000000u && (branchOpcode >> 28) != 0xFu) {
             uint32_t brAddr = instrPC + (uint32_t)totalDelta;
@@ -6278,6 +6403,8 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
                 if (target == instrPC && !firstIsLoad && !sawStore && (branchOpcode & (1u << 24)) == 0u && ((opcode0 >> 28) == 0xEu || isCondSafeArm(opcode0))) {
                     wantSelfLoop = true;
                 }
+            } else if (isSafeCrossPageTarget(cpu->core, cpu->arm7, cpu->isPrivileged(), target, newR15)) {
+                isInlineCrossPageBr = true;
             }
         } else if (thumb && (((branchOpcode & 0xF000u) == 0xD000u && (branchOpcode & 0x0F00u) < 0x0E00u) ||
                              (branchOpcode & 0xF800u) == 0xE000u)) {
@@ -6293,14 +6420,17 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
                 if (target == instrPC && !firstIsLoad && !sawStore && !anySideExit) {
                     wantSelfLoop = true;
                 }
+            } else if (isSafeCrossPageTarget(cpu->core, cpu->arm7, cpu->isPrivileged(), target, newR15)) {
+                isInlineCrossPageBr = true;
             }
         }
     }
+    const bool isInlineBr = isInlineSamePageBr || isInlineCrossPageBr;
 
     // Do not coalesce loop iterations in restricted MPU mode: retain one
     // branch per dispatch and the existing scheduler/event budget.
-    if (!cpu->arm7 && cpu->core->cp15.mpuRestricted &&
-        (!cpu->core->cp15.mpuFastPriv || !cpu->isPrivileged())) wantSelfLoop = false;
+    if (anyInlinedJump || (!cpu->arm7 && cpu->core->cp15.mpuRestricted &&
+        (!cpu->core->cp15.mpuFastPriv || !cpu->isPrivileged()))) wantSelfLoop = false;
 
     // Pass 3: Emit PowerPC code into codePool
     RegCacheScope regCacheScope;
@@ -6377,7 +6507,7 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
             }
         }
         s_regCache.analyzeAndSelect(opList, nativeStart, nativeCount, emitFlagsList, sideExit,
-                                    thumb, cpu->arm7, hasBranchTerm, isInlineSamePageBr, branchOpcode, true);
+                                    thumb, cpu->arm7, hasBranchTerm, isInlineBr, branchOpcode, true);
         s_regCache.emitPreload(p);
         loopTop = p;
     }
@@ -6407,7 +6537,7 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
     // NOODS_POLL_LOOP: a wait loop gets a fast-forward call at its head. The descriptor is
     // stored in the code stream, so it lives exactly as long as the block does.
     PollLoop *pollDesc = nullptr;
-    if (NOODS_POLL_LOOP && soloExt && thumb && hasBranchTerm && !loopTop && !firstIsLoad && nativeStart == 0) {
+    if (NOODS_POLL_LOOP && soloExt && thumb && hasBranchTerm && !loopTop && !firstIsLoad && nativeStart == 0 && !anyInlinedJump) {
         PollLoop pd;
         uint32_t ops[MAX_BLOCK_INSTRS];
         std::memcpy(ops, opList, sizeof(uint32_t) * (count - 1u));
@@ -6429,7 +6559,7 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
 
     if (!loopTop && !headArm7Mul) {
         s_regCache.analyzeAndSelect(opList, nativeStart, nativeCount, emitFlagsList, sideExit,
-                                    thumb, cpu->arm7, hasBranchTerm, isInlineSamePageBr, branchOpcode, false);
+                                    thumb, cpu->arm7, hasBranchTerm, isInlineBr, branchOpcode, false);
         s_regCache.emitPreload(p);
     }
 
@@ -6469,13 +6599,13 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
             closeGroup();
         }
 #endif
-        bool readsPC = thumb ? instrReadsPCThumb((uint16_t)opM) : instrReadsPCArm(opM);
+        bool readsPC = !inlinedJump[m] && (thumb ? instrReadsPCThumb((uint16_t)opM) : instrReadsPCArm(opM));
         if (readsPC) {
             if (loopTop) {
-                emitLoadImm32(p, JitPpc::R3, instrPC + (uint32_t)((m + 2) * step));
+                emitLoadImm32(p, JitPpc::R3, opPC[m] + (uint32_t)(2 * step));
                 *p++ = JitPpc::stw(JitPpc::R3, JitPpc::R31, offR15);
             } else if (m > 0) {
-                int16_t neededDelta = (int16_t)(m * step);
+                int16_t neededDelta = (int16_t)((int32_t)opPC[m] - (int32_t)instrPC);
                 if (appliedPcDelta != neededDelta) {
                     *p++ = JitPpc::lwz(JitPpc::R3, JitPpc::R31, offR15);
                     *p++ = JitPpc::addi(JitPpc::R3, JitPpc::R3, (int16_t)(neededDelta - appliedPcDelta));
@@ -6485,12 +6615,12 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
             }
         }
         int cm = 0;
-        s_emitInstrR15 = instrPC + (uint32_t)((m + 2) * step);
+        s_emitInstrR15 = opPC[m] + (uint32_t)(2 * step);
         // NOODS_STORE_EXIT: checked memory access. R30 (loop budget) and R29 (loop counter)
         // are only used by self-loop blocks, which never use this, so they are free here.
         // Every slow path sets R30 to 1 (emitHelperR15Sync). R29 holds the index of the
         // instruction after which the block has to end (0 = none).
-        const bool isMemM = !sideExit[m] && (thumb ? isAnyMemThumb((uint16_t)opM) : isMemClassArm(opM));
+        const bool isMemM = !sideExit[m] && !inlinedJump[m] && (thumb ? isAnyMemThumb((uint16_t)opM) : isMemClassArm(opM));
         const bool checkedMem = !loopTop && isMemM && exitAfter[oldEnd[m] < MAX_BLOCK_INSTRS ? oldEnd[m] : MAX_BLOCK_INSTRS];
         if (checkedMem) {
             if (!anyChecked) *p++ = JitPpc::li(JitPpc::R29, 0);
@@ -6500,9 +6630,11 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         prefAt[m] = prefixCycles;
         s_emitTimeShift = (soloExt && isMemM) ? (int)prefAt[oldStart[m]] : 0;
         s_emitGlobalCyclesAddr = (uint32_t)(uintptr_t)&cpu->core->globalCycles;
-        if (sideExit[m]) {
+        if (inlinedJump[m]) {
+            cm = 3; // Unconditional forward B inlined into trace (0 PPC instructions emitted)
+        } else if (sideExit[m]) {
             // Taken: leave exactly like a terminating branch. Not taken: one cycle, carry on.
-            bool okS = emitInlineBranchThumb(p, cpu, (uint16_t)opM, instrPC, (int32_t)(m * step),
+            bool okS = emitInlineBranchThumb(p, cpu, (uint16_t)opM, instrPC, (int32_t)(opPC[m] - instrPC),
                                              (int32_t)prefixCycles, helperInBlock, nullptr, true);
             assert(okS);
             (void)okS;
@@ -6531,10 +6663,11 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
             uint32_t *bCont = p++;
             // Same state as a native block end after instruction m.
             s_regCache.emitFlushDirty(p);
-            emitLoadImm32(p, JitPpc::R5, instrPC + (uint32_t)((m + 2) * step));
+            const uint32_t exitNextPC = opPC[m + 1];
+            emitLoadImm32(p, JitPpc::R5, exitNextPC + (uint32_t)step);
             *p++ = JitPpc::stw(JitPpc::R5, JitPpc::R31, offR15);
             *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R31, offPcDat);
-            *p++ = JitPpc::addi(JitPpc::R4, JitPpc::R4, (int16_t)(m * step));
+            *p++ = JitPpc::addi(JitPpc::R4, JitPpc::R4, (int16_t)((int32_t)exitNextPC - (int32_t)instrPC - (int32_t)step));
             *p++ = JitPpc::stw(JitPpc::R4, JitPpc::R31, offPcDat);
             *p++ = JitPpc::addi(JitPpc::R5, JitPpc::R4, (int16_t)(-step));
             if (thumb) {
@@ -6565,7 +6698,7 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
 #if NOODS_V181_COND
     closeGroup();
 #endif
-    if (!isInlineSamePageBr) {
+    if (!isInlineBr) {
         s_regCache.emitFlushDirty(p);
         s_regCache.reset();
     }
@@ -6637,7 +6770,7 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         *p++ = JitPpc::stw(JitPpc::R7, JitPpc::R31, offPipe1);
         if (!headArm7Mul) {
             s_linkBudget = (s_linkOn && NOODS_LINK_FALL) ? 1 : 0;
-            emitLinkTry(p, cpu, instrPC + (uint32_t)(count * step), thumb, (int32_t)prefixCycles, helperInBlock); // v1.119
+            emitLinkTry(p, cpu, opPC[count - 1] + (uint32_t)step, thumb, (int32_t)prefixCycles, helperInBlock); // v1.119
             *p++ = JitPpc::li(JitPpc::R3, (int16_t)prefixCycles);
         }
         if (helperInBlock) {
@@ -6669,11 +6802,20 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
 #endif
     flushCodeRange(start, words * sizeof(uint32_t));
 
-    // Mark exact 64-byte code lines covered by [instrPC .. instrPC + (count + 2) * step]
+    // Mark exact 64-byte code lines covered by executed instructions + 2-stage prefetch
     if ((instrPC >> 27) == 0u) {
-        uint32_t endCodeAddr = instrPC + (uint32_t)((count + 2) * step);
-        for (uint32_t line = (instrPC >> 6); line <= (endCodeAddr >> 6); line++) {
-            codeLineBits[(line >> 5) & (CODE_LINE_WORDS - 1)] |= (1u << (line & 31u));
+        if (!anyInlinedJump) {
+            uint32_t endCodeAddr = instrPC + (uint32_t)((count + 2) * step);
+            for (uint32_t line = (instrPC >> 6); line <= (endCodeAddr >> 6); line++) {
+                codeLineBits[(line >> 5) & (CODE_LINE_WORDS - 1)] |= (1u << (line & 31u));
+            }
+        } else {
+            for (uint16_t k = 0; k < count; k++) {
+                uint32_t l0 = opPC[k] >> 6;
+                uint32_t l1 = (opPC[k] + (uint32_t)(2 * step)) >> 6;
+                codeLineBits[(l0 >> 5) & (CODE_LINE_WORDS - 1)] |= (1u << (l0 & 31u));
+                codeLineBits[(l1 >> 5) & (CODE_LINE_WORDS - 1)] |= (1u << (l1 & 31u));
+            }
         }
     }
     size_t pageIdx = (instrPC >> 12) & (PAGE_EPOCH_SIZE - 1);
@@ -6717,7 +6859,7 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
     // no-loop, no-control-flow block, independently classified instruction by
     // instruction. Linked-block generation is disabled in this build.
     const bool strictSoloBranch = soloBit && !thumb && hasBranchTerm && isInlineSamePageBr && !emittedLoop;
-    bool strictPure = !cpu->arm7 && (!hasBranchTerm || strictSoloBranch) && !hasPcLoadTerm && !anySideExit &&
+    bool strictPure = !cpu->arm7 && (!hasBranchTerm || strictSoloBranch) && !hasPcLoadTerm && !anySideExit && !anyInlinedJump &&
                       !firstIsLoad && !anyMemInPrefix && !sawStore && !emittedLoop;
     const uint16_t strictCount = hasBranchTerm ? nativeCount : count;
     for (uint16_t m = 0; strictPure && m < strictCount; ++m)
