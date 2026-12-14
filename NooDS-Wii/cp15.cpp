@@ -126,6 +126,7 @@ uint8_t Cp15::fillPagePermSlow(uint32_t page) {
 
 void Cp15::updateMpuState() {
     execOkPage = 0xFFFFFFFFu;
+    execOkPrivPage = 0xFFFFFFFFu;
     if (++mpuGen == 0) {
         if (pageGen) memset(pageGen, 0, sizeof(uint16_t) * 0x100000);
         mpuGen = 1;

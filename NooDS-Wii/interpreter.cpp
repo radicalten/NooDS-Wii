@@ -80,7 +80,7 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
         instrPC = r15 - 2u;
         step = 2u;
         wantFlags = (currentEpoch << 2) | 3u;
-        bIdx = ((instrPC >> 1) ^ (instrPC >> 11)) & (BLOCK_TABLE_SIZE - 1);
+        bIdx = ((instrPC >> 1) ^ (instrPC >> 17)) & (BLOCK_TABLE_SIZE - 1);
     } else {
         if (__builtin_expect(((r15 + 4u) & 0xFFCu) == 0u, 0)) { DISPATCH_STAT(++g_fdWhy[arm7?1:0][FD_WRAP]); return 0; }
         const uint8_t cond = Interpreter::condition[((op0 >> 24) & 0xF0u) | (cpsr >> 28)];
@@ -97,6 +97,8 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
                         if (page != core->cp15.execOkPage) {
                             if (!(core->cp15.getPagePerm(page) & 0x04)) return 0;
                             core->cp15.execOkPage = page;
+                            core->cp15.execOkPriv = 1u;
+                            core->cp15.execOkPrivPage = page;
                         }
                     } else {
                         // False condition: no data access or other guest state
@@ -119,7 +121,7 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
         instrPC = r15 - 4u;
         step = 4u;
         wantFlags = (currentEpoch << 2) | 1u;
-        bIdx = ((instrPC >> 2) ^ (instrPC >> 11)) & (BLOCK_TABLE_SIZE - 1);
+        bIdx = ((instrPC >> 2) ^ (instrPC >> 17)) & (BLOCK_TABLE_SIZE - 1);
     }
     if (__builtin_expect(pd == nullptr, 0)) return 0;
 
@@ -175,6 +177,7 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
                 }
                 core->cp15.execOkPage = page;
                 core->cp15.execOkPriv = priv ? 1u : 0u;
+                core->cp15.execOkPrivPage = (priv && core->cp15.mpuFastPriv) ? page : 0xFFFFFFFFu;
             }
         }
 #elif NOODS_MPU_PURE_JIT
@@ -2133,7 +2136,7 @@ template <bool _arm7, int shift> void Interpreter::runCoreSingle(Core &core) {
         // Run a CPU until the next scheduled task
         core.globalCycles = std::max(core.globalCycles, arm.cycles);
 #if NOODS_JIT && NOODS_JIT_BLOCKS
-        ArmPpcJit::linkMode = 0u; // v1.120: set again by the loop that supports block links
+        ArmPpcJit::linkMode = 0u; ArmPpcJit::linkLimit = 0u;
 #endif
 #if NOODS_JIT && NOODS_JIT_BLOCKS
         if (__builtin_expect(Settings::gbaFastTiming && _arm7 && core.gbaMode && shift == 0, 0))
@@ -2195,6 +2198,7 @@ template <bool _arm7, int shift> void Interpreter::runCoreSingle(Core &core) {
             const bool jitOn = Settings::armJit != 0;
             ArmPpcJit::linkMode = _arm7 ? 3u : 1u; // v1.120
             while (core.events.frontCycles > arm.cycles) {
+                ArmPpcJit::linkLimit = core.events.frontCycles;
                 int c = 0;
                 if (__builtin_expect(jitOn, 1))
                     c = ArmPpcJit::fastDispatch(&arm, &core, _arm7, (uint32_t)shift, [&](bool) {
@@ -2312,6 +2316,7 @@ void Interpreter::runCoreNds(Core &core) {
             if (!arm9.halted && arm9.cycles < sliceEnd) {
                 core.globalCycles = std::max<uint32_t>(baseCycles, arm9.cycles);
                 ArmPpcJit::linkEvTarget = sliceEnd;
+                ArmPpcJit::linkLimit = sliceEnd;
                 while (core.globalCycles < sliceEnd && !arm9.halted && core.events.frontCycles == evTarget) {
                     const uint32_t rem9 = sliceEnd - core.globalCycles;
                     int c9 = 0;
@@ -2330,6 +2335,7 @@ void Interpreter::runCoreNds(Core &core) {
             if (!arm7.halted && arm7.cycles < sliceEnd7) {
                 core.globalCycles = std::max<uint32_t>(baseCycles, arm7.cycles);
                 ArmPpcJit::linkEvTarget = sliceEnd7;
+                ArmPpcJit::linkLimit = sliceEnd7;
                 while (core.globalCycles < sliceEnd7 && !arm7.halted && core.events.frontCycles == evNow) {
                     const uint32_t rem7 = (sliceEnd7 - core.globalCycles + 1u) >> 1;
                     int c7 = 0;
@@ -2445,7 +2451,7 @@ void Interpreter::runCoreDsi(Core &core) {
 
         // Run both CPUs until the next scheduled task
 #if NOODS_JIT && NOODS_JIT_BLOCKS
-        ArmPpcJit::linkMode = 0u; // v1.120: no block links in DSi mode
+        ArmPpcJit::linkMode = 0u; ArmPpcJit::linkLimit = 0u;
 #endif
         while (core.events[0].cycles > core.globalCycles) {
             // Run the ARM9 twice as fast as usual
