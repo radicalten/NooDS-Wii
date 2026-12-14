@@ -675,6 +675,10 @@ void Spu::wakeNdsSpu() {
 }
 
 void Spu::mixNdsSamples(uint32_t count) {
+    mixNdsSamplesCore(count, false);
+}
+
+void Spu::mixNdsSamplesCore(uint32_t count, bool withCapture) {
     int32_t mixL[NDS_SPU_BATCH_SIZE];
     int32_t mixR[NDS_SPU_BATCH_SIZE];
     int32_t ch1L[NDS_SPU_BATCH_SIZE];
@@ -794,6 +798,8 @@ void Spu::mixNdsSamples(uint32_t count) {
             bool    aTog = adpcmToggle[i];
             int32_t aLoopVal = adpcmLoopValue[i];
             int8_t  aLoopIdx = adpcmLoopIndex[i];
+            uint8_t curByte = 0;
+            bool    hasCurByte = false;
 
             int32_t prodL = aVal * gainL;
             int32_t prodR = aVal * gainR;
@@ -819,12 +825,25 @@ void Spu::mixNdsSamples(uint32_t count) {
                     timer += tmr;
                     overflow = (timer < tmr);
 
-                    if (__builtin_expect(curAddr == loopAddr && !aTog, 0)) {
-                        aLoopVal = aVal;
-                        aLoopIdx = aIdx;
+                    uint8_t nibble;
+                    if (!aTog) {
+                        if (__builtin_expect(curAddr == loopAddr, 0)) {
+                            aLoopVal = aVal;
+                            aLoopIdx = aIdx;
+                        }
+                        curByte = read8Fast(curAddr);
+                        hasCurByte = true;
+                        nibble = curByte & 0x0F;
+                        aTog = true;
+                    } else {
+                        if (__builtin_expect(!hasCurByte, 0)) {
+                            curByte = read8Fast(curAddr);
+                        }
+                        nibble = curByte >> 4;
+                        aTog = false;
+                        hasCurByte = false;
+                        curAddr++;
                     }
-                    const uint8_t byte = read8Fast(curAddr);
-                    const uint8_t nibble = aTog ? (byte >> 4) : (byte & 0x0F);
                     const int32_t step = adpcmTable[aIdx];
                     int32_t diff = step >> 3;
                     if (nibble & 1) diff += step >> 2;
@@ -841,8 +860,6 @@ void Spu::mixNdsSamples(uint32_t count) {
                     if (idx <  0) idx =  0;
                     if (idx > 88) idx = 88;
                     aIdx = (int8_t)idx;
-                    aTog = !aTog;
-                    if (!aTog) curAddr++;
 
                     if (__builtin_expect(curAddr >= endAddr, 0)) {
                         if (isLoop) {
@@ -850,6 +867,7 @@ void Spu::mixNdsSamples(uint32_t count) {
                             aVal = aLoopVal;
                             aIdx = aLoopIdx;
                             aTog = false;
+                            hasCurByte = false;
                         } else {
                             soundCnt[i] &= ~BIT(31);
                             enabled     &= ~BIT(i);
@@ -1033,6 +1051,91 @@ void Spu::mixNdsSamples(uint32_t count) {
         soundCurrent[i] = curAddr;
     }
 
+    if (withCapture) {
+        uint8_t **const writeMap7 = core->memory.writeMap7;
+        for (int c = 0; c < 2; ++c) {
+            const uint8_t capCnt = sndCapCnt[c];
+            if (!(capCnt & BIT(7))) continue;
+            const uint16_t capTmr = soundTmr[1 + (c << 1)];
+            const uint32_t capDad = sndCapDad[c];
+            const uint32_t capEnd = capDad + sndCapLen[c] * 4u;
+            const bool is8Bit = (capCnt & BIT(3)) != 0;
+            const bool oneShot = (capCnt & BIT(2)) != 0;
+            const int32_t *const srcMix = (c == 0) ? mixL : mixR;
+            uint16_t capTimer = sndCapTimers[c];
+            uint32_t capAddr = sndCapCurrent[c];
+            uint32_t cachedPageIdx = capAddr >> 12;
+            uint8_t *cachedPage = writeMap7[cachedPageIdx];
+
+            uint32_t s = 0;
+            bool stopped = false;
+            while (s < count) {
+                const uint32_t run = ((0x10000u - (uint32_t)capTimer) + 511u) >> 9;
+                const uint32_t rem = count - s;
+                if (run > rem) {
+                    capTimer = (uint16_t)(capTimer + (rem << 9));
+                    break;
+                }
+                const uint32_t hitSample = s + run - 1u;
+                s += run;
+                capTimer = (uint16_t)(capTimer + (run << 9));
+
+                int32_t sample = srcMix[hitSample];
+                if (sample >  0x7FFFFF) sample =  0x7FFFFF;
+                if (sample < -0x800000) sample = -0x800000;
+
+                bool overflow;
+                do {
+                    capTimer += capTmr;
+                    overflow = (capTimer < capTmr);
+                    const uint32_t pIdx = capAddr >> 12;
+                    if (__builtin_expect(pIdx != cachedPageIdx, 0)) {
+                        cachedPageIdx = pIdx;
+                        cachedPage = writeMap7[pIdx];
+                    }
+                    if (is8Bit) {
+                        const uint8_t v = (uint8_t)(sample >> 16);
+                        if (__builtin_expect(cachedPage != nullptr && (((uintptr_t)cachedPage & 1u) == 0u), 1))
+                            cachedPage[capAddr & 0xFFFu] = v;
+                        else
+                            core->memory.write<uint8_t>(1, capAddr, v);
+                        capAddr += 1u;
+                    } else {
+                        const uint16_t v = (uint16_t)(sample >> 8);
+                        if (__builtin_expect(cachedPage != nullptr && (((uintptr_t)cachedPage & 1u) == 0u), 1)) {
+                            uint8_t *p = cachedPage + (capAddr & 0xFFEu);
+#ifdef ENDIAN_BIG
+                            if (((uintptr_t)p & 1u) == 0u) {
+                                const uint16_t raw = __builtin_bswap16(v);
+                                __builtin_memcpy(p, &raw, 2);
+                            } else
+#endif
+                            {
+                                p[0] = (uint8_t)v;
+                                p[1] = (uint8_t)(v >> 8);
+                            }
+                        } else {
+                            core->memory.write<uint16_t>(1, capAddr, v);
+                        }
+                        capAddr += 2u;
+                    }
+                    if (__builtin_expect(capAddr >= capEnd, 0)) {
+                        if (oneShot) {
+                            sndCapCnt[c] &= ~BIT(7);
+                            stopped = true;
+                            break;
+                        } else {
+                            capAddr = capDad;
+                        }
+                    }
+                } while (overflow);
+                if (stopped) break;
+            }
+            sndCapTimers[c] = capTimer;
+            sndCapCurrent[c] = capAddr;
+        }
+    }
+
     int masterVol = mainSoundCnt & 0x007F;
     if (masterVol == 127) masterVol = 128;
     const bool is16Bit = Settings::audio16Bit;
@@ -1105,6 +1208,88 @@ void Spu::mixNdsSamples(uint32_t count) {
 }
 
 void Spu::mixNdsSamplesWithCapture(uint32_t count) {
+    // Check whether either active capture unit's write range in this batch can
+    // overlap any active playback channel's read range. When disjoint (the common
+    // reverb/delay-line case), run the fast channel-outer mixer + batched capture.
+    bool canBatch = true;
+    struct Range { uint32_t a0, a1, b0, b1; };
+    Range capRanges[2];
+    int capRangeCount = 0;
+    for (int c = 0; c < 2; ++c) {
+        if (!(sndCapCnt[c] & BIT(7))) continue;
+        const uint32_t capDad = sndCapDad[c];
+        const uint32_t capLenBytes = sndCapLen[c] * 4u;
+        const uint32_t capEnd = capDad + capLenBytes;
+        const uint32_t capCur = sndCapCurrent[c];
+        if (capLenBytes == 0 || capCur < capDad || capCur >= capEnd) {
+            canBatch = false;
+            break;
+        }
+        const uint32_t capStep = 0x10000u - (uint32_t)soundTmr[1 + (c << 1)];
+        const uint32_t capTicks = (uint32_t)sndCapTimers[c] + count * 512u;
+        const uint32_t capWrites = (capTicks < 0x10000u) ? 0u : (1u + (capTicks - 0x10000u) / capStep);
+        const uint32_t capBytes = capWrites << ((sndCapCnt[c] & BIT(3)) ? 0u : 1u);
+        if (capBytes == 0) continue;
+        if (capBytes >= capLenBytes) {
+            canBatch = false;
+            break;
+        }
+        Range r;
+        r.a0 = capCur;
+        if (capCur + capBytes <= capEnd) {
+            r.a1 = capCur + capBytes;
+            r.b0 = r.b1 = 0;
+        } else {
+            r.a1 = capEnd;
+            if (sndCapCnt[c] & BIT(2)) {
+                r.b0 = r.b1 = 0;
+            } else {
+                r.b0 = capDad;
+                r.b1 = capDad + (capCur + capBytes - capEnd);
+            }
+        }
+        capRanges[capRangeCount++] = r;
+    }
+
+    if (canBatch && capRangeCount > 0) {
+        auto overlaps = [](uint32_t x0, uint32_t x1, uint32_t y0, uint32_t y1) -> bool {
+            return (x0 < y1) && (y0 < x1);
+        };
+        for (uint32_t mask = enabled; mask && canBatch; mask &= mask - 1) {
+            const int i = __builtin_ctz(mask);
+            const uint32_t cnt = soundCnt[i];
+            const uint8_t format = (cnt >> 29) & 0x3;
+            if (format == 3) continue;
+            const uint32_t chCur = soundCurrent[i];
+            const uint32_t chLoop = soundSad[i] + soundPnt[i] * 4u;
+            const uint32_t chEnd = chLoop + soundLen[i] * 4u;
+            const uint32_t chStep = 0x10000u - (uint32_t)soundTmr[i];
+            const uint32_t chTicks = (uint32_t)soundTimers[i] + count * 512u;
+            const uint32_t chSteps = (chTicks < 0x10000u) ? 0u : (1u + (chTicks - 0x10000u) / chStep);
+            const uint32_t chBytes = (format == 1) ? (chSteps * 2u + 2u) : (format == 0 ? (chSteps + 1u) : ((chSteps >> 1) + 2u));
+            const uint32_t chA0 = chCur;
+            const uint32_t chA1 = (chCur + chBytes <= chEnd || chEnd <= chCur) ? (chCur + chBytes) : chEnd;
+            const bool chWrap = (((cnt >> 27) & 0x3) == 1) && (chEnd > chCur) && (chCur + chBytes > chEnd);
+            const uint32_t chB0 = chLoop;
+            const uint32_t chB1 = chWrap ? (chLoop + (chCur + chBytes - chEnd)) : chLoop;
+            for (int r = 0; r < capRangeCount; ++r) {
+                const Range &cr = capRanges[r];
+                if (overlaps(chA0, chA1, cr.a0, cr.a1) ||
+                    (cr.b1 > cr.b0 && overlaps(chA0, chA1, cr.b0, cr.b1)) ||
+                    (chWrap && (overlaps(chB0, chB1, cr.a0, cr.a1) ||
+                                (cr.b1 > cr.b0 && overlaps(chB0, chB1, cr.b0, cr.b1))))) {
+                    canBatch = false;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (canBatch) {
+        mixNdsSamplesCore(count, true);
+        return;
+    }
+
     uint32_t packedBuf[NDS_SPU_BATCH_SIZE];
 
     for (uint32_t s = 0; s < count; ++s) {
@@ -1318,7 +1503,7 @@ void Spu::runSample() {
         }
     }
 
-    const uint32_t nextBatch = ((sndCapCnt[0] | sndCapCnt[1]) & BIT(7)) ? 1u : NDS_SPU_BATCH_SIZE;
+    const uint32_t nextBatch = NDS_SPU_BATCH_SIZE;
     ndsBatchStartCycle = now;
     ndsBatchCount      = nextBatch;
     core->schedule(NDS_SPU_SAMPLE, nextBatch * 1024u);
@@ -1582,7 +1767,6 @@ void Spu::writeSndCapCnt(int channel, uint8_t value) {
         sndCapCurrent[channel] = sndCapDad[channel];
         sndCapTimers[channel]  = soundTmr[1 + (channel << 1)];
         sndCapCnt[channel] = value & 0x8F;
-        wakeNdsSpu();
         return;
     }
     sndCapCnt[channel] = value & 0x8F;
