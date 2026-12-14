@@ -209,6 +209,38 @@ private:
     uint64_t curSlot0Mask = 0;
     uint32_t *pre3dCache = nullptr; // [192 * 256] allocated only for Engine A (192 KB)
     uint8_t *pre3dFlags = nullptr;  // [192 * 256] bit0=front, bit1=canBlend
+
+    // Mode 5 BG-only (pre-OBJ) scanline cache for static/semi-static extended affine BGs
+    // (e.g. MKDS bottom screen where moving OBJs invalidate Tier 1 every frame).
+    struct Mode5BgKey {
+        uint32_t dispCntBg;
+        uint32_t vramBgGen;
+        uint32_t palGen;
+        uint32_t bgCnt01;
+        uint32_t bgCnt23;
+        uint32_t bgHOfs01;
+        uint32_t bgVOfs01;
+        int32_t intX0;
+        int32_t intY0;
+        int32_t intX1;
+        int32_t intY1;
+        uint32_t bgPAC0;
+        uint32_t bgPAC1;
+        uint16_t mosaicBg;
+        bool operator==(const Mode5BgKey &o) const {
+            return dispCntBg == o.dispCntBg && vramBgGen == o.vramBgGen && palGen == o.palGen &&
+                   bgCnt01 == o.bgCnt01 && bgCnt23 == o.bgCnt23 &&
+                   bgHOfs01 == o.bgHOfs01 && bgVOfs01 == o.bgVOfs01 &&
+                   intX0 == o.intX0 && intY0 == o.intY0 && intX1 == o.intX1 && intY1 == o.intY1 &&
+                   bgPAC0 == o.bgPAC0 && bgPAC1 == o.bgPAC1 && mosaicBg == o.mosaicBg;
+        }
+    };
+    Mode5BgKey mode5BgKey[192] = {};
+    bool mode5BgValid[192] = {};
+    uint32_t *mode5BgPx = nullptr;   // [192 * 256] 18-bit RGB6 BG-only line (allocated lazily)
+    int8_t *mode5BgPrio = nullptr;   // [192 * 256] BG priority (0..3, or 4=backdrop)
+    bool blendBitsNeeded = true;     // false when drawObjects can skip blendBits[0] stores
+    bool bgOverwriteAll = false;     // true when drawExtended can skip prio <= p0[i] checks
     void buildWindowMask(int line);
 
     // v1.80: one parsed active-object list per scanline. It replaces the old
@@ -229,6 +261,18 @@ private:
     bool objectLineHasWin = false;
     int buildObjectLine(int line);
     // v1.123: which OAM entries can touch each line, rebuilt when OAM is written
+    struct ParsedObj {
+        uint16_t object[3];
+        int16_t x;
+        int16_t y;
+        uint8_t width;
+        uint8_t height;
+        uint8_t width2;
+        uint8_t height2;
+        int8_t priority;
+        uint8_t type;
+    };
+    ParsedObj parsedObj[128] = {};
     uint32_t objMask[192][4] = {};
     uint32_t objMaskGen = 0;
     void buildObjectMask();
