@@ -113,7 +113,12 @@ private:
     uint8_t bldY = 0;
     uint16_t masterBright = 0;
 
-    static uint32_t rgb5ToRgb6(uint32_t color);
+    FORCE_INLINE static uint32_t rgb5ToRgb6(uint32_t color) {
+        return (color & 0xFFFC0000u) |
+               ((color & 0x001Fu) << 1) |
+               ((color & 0x03E0u) << 2) |
+               ((color & 0x7C00u) << 3);
+    }
 
     // v1.72: inline hot pixel helpers and precomputed window/brightness caches
     FORCE_INLINE void drawBgPixel(int bg, int line, int x, uint32_t pixel);
