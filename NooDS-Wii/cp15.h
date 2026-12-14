@@ -49,6 +49,7 @@ public:
     // v1p190: execOkPage now also covers user-mode execution, so remember which
     // privilege class the page was validated for (1 = privileged).
     uint32_t execOkPriv = 0;
+    uint32_t execOkPrivPage = 0xFFFFFFFFu; // valid page iff mpuRestricted && mpuFastPriv && execOkPriv
     uint32_t dtcmAddr = 0, dtcmSize = 0;
     uint32_t itcmSize = 0;
 
