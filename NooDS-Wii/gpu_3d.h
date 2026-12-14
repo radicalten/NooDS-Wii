@@ -92,6 +92,7 @@ struct _Polygon {
 };
 
 class Gpu3D {
+    friend class ArmPpcJit;
 public:
     _Polygon *polygonsOut = polygons2;
     Vertex *verticesOut = vertices2;

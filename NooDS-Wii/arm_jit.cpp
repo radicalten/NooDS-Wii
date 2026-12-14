@@ -516,8 +516,46 @@ static bool instrPreservesHoist(bool thumb, bool arm7, uint32_t op, bool emitFla
 // A rejection/hotness record from one ARM9 execution context is not evidence
 // about eligibility in the other table (store/loop policy can differ there).
 static constexpr unsigned CAND_CONTEXTS = NOODS_JIT_CONTEXT_CANDIDATES ? 3 : 2;
-static uint32_t s_candPc[CAND_CONTEXTS][ArmPpcJit::BLOCK_TABLE_SIZE];
-static uint8_t  s_candHits[CAND_CONTEXTS][ArmPpcJit::BLOCK_TABLE_SIZE];
+static uint32_t (*s_candPc)[ArmPpcJit::BLOCK_TABLE_SIZE] = nullptr;
+static uint8_t  (*s_candHits)[ArmPpcJit::BLOCK_TABLE_SIZE] = nullptr;
+
+static void *jitAllocMem2(size_t bytes) {
+    bytes = (bytes + 31u) & ~(size_t)31u;
+#ifdef GEKKO
+    PPCIrqState st = PPCIrqLockByMsr();
+    uintptr_t lo = ((uintptr_t)SYS_GetArena2Lo() + 31u) & ~(uintptr_t)31u;
+    uintptr_t hi = (uintptr_t)SYS_GetArena2Hi();
+    void *ptr = nullptr;
+    if (lo + bytes <= hi) {
+        ptr = (void *)lo;
+        SYS_SetArena2Lo((void *)(lo + bytes));
+    }
+    PPCIrqUnlockByMsr(st);
+    if (ptr) {
+        std::memset(ptr, 0, bytes);
+        return ptr;
+    }
+    void *fb = Noods_MEM2_Alloc(bytes);
+    if (fb) std::memset(fb, 0, bytes);
+    return fb;
+#else
+    return std::calloc(1, bytes);
+#endif
+}
+
+void ArmPpcJit::ensureTables() {
+    if (ArmPpcJit::blockTable[0]) return;
+    const size_t blkBytes = sizeof(ArmPpcJit::BlockEntry) * ArmPpcJit::BLOCK_TABLE_SIZE;
+    ArmPpcJit::BlockEntry *blkMem = static_cast<ArmPpcJit::BlockEntry *>(jitAllocMem2(blkBytes * 3u));
+    ArmPpcJit::blockTable[0] = blkMem;
+    ArmPpcJit::blockTable[1] = blkMem + ArmPpcJit::BLOCK_TABLE_SIZE;
+    ArmPpcJit::blockTable[2] = blkMem + ArmPpcJit::BLOCK_TABLE_SIZE * 2u;
+    ArmPpcJit::arm9Table = ArmPpcJit::blockTable[ArmPpcJit::soloBit ? 2 : 0];
+    s_candPc = static_cast<uint32_t (*)[ArmPpcJit::BLOCK_TABLE_SIZE]>(
+        jitAllocMem2(sizeof(uint32_t) * CAND_CONTEXTS * ArmPpcJit::BLOCK_TABLE_SIZE));
+    s_candHits = static_cast<uint8_t (*)[ArmPpcJit::BLOCK_TABLE_SIZE]>(
+        jitAllocMem2(sizeof(uint8_t) * CAND_CONTEXTS * ArmPpcJit::BLOCK_TABLE_SIZE));
+}
 static inline unsigned candidateContext(unsigned cpuIdx) {
     return (NOODS_JIT_CONTEXT_CANDIDATES && cpuIdx == 0 && ArmPpcJit::soloBit) ? 2u : cpuIdx;
 }
@@ -791,27 +829,21 @@ static inline bool isPcDestLoadTerminatorArm(bool arm7, uint32_t op) {
 //    and trap out of native x86_64/ARM64 JIT into C++ slow lookup!
 // Test only: reducing fallback frees MEM1 for the shared NDS arena.
 // A tiny GBA/low-memory fallback is deliberately NOT release-safe.
+// Small static emergency fallback (64 KiB) so NDS mode donates ~960 KiB more MEM1
+// to the shared JIT arena; standalone GBA allocates a 1 MiB fallback on demand.
 #ifndef NOODS_TEST_FALLBACK_POOL_WORDS
-#define NOODS_TEST_FALLBACK_POOL_WORDS 262144
+#define NOODS_TEST_FALLBACK_POOL_WORDS 16384
 #endif
 alignas(32) static uint32_t s_mem1CodePool[NOODS_TEST_FALLBACK_POOL_WORDS];
 static size_t s_codeCapacityWords = sizeof(s_mem1CodePool) / sizeof(uint32_t);
-#if NOODS_TEST_DYNAMIC_FALLBACK
-static uint32_t *s_testDynamicFallback = nullptr;
-// TEST ONLY: allocate the old 1 MiB fallback from heap on demand, otherwise
-// use the small static emergency pool. Process lifetime; not release-ready.
-static uint32_t *testSelectFallback(size_t &capacityWords) {
-    if (!s_testDynamicFallback) {
-        s_testDynamicFallback = (uint32_t*)Noods_MEM2_Alloc(1024u * 1024u);
-#ifdef GEKKO
-        SYS_Report("[NOODS] TEST_FALLBACK_ALLOC ptr=%p bytes=%u\n", s_testDynamicFallback, 1024u*1024u);
-#endif
-    }
-    if (s_testDynamicFallback) { capacityWords = 262144u; return s_testDynamicFallback; }
-    capacityWords = sizeof(s_mem1CodePool)/sizeof(uint32_t);
+static uint32_t *s_dynFallbackPool = nullptr;
+static uint32_t *selectFallbackPool(size_t &capacityWords) {
+    if (!s_dynFallbackPool)
+        s_dynFallbackPool = static_cast<uint32_t *>(jitAllocMem2(1024u * 1024u));
+    if (s_dynFallbackPool) { capacityWords = 262144u; return s_dynFallbackPool; }
+    capacityWords = sizeof(s_mem1CodePool) / sizeof(uint32_t);
     return s_mem1CodePool;
 }
-#endif
 static size_t s_requestedPoolWords = 0;
 
 uint32_t *ArmPpcJit::codePool = nullptr;
@@ -820,14 +852,17 @@ size_t ArmPpcJit::poolLimitWords = ArmPpcJit::DEFAULT_POOL_WORDS;
 uint32_t ArmPpcJit::currentEpoch = 1;
 uint32_t ArmPpcJit::soloBit = 0;
 void ArmPpcJit::setSolo(bool solo) {
+    ensureTables();
     soloBit = (NOODS_STORE_EXIT && solo) ? 1u : 0u;
     arm9Table = blockTable[soloBit ? 2 : 0];
 }
 bool ArmPpcJit::initialized = false;
 
+#if !NOODS_JIT_BLOCKS
 ArmPpcJit::StubEntry ArmPpcJit::stubTable[2][ArmPpcJit::STUB_TABLE_SIZE];
-ArmPpcJit::BlockEntry ArmPpcJit::blockTable[3][ArmPpcJit::BLOCK_TABLE_SIZE];
-ArmPpcJit::BlockEntry *ArmPpcJit::arm9Table = ArmPpcJit::blockTable[0];
+#endif
+ArmPpcJit::BlockEntry *ArmPpcJit::blockTable[3] = { nullptr, nullptr, nullptr };
+ArmPpcJit::BlockEntry *ArmPpcJit::arm9Table = nullptr;
 uint32_t ArmPpcJit::pageEpoch[2][ArmPpcJit::PAGE_EPOCH_SIZE];
 uint32_t ArmPpcJit::pageHasBlockBits[2][ArmPpcJit::PAGE_EPOCH_SIZE / 32];
 uint32_t ArmPpcJit::codeLineBits[ArmPpcJit::CODE_LINE_WORDS];
@@ -1487,12 +1522,7 @@ void ArmPpcJit::configureCodePool(void *memory, size_t bytes) {
         codePool = static_cast<uint32_t *>(memory);
         s_codeCapacityWords = bytes / sizeof(uint32_t);
     } else {
-#if NOODS_TEST_DYNAMIC_FALLBACK
-        codePool = testSelectFallback(s_codeCapacityWords);
-#else
-        codePool = s_mem1CodePool;
-        s_codeCapacityWords = sizeof(s_mem1CodePool) / sizeof(uint32_t);
-#endif
+        codePool = selectFallbackPool(s_codeCapacityWords);
     }
     poolLimitWords = s_requestedPoolWords && s_requestedPoolWords <= s_codeCapacityWords
         ? s_requestedPoolWords : s_codeCapacityWords;
@@ -1508,13 +1538,8 @@ void ArmPpcJit::init() {
         s_thumbDirect[i] = reinterpret_cast<ThumbDirectHandler>(resolveThumbHandler((uint16_t)(i << 6)));
 #endif
     if (!codePool) {
-#if NOODS_TEST_DYNAMIC_FALLBACK
-        codePool = testSelectFallback(s_codeCapacityWords);
+        codePool = selectFallbackPool(s_codeCapacityWords);
         poolLimitWords = s_codeCapacityWords;
-#else
-        codePool = s_mem1CodePool;
-        poolLimitWords = sizeof(s_mem1CodePool) / sizeof(uint32_t);
-#endif
     }
     poolWordsUsed = 0;
     s_codegenVi = Wii_VideoRetraceCount();
@@ -1526,11 +1551,14 @@ void ArmPpcJit::init() {
     s_activeCore = nullptr; s_dynStub = nullptr; s_dynStub7 = nullptr; s_slowTramp = nullptr; s_smcCheck = nullptr; s_ioReadWord9 = nullptr; s_ioWriteWord9 = nullptr; s_ioWriteHalf9 = nullptr; s_ioReadWord7 = nullptr; s_ioWriteWord7 = nullptr; std::memset(s_pollHalf, 0, sizeof(s_pollHalf)); std::memset(s_linkStub, 0, sizeof(s_linkStub)); // v1.121: routines live in the pool
     if (poolLimitWords == 0 || poolLimitWords > s_codeCapacityWords)
         poolLimitWords = s_codeCapacityWords;
+    ensureTables();
     currentEpoch = 1;
+#if !NOODS_JIT_BLOCKS
     std::memset(stubTable, 0, sizeof(stubTable));
-    std::memset(blockTable, 0, sizeof(blockTable));
-    std::memset(s_candPc, 0, sizeof(s_candPc));
-    std::memset(s_candHits, 0, sizeof(s_candHits));
+#endif
+    std::memset(blockTable[0], 0, sizeof(BlockEntry) * BLOCK_TABLE_SIZE * 3u);
+    std::memset(s_candPc, 0, sizeof(uint32_t) * CAND_CONTEXTS * BLOCK_TABLE_SIZE);
+    std::memset(s_candHits, 0, sizeof(uint8_t) * CAND_CONTEXTS * BLOCK_TABLE_SIZE);
     std::memset(pageHasBlockBits, 0, sizeof(pageHasBlockBits));
     std::memset(codeLineBits, 0, sizeof(codeLineBits));
     for (int c = 0; c < 2; c++) {
@@ -1583,8 +1611,10 @@ void ArmPpcJit::wrapPool() {
     g_evCnt[6]++;
     if (currentEpoch == 0 || currentEpoch >= 0x3FFFFFFFu) {
         currentEpoch = 1;
+#if !NOODS_JIT_BLOCKS
         std::memset(stubTable, 0, sizeof(stubTable));
-        std::memset(blockTable, 0, sizeof(blockTable));
+#endif
+        std::memset(blockTable[0], 0, sizeof(BlockEntry) * BLOCK_TABLE_SIZE * 3u);
     }
     if (s_activeCore) {
         Memory &mem = s_activeCore->memory;
@@ -2801,15 +2831,138 @@ void ArmPpcJit::ensureSlowTramp(Interpreter *cpu) {
         int dhcnt = 0;
         uint32_t *sqrtHits[4];
         int shcnt = 0;
-        uint32_t *plainHits[4];
+        uint32_t *plainHits[8];
         int phcnt = 0;
+        uint32_t *gxMisses[12];
+        int gmcnt = 0;
+
+        static_assert(sizeof(Entry) == 8, "Entry size mismatch");
+        static_assert(offsetof(Entry, command) == 0 && offsetof(Entry, param) == 4, "Entry layout mismatch");
+        static_assert(sizeof(Gpu3D::state) == 4, "GXState size mismatch");
 
         emitLoadImm32(p, JitPpc::R5, 0x04000000u);
         *p++ = JitPpc::subf(JitPpc::R5, JitPpc::R5, JitPpc::R3);
-        *p++ = JitPpc::cmplwi(0, JitPpc::R5, 0x02C0u);
-        uint32_t *mHigh = p++; // bge miss
         *p++ = JitPpc::andi_rc(JitPpc::R0, JitPpc::R5, 3u);
         uint32_t *mUnalign = p++; // bne miss
+
+        // GXFIFO (0x04000400..0x0400043C): native PPC fast-write leaf (zero s_slowTramp / regcache flush!)
+        *p++ = JitPpc::rlwinm(JitPpc::R6, JitPpc::R5, 0, 0, 25); // clear low 6 bits (& ~0x3F)
+        *p++ = JitPpc::cmplwi(0, JitPpc::R6, 0x0400u);
+        uint32_t *nGxFifo = p++; // bne notGxFifo
+        {
+            const uint32_t offGpu3d = (uint32_t)offsetof(Core, gpu3D);
+            const uint32_t offGxFifo = (uint32_t)offsetof(Gpu3D, gxFifo);
+            const int16_t dGxStat = (int16_t)((ptrdiff_t)offsetof(Gpu3D, gxStat) - (ptrdiff_t)offGxFifo);
+            const int16_t dGxCnt  = (int16_t)((ptrdiff_t)offsetof(Gpu3D, gxFifoCount) - (ptrdiff_t)offGxFifo);
+            const int16_t offState = (int16_t)offsetof(Gpu3D, state);
+            const int16_t offPipe  = (int16_t)offsetof(Gpu3D, pipeSize);
+            const int16_t offFBuf  = (int16_t)(offsetof(Gpu3D, fifo) + offsetof(Gpu3D::EntryFifo, buf));
+            const int16_t offFCap  = (int16_t)(offsetof(Gpu3D, fifo) + offsetof(Gpu3D::EntryFifo, cap));
+            const int16_t offFHead = (int16_t)(offsetof(Gpu3D, fifo) + offsetof(Gpu3D::EntryFifo, head));
+            const int16_t offFCnt  = (int16_t)(offsetof(Gpu3D, fifo) + offsetof(Gpu3D::EntryFifo, count));
+
+            *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R31, (int16_t)offsetof(Interpreter, core));
+            emitLoadImm32(p, JitPpc::R6, offGpu3d);
+            *p++ = JitPpc::add(JitPpc::R4, JitPpc::R4, JitPpc::R6);      // R4 = &core->gpu3D
+            emitLoadImm32(p, JitPpc::R6, offGxFifo);
+            *p++ = JitPpc::add(JitPpc::R9, JitPpc::R4, JitPpc::R6);      // R9 = &gpu3D.gxFifo
+            *p++ = JitPpc::lwz(JitPpc::R5, JitPpc::R9, 0);               // R5 = gxFifo
+            emitLoadImm32(p, JitPpc::R10, (uint32_t)(uintptr_t)&Gpu3D::paramCounts[0]);
+
+            *p++ = JitPpc::cmpwi(0, JitPpc::R5, 0);
+            uint32_t *bHasFifo = p++; // bne hasFifo
+
+            // Case A: gxFifo == 0 -> load new packed command word if paramCounts[val & 0xFF] != 0
+            *p++ = JitPpc::cmpwi(0, JitPpc::R8, 0);
+            uint32_t *bZeroNoop = p++; // beq hitPlain
+            *p++ = JitPpc::andi_rc(JitPpc::R6, JitPpc::R8, 0xFFu);
+            *p++ = JitPpc::lbzx(JitPpc::R7, JitPpc::R10, JitPpc::R6);
+            *p++ = JitPpc::cmpwi(0, JitPpc::R7, 0);
+            gxMisses[gmcnt++] = p++; // beq miss (0-param packed cmd)
+            *p++ = JitPpc::stw(JitPpc::R8, JitPpc::R9, 0);
+            plainHits[phcnt++] = p++; // b hitPlain
+
+            // Case B: gxFifo != 0 -> push parameter into FIFO ring if non-idle, non-pipe, non-halt, non-mtx/test
+            *bHasFifo = JitPpc::bne((int16_t)((p - bHasFifo) * 4));
+            *p++ = JitPpc::lwz(JitPpc::R6, JitPpc::R4, offState);
+            *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0); // GX_IDLE == 0
+            gxMisses[gmcnt++] = p++; // beq miss
+
+            *p++ = JitPpc::rlwinm(JitPpc::R12, JitPpc::R5, 0, 24, 31);   // R12 = cmd = gxFifo & 0xFF
+            *p++ = JitPpc::cmplwi(0, JitPpc::R12, 0x70u);
+            gxMisses[gmcnt++] = p++; // bge miss (BOX/POS/VEC_TEST)
+            *p++ = JitPpc::cmplwi(0, JitPpc::R12, 0x11u);
+            gxMisses[gmcnt++] = p++; // beq miss (MTX_PUSH)
+            *p++ = JitPpc::cmplwi(0, JitPpc::R12, 0x12u);
+            gxMisses[gmcnt++] = p++; // beq miss (MTX_POP)
+
+            *p++ = JitPpc::lwz(JitPpc::R6, JitPpc::R4, offFCnt);         // R6 = fifo.count
+            *p++ = JitPpc::lwz(JitPpc::R7, JitPpc::R4, offFCap);         // R7 = fifo.cap
+            *p++ = JitPpc::cmplw(0, JitPpc::R6, JitPpc::R7);
+            gxMisses[gmcnt++] = p++; // bge miss (needs grow)
+            *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R4, offPipe);         // R0 = pipeSize
+            *p++ = JitPpc::subf(JitPpc::R0, JitPpc::R0, JitPpc::R6);     // R0 = fifo.count - pipeSize
+            *p++ = JitPpc::cmplwi(0, JitPpc::R0, 0);
+            gxMisses[gmcnt++] = p++; // beq miss (goes to pipe if pipeSize < 4)
+            *p++ = JitPpc::cmplwi(0, JitPpc::R0, 256u);
+            gxMisses[gmcnt++] = p++; // bge miss (FIFO full -> halt CPU)
+
+            // Pre-validate next gxFifo state before mutating anything
+            *p++ = JitPpc::lbz(JitPpc::R7, JitPpc::R9, dGxCnt);          // R7 = gxFifoCount
+            *p++ = JitPpc::addi(JitPpc::R7, JitPpc::R7, 1);              // R7 = newCnt
+            *p++ = JitPpc::lbzx(JitPpc::R0, JitPpc::R10, JitPpc::R12);   // R0 = paramCounts[cmd]
+            *p++ = JitPpc::cmplw(0, JitPpc::R7, JitPpc::R0);
+            uint32_t *bSameCmd = p++; // bne storeCnt
+            *p++ = JitPpc::srwi(JitPpc::R5, JitPpc::R5, 8);              // nextFifo = gxFifo >> 8
+            *p++ = JitPpc::li(JitPpc::R7, 0);
+            *p++ = JitPpc::cmpwi(0, JitPpc::R5, 0);
+            uint32_t *bNextZero = p++; // beq commitFifo
+            *p++ = JitPpc::rlwinm(JitPpc::R0, JitPpc::R5, 0, 24, 31);
+            *p++ = JitPpc::lbzx(JitPpc::R0, JitPpc::R10, JitPpc::R0);
+            *p++ = JitPpc::cmpwi(0, JitPpc::R0, 0);
+            gxMisses[gmcnt++] = p++; // beq miss (next packed cmd has 0 params)
+            *bNextZero = JitPpc::beq((int16_t)((p - bNextZero) * 4));
+            *p++ = JitPpc::stw(JitPpc::R5, JitPpc::R9, 0);               // gxFifo = nextFifo
+            *bSameCmd = JitPpc::bne((int16_t)((p - bSameCmd) * 4));
+            *p++ = JitPpc::stb(JitPpc::R7, JitPpc::R9, dGxCnt);          // gxFifoCount = newCnt
+
+            // Push Entry(R12, R8) to fifo.buf[(head + count) & (cap - 1)]
+            *p++ = JitPpc::lwz(JitPpc::R5, JitPpc::R4, offFHead);
+            *p++ = JitPpc::add(JitPpc::R5, JitPpc::R5, JitPpc::R6);
+            *p++ = JitPpc::lwz(JitPpc::R7, JitPpc::R4, offFCap);
+            *p++ = JitPpc::addi(JitPpc::R7, JitPpc::R7, -1);
+            *p++ = JitPpc::and_(JitPpc::R5, JitPpc::R5, JitPpc::R7);
+            *p++ = JitPpc::slwi(JitPpc::R5, JitPpc::R5, 3);
+            *p++ = JitPpc::lwz(JitPpc::R7, JitPpc::R4, offFBuf);
+            *p++ = JitPpc::add(JitPpc::R7, JitPpc::R7, JitPpc::R5);
+            *p++ = JitPpc::stb(JitPpc::R12, JitPpc::R7, 0);
+            *p++ = JitPpc::stw(JitPpc::R8, JitPpc::R7, 4);
+            *p++ = JitPpc::addi(JitPpc::R6, JitPpc::R6, 1);
+            *p++ = JitPpc::stw(JitPpc::R6, JitPpc::R4, offFCnt);
+
+            // Update gxStat: clear 0x05FF0000 (entries + empty), set (count-pipeSize)<<16, clear BIT(25) if >= 128
+            *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R4, offPipe);
+            *p++ = JitPpc::subf(JitPpc::R6, JitPpc::R0, JitPpc::R6);     // R6 = newEntries
+            *p++ = JitPpc::lwz(JitPpc::R7, JitPpc::R9, dGxStat);
+            emitLoadImm32(p, JitPpc::R5, ~0x05FF0000u);
+            *p++ = JitPpc::and_(JitPpc::R7, JitPpc::R7, JitPpc::R5);
+            *p++ = JitPpc::slwi(JitPpc::R5, JitPpc::R6, 16);
+            *p++ = JitPpc::or_(JitPpc::R7, JitPpc::R7, JitPpc::R5);
+            *p++ = JitPpc::cmplwi(0, JitPpc::R6, 128u);
+            uint32_t *bLt128 = p++;
+            *p++ = JitPpc::rlwinm(JitPpc::R7, JitPpc::R7, 0, 7, 5);      // clear BIT(25)
+            *bLt128 = JitPpc::blt((int16_t)((p - bLt128) * 4));
+            *p++ = JitPpc::stw(JitPpc::R7, JitPpc::R9, dGxStat);
+            plainHits[phcnt++] = p++; // b hitPlain
+
+            // Patch bZeroNoop to hitPlain via a small trampoline or plainHits
+            *bZeroNoop = JitPpc::beq((int16_t)((p - bZeroNoop) * 4));
+            plainHits[phcnt++] = p++; // b hitPlain
+        }
+        *nGxFifo = JitPpc::bne((int16_t)((p - nGxFifo) * 4));
+
+        *p++ = JitPpc::cmplwi(0, JitPpc::R5, 0x02C0u);
+        uint32_t *mHigh = p++; // bge miss
 
         // IF (0x214): irf &= ~val (miss if BIT(21) GXFIFO IRQ ack so checkGxFifoIrq runs)
         *p++ = JitPpc::cmplwi(0, JitPpc::R5, 0x0214u);
@@ -2914,6 +3067,11 @@ void ArmPpcJit::ensureSlowTramp(Interpreter *cpu) {
 
         *mHigh    = JitPpc::bge((int16_t)((missLbl - mHigh) * 4));
         *mUnalign = JitPpc::bne((int16_t)((missLbl - mUnalign) * 4));
+        // gxMisses indices: 0=beq, 1=beq, 2=bge, 3=beq, 4=beq, 5=bge, 6=beq, 7=bge, 8=beq
+        for (int i = 0; i < gmcnt; ++i) {
+            int16_t disp = (int16_t)((missLbl - gxMisses[i]) * 4);
+            *gxMisses[i] = (i == 2 || i == 5 || i == 7) ? JitPpc::bge(disp) : JitPpc::beq(disp);
+        }
         *mIfGx    = JitPpc::bne((int16_t)((missLbl - mIfGx) * 4));
         *mImePend = JitPpc::bne((int16_t)((missLbl - mImePend) * 4));
         *mLow     = JitPpc::blt((int16_t)((missLbl - mLow) * 4));
@@ -3668,14 +3826,14 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
     // 3. 2-way hash lookup in blockTable[2] (unified ARM9 table)
     *p++ = srwi(R10, R5, 17);
     *p++ = xor_(R8, R8, R10);
-    *p++ = rlwinm(R0, R8, 5, 12, 26);                    // (index & 0x7FFF) * 32
+    *p++ = rlwinm(R0, R8, 5, 11, 26);                    // (index & 0xFFFF) * 32
     emitLoadImm32(p, R10, (uint32_t)(uintptr_t)&blockTable[2][0]);
     *p++ = add(R8, R0, R10);
     *p++ = lwz(R0, R8, 0);
     *p++ = cmpw(0, R0, R5);
     uint32_t *const bHit0 = p++;
-    *p++ = subf(R0, R10, R8);                            // restore (index & 0x7FFF) * 32
-    *p++ = xoris(R0, R0, 0x0008);                        // (index ^ BLOCK_ALT_XOR) * 32
+    *p++ = subf(R0, R10, R8);                            // restore (index & 0xFFFF) * 32
+    *p++ = xoris(R0, R0, 0x0010);                        // (index ^ BLOCK_ALT_XOR) * 32
     *p++ = add(R8, R0, R10);
     *p++ = lwz(R0, R8, 0);
     *p++ = cmpw(0, R0, R5); fail(0);
@@ -3835,13 +3993,13 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
 
     *p++ = srwi(R10, R5, 17);
     *p++ = xor_(R8, R8, R10);
-    *p++ = rlwinm(R0, R8, 5, 12, 26);
+    *p++ = rlwinm(R0, R8, 5, 11, 26);
     emitLoadImm32(p, R10, (uint32_t)(uintptr_t)&blockTable[1][0]);
     *p++ = add(R8, R0, R10);
     *p++ = lwz(R10, R8, 0);
     *p++ = cmpw(0, R10, R5);
     uint32_t *const bHit7 = p++;
-    *p++ = xoris(R0, R0, 0x0008);
+    *p++ = xoris(R0, R0, 0x0010);
     emitLoadImm32(p, R10, (uint32_t)(uintptr_t)&blockTable[1][0]);
     *p++ = add(R8, R0, R10);
     *p++ = lwz(R10, R8, 0);
@@ -8338,7 +8496,9 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
 // 3 untranslatable head, 4 page edge, 5 second instruction not usable, 7 event budget,
 // 8/9 rejected site with untranslatable/translatable head.
 static uint32_t s_fbReason[2][12];
+#if NOODS_JIT_STATS
 static uint8_t s_rejWhy[2][ArmPpcJit::BLOCK_TABLE_SIZE]; // reason a site was rejected (3, 4, 5, 6 = compile failed)
+#endif
 static uint32_t s_fbRej[2][8];
 #endif
 template <bool Track>
@@ -8954,7 +9114,7 @@ void ArmPpcJit::invalidateRange(bool arm7, uint32_t startAddr, uint32_t endAddr)
     }
     // Clear negative-cache entries on self-modifying code writes so modified instructions can recompile
     if (startAddr < 0x04000000u)
-        std::memset(s_candHits, 0, sizeof(s_candHits));
+        std::memset(s_candHits, 0, sizeof(uint8_t) * CAND_CONTEXTS * BLOCK_TABLE_SIZE);
 }
 
 void ArmPpcJit::invalidateMapRange(bool arm7, uint32_t startAddr, uint32_t endAddr) {
@@ -9005,7 +9165,7 @@ void ArmPpcJit::invalidateMapRange(bool arm7, uint32_t startAddr, uint32_t endAd
             }
         }
 #else
-        std::memset(blockTable[cpuIdx], 0, sizeof(blockTable[cpuIdx])); if (cpuIdx == 0) std::memset(blockTable[2], 0, sizeof(blockTable[2]));
+        std::memset(blockTable[cpuIdx], 0, sizeof(BlockEntry) * BLOCK_TABLE_SIZE); if (cpuIdx == 0) std::memset(blockTable[2], 0, sizeof(BlockEntry) * BLOCK_TABLE_SIZE);
 #endif
         JIT_STAT(stats.mapInvalidations[cpuIdx]++);
     }
@@ -9018,7 +9178,7 @@ void ArmPpcJit::invalidateCpu(bool arm7) {
         pageEpoch[cpuIdx][i]++;
         if (pageEpoch[cpuIdx][i] == 0) pageEpoch[cpuIdx][i] = 1;
     }
-    std::memset(blockTable[cpuIdx], 0, sizeof(blockTable[cpuIdx])); if (cpuIdx == 0) std::memset(blockTable[2], 0, sizeof(blockTable[2]));
+    std::memset(blockTable[cpuIdx], 0, sizeof(BlockEntry) * BLOCK_TABLE_SIZE); if (cpuIdx == 0) std::memset(blockTable[2], 0, sizeof(BlockEntry) * BLOCK_TABLE_SIZE);
     std::memset(pageHasBlockBits[cpuIdx], 0, sizeof(pageHasBlockBits[cpuIdx]));
     JIT_STAT(stats.mapInvalidations[cpuIdx]++);
 }

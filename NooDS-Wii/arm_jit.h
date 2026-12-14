@@ -370,8 +370,8 @@ constexpr inline uint32_t isync()                       { return (19u << 26) | (
 class ArmPpcJit {
 public:
     static constexpr size_t STUB_TABLE_SIZE  = 32768; // Direct-mapped Phase 1/2 per-instruction cache per CPU
-    static constexpr size_t BLOCK_TABLE_SIZE = 32768; // Direct-mapped Phase 2 multi-instruction block cache per CPU
-    static constexpr size_t BLOCK_ALT_XOR    = 0x4000; // v1.113: alternate slot of a block (index ^ this)
+    static constexpr size_t BLOCK_TABLE_SIZE = 65536; // 2-way set-associative block cache per CPU (32K sets x 2 ways in MEM2)
+    static constexpr size_t BLOCK_ALT_XOR    = 0x8000; // alternate slot of a block (index ^ this)
     static constexpr size_t PAGE_EPOCH_SIZE  = 32768; // Collision-free 4 KB page slots covering 0x00000000..0x07FFFFFF
     static constexpr size_t CODE_LINE_WORDS  = 65536; // 64-byte line bitmap covering 0x00000000..0x07FFFFFF (256 KiB)
     static constexpr size_t DEFAULT_POOL_BYTES = 6 * 1024 * 1024; // maximum shared-arena NDS pool
@@ -512,10 +512,14 @@ public:
     static void setSolo(bool solo);
 private:
     static bool initialized;
+    static void ensureTables();
 
+#if !NOODS_JIT_BLOCKS
     static StubEntry stubTable[2][STUB_TABLE_SIZE];
+#endif
     // [0] ARM9, [1] ARM7, [2] ARM9 while it runs alone (v1.104, see NOODS_STORE_EXIT)
-    static BlockEntry blockTable[3][BLOCK_TABLE_SIZE];
+    // Allocated in MEM2 so MEM1 stays dedicated to the JIT code pool (12+ MiB).
+    static BlockEntry *blockTable[3];
     static BlockEntry *arm9Table; // blockTable[0] or blockTable[2]
     static uint32_t pageEpoch[2][PAGE_EPOCH_SIZE];
     static uint32_t pageHasBlockBits[2][PAGE_EPOCH_SIZE / 32];
