@@ -295,31 +295,58 @@ void gx2dFinish(unsigned engine, uint32_t *fb) {
 #if NOODS_GX_2D_BATCH
     // Coalesce only identical per-line state. Pixel indices remain snapshots
     // from their own scanline, even when scroll/VRAM changes within a run.
-    for (unsigned y=0;y<192;++y) if (isText(engine,y))
-        for (unsigned bg=0;bg<4;++bg) if (rows[engine][y].enabled&(1u<<bg))
-            for (unsigned tx=0;tx<32;++tx)
-                memcpy(images[bg]+((y/4)*32+tx)*32+(y%4)*8,
-                       rows[engine][y].indices[bg]+tx*32,8);
+    unsigned bgMinY[4]={192,192,192,192}, bgMaxY[4]={0,0,0,0};
+    unsigned active=0;
+    for (unsigned y=0;y<192;++y) if (isText(engine,y)) {
+        const unsigned en=rows[engine][y].enabled;
+        active |= en;
+        const unsigned rowOff=((y>>2)*32u)*32u + (y&3u)*8u;
+        for (unsigned bg=0;bg<4;++bg) if (en&(1u<<bg)) {
+            if (y<bgMinY[bg]) bgMinY[bg]=y;
+            bgMaxY[bg]=y;
+            uint8_t *dst=images[bg]+rowOff;
+            const uint8_t *srcRow=rows[engine][y].indices[bg];
+            for (unsigned tx=0;tx<32;++tx,dst+=32,srcRow+=32) {
+                uint64_t v;
+                memcpy(&v,srcRow,8);
+                memcpy(dst,&v,8);
+            }
+        }
+    }
 #if NOODS_GX_2D_BITMAP
+    unsigned bmMinY=192, bmMaxY=0;
     bool bitmapActive=false;
     for (unsigned y=0;y<192;++y) if (pending[engine][y] && rows[engine][y].bitmap) {
+        if (!bitmapActive) bmMinY=y;
+        bmMaxY=y;
         bitmapActive=true;
-        for (unsigned x=0;x<256;x+=4)
-            memcpy(bitmapImage+((y/4)*64+x/4)*32+(y%4)*8,rows[engine][y].indices[0]+x*2,8);
+        uint8_t *dst=bitmapImage+((y>>2)*64u)*32u+(y&3u)*8u;
+        const uint8_t *srcRow=rows[engine][y].indices[0];
+        for (unsigned tx=0;tx<64;++tx,dst+=32,srcRow+=8) {
+            uint64_t v;
+            memcpy(&v,srcRow,8);
+            memcpy(dst,&v,8);
+        }
     }
 #endif
     GX2D_PROFILE_MARK(2);
 #if NOODS_GX_2D_IO >= 1
-    unsigned active=0;
-    for (unsigned y=0;y<192;++y) if (isText(engine,y)) active |= rows[engine][y].enabled;
-    for (unsigned bg=0;bg<4;++bg) if (active&(1u<<bg)) DCFlushRange(images[bg],sizeof(images[bg]));
+    for (unsigned bg=0;bg<4;++bg) if (active&(1u<<bg)) {
+        const unsigned y0=bgMinY[bg]&~3u;
+        const unsigned y1=(bgMaxY[bg]+4u)&~3u;
+        DCFlushRange(images[bg]+y0*256u,(y1-y0)*256u);
+    }
 #else
     DCFlushRange(images,sizeof(images));
 #endif
 #endif
     DCInvalidateRange(copy,sizeof(copy));
 #if NOODS_GX_2D_BITMAP
-    if (bitmapActive) DCFlushRange(bitmapImage,sizeof(bitmapImage));
+    if (bitmapActive) {
+        const unsigned y0=bmMinY&~3u;
+        const unsigned y1=(bmMaxY+4u)&~3u;
+        DCFlushRange(bitmapImage+y0*512u,(y1-y0)*512u);
+    }
 #endif
     GX2D_PROFILE_MARK(3);
     Wii_GxLock();
@@ -462,6 +489,34 @@ void gx2dFinish(unsigned engine, uint32_t *fb) {
     for (unsigned ty=0;ty<192;ty+=4) {
         const unsigned mask=(pending[engine][ty]?1u:0u)|(pending[engine][ty+1]?2u:0u)|
                             (pending[engine][ty+2]?4u:0u)|(pending[engine][ty+3]?8u:0u);
+        if (!mask) { tile += 64 * 16; continue; }
+#if !NOODS_GX_2D_VERIFY
+        if (mask == 0xFu) {
+            uint32_t *r0=fb+ty*256, *r1=r0+256, *r2=r1+256, *r3=r2+256;
+            for (unsigned tx=0;tx<256;tx+=4,tile+=16) {
+                const uint32_t *t32=(const uint32_t*)tile;
+                const uint32_t p0=t32[0], p1=t32[1], p2=t32[2], p3=t32[3];
+                const uint32_t p4=t32[4], p5=t32[5], p6=t32[6], p7=t32[7];
+                r0[tx+0]=NoodsGx2D::unpack565((uint16_t)(p0>>16));
+                r0[tx+1]=NoodsGx2D::unpack565((uint16_t)(p0&0xFFFFu));
+                r0[tx+2]=NoodsGx2D::unpack565((uint16_t)(p1>>16));
+                r0[tx+3]=NoodsGx2D::unpack565((uint16_t)(p1&0xFFFFu));
+                r1[tx+0]=NoodsGx2D::unpack565((uint16_t)(p2>>16));
+                r1[tx+1]=NoodsGx2D::unpack565((uint16_t)(p2&0xFFFFu));
+                r1[tx+2]=NoodsGx2D::unpack565((uint16_t)(p3>>16));
+                r1[tx+3]=NoodsGx2D::unpack565((uint16_t)(p3&0xFFFFu));
+                r2[tx+0]=NoodsGx2D::unpack565((uint16_t)(p4>>16));
+                r2[tx+1]=NoodsGx2D::unpack565((uint16_t)(p4&0xFFFFu));
+                r2[tx+2]=NoodsGx2D::unpack565((uint16_t)(p5>>16));
+                r2[tx+3]=NoodsGx2D::unpack565((uint16_t)(p5&0xFFFFu));
+                r3[tx+0]=NoodsGx2D::unpack565((uint16_t)(p6>>16));
+                r3[tx+1]=NoodsGx2D::unpack565((uint16_t)(p6&0xFFFFu));
+                r3[tx+2]=NoodsGx2D::unpack565((uint16_t)(p7>>16));
+                r3[tx+3]=NoodsGx2D::unpack565((uint16_t)(p7&0xFFFFu));
+            }
+            continue;
+        }
+#endif
         for (unsigned tx=0;tx<256;tx+=4,tile+=16)
             for (unsigned y=0;y<4;++y) if (mask&(1u<<y)) {
                 uint32_t *dst=fb+(ty+y)*256+tx;
