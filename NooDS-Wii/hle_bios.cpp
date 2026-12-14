@@ -19,6 +19,7 @@
 */
 
 #include <cmath>
+#include <cstring>
 #include "core.h"
 #include "arm7tdmi_mul.h"
 
@@ -271,18 +272,18 @@ int HleBios::swiSquareRoot(uint32_t **registers) {
     uint32_t val = *registers[0];
     uint32_t origVal = val;
     uint32_t res = 0;
-    uint32_t bit = 1u << 30;
-    while (bit > val)
-        bit >>= 2;
-    while (bit != 0) {
-        if (val >= res + bit) {
-            val -= res + bit;
-            res = (res >> 1) + bit;
+    if (val != 0) {
+        uint32_t bit = 1u << ((31 - __builtin_clz(val)) & ~1u);
+        while (bit != 0) {
+            if (val >= res + bit) {
+                val -= res + bit;
+                res = (res >> 1) + bit;
+            }
+            else {
+                res >>= 1;
+            }
+            bit >>= 2;
         }
-        else {
-            res >>= 1;
-        }
-        bit >>= 2;
     }
     if (core->gbaMode) {
         uint32_t biosCyc = 94u;
@@ -429,6 +430,124 @@ int HleBios::swiCpuSet(uint32_t **registers) {
     bool prevExec = core->memory.gbaCpuExecActive;
     core->memory.gbaCpuExecActive = false;
 
+    if (!core->gbaMode && !core->memory.mpuDataCheckActive && count > 0) {
+        const uint32_t elemBytes = word ? 4u : 2u;
+        if (((src | dst) & (elemBytes - 1u)) == 0u) {
+            uint8_t **const readMap  = arm7 ? core->memory.readMap7  : core->memory.readMap9A;
+            uint8_t **const writeMap = arm7 ? core->memory.writeMap7 : core->memory.writeMap9A;
+            uint32_t curSrc = src;
+            uint32_t curDst = dst;
+            uint32_t remBytes = count * elemBytes;
+
+            if (fixed && !readMap[src >> 12]) {
+                // Unmapped fixed source (e.g. I/O FIFO): fall through to scalar loop
+            } else if (fixed) {
+                if (word) {
+                    const uint32_t val = core->memory.read<uint32_t>(arm7, src);
+#ifdef ENDIAN_BIG
+                    const uint32_t raw = __builtin_bswap32(val);
+#else
+                    const uint32_t raw = val;
+#endif
+                    while (remBytes > 0) {
+                        uint8_t *const dpBase = writeMap[curDst >> 12];
+                        const uint32_t dOff = curDst & 0xFFFu;
+                        if (dpBase && (((uintptr_t)dpBase & 3u) == 0u)) {
+                            uint32_t chunk = std::min<uint32_t>(remBytes, 0x1000u - dOff);
+                            uint32_t *dp = (uint32_t *)(dpBase + dOff);
+                            for (uint32_t n = chunk >> 2; n > 0; --n)
+                                *dp++ = raw;
+#if NOODS_JIT
+                            if ((curDst >> 27) == 0u)
+                                ArmPpcJit::invalidateRange(arm7, curDst, curDst + chunk - 1u);
+#endif
+                            curDst += chunk;
+                            remBytes -= chunk;
+                        } else {
+                            core->memory.write<uint32_t>(arm7, curDst, val);
+                            curDst += 4u;
+                            remBytes -= 4u;
+                        }
+                    }
+                } else {
+                    const uint16_t val = core->memory.read<uint16_t>(arm7, src);
+#ifdef ENDIAN_BIG
+                    const uint16_t raw = __builtin_bswap16(val);
+#else
+                    const uint16_t raw = val;
+#endif
+                    while (remBytes > 0) {
+                        uint8_t *const dpBase = writeMap[curDst >> 12];
+                        const uint32_t dOff = curDst & 0xFFFu;
+                        if (dpBase && (((uintptr_t)dpBase & 1u) == 0u)) {
+                            uint32_t chunk = std::min<uint32_t>(remBytes, 0x1000u - dOff);
+                            uint16_t *dp = (uint16_t *)(dpBase + dOff);
+                            for (uint32_t n = chunk >> 1; n > 0; --n)
+                                *dp++ = raw;
+#if NOODS_JIT
+                            if ((curDst >> 27) == 0u)
+                                ArmPpcJit::invalidateRange(arm7, curDst, curDst + chunk - 1u);
+#endif
+                            curDst += chunk;
+                            remBytes -= chunk;
+                        } else {
+                            core->memory.write<uint16_t>(arm7, curDst, val);
+                            curDst += 2u;
+                            remBytes -= 2u;
+                        }
+                    }
+                }
+            } else {
+                while (remBytes > 0) {
+                    uint8_t *const spBase = readMap[curSrc >> 12];
+                    uint8_t *const dpBase = writeMap[curDst >> 12];
+                    if (spBase && dpBase) {
+                        const uint32_t sOff = curSrc & 0xFFFu;
+                        const uint32_t dOff = curDst & 0xFFFu;
+                        uint32_t chunk = std::min<uint32_t>(remBytes, std::min<uint32_t>(0x1000u - sOff, 0x1000u - dOff));
+                        uint8_t *sp = spBase + sOff;
+                        uint8_t *dp = dpBase + dOff;
+                        if (dp > sp && dp < sp + chunk) {
+                            // Forward overlap: preserve exact unit-by-unit propagation
+                            if (word) {
+                                for (uint32_t k = 0; k < chunk; k += 4u)
+                                    std::memcpy(dp + k, sp + k, 4u);
+                            } else {
+                                for (uint32_t k = 0; k < chunk; k += 2u)
+                                    std::memcpy(dp + k, sp + k, 2u);
+                            }
+                        } else {
+                            std::memmove(dp, sp, chunk);
+                        }
+#if NOODS_JIT
+                        if ((curDst >> 27) == 0u)
+                            ArmPpcJit::invalidateRange(arm7, curDst, curDst + chunk - 1u);
+#endif
+                        curSrc += chunk;
+                        curDst += chunk;
+                        remBytes -= chunk;
+                    } else if (word) {
+                        uint32_t value = core->memory.read<uint32_t>(arm7, curSrc);
+                        core->memory.write<uint32_t>(arm7, curDst, value);
+                        curSrc += 4u;
+                        curDst += 4u;
+                        remBytes -= 4u;
+                    } else {
+                        uint16_t value = core->memory.read<uint16_t>(arm7, curSrc);
+                        core->memory.write<uint16_t>(arm7, curDst, value);
+                        curSrc += 2u;
+                        curDst += 2u;
+                        remBytes -= 2u;
+                    }
+                }
+            }
+            if (remBytes == 0) {
+                core->memory.gbaCpuExecActive = prevExec;
+                return 3;
+            }
+        }
+    }
+
     if (word) {
         // Real BIOS CpuSet 32-bit mode uses LDMIA/STMIA (no unaligned word rotation!)
         for (uint32_t i = 0; i < count; i++) {
@@ -468,6 +587,87 @@ int HleBios::swiCpuFastSet(uint32_t **registers) {
 
     bool prevExec = core->memory.gbaCpuExecActive;
     core->memory.gbaCpuExecActive = false;
+    if (!core->gbaMode && !core->memory.mpuDataCheckActive && (((src | dst) & 3u) == 0u)) {
+        uint8_t **const readMap  = arm7 ? core->memory.readMap7  : core->memory.readMap9A;
+        uint8_t **const writeMap = arm7 ? core->memory.writeMap7 : core->memory.writeMap9A;
+        uint32_t curSrc = src;
+        uint32_t curDst = dst;
+        uint32_t remBytes = count * 4u;
+
+        if (fixed && !readMap[src >> 12]) {
+            // Unmapped fixed source (e.g. I/O FIFO): fall through to scalar loop
+        } else if (fixed) {
+            const uint32_t val = core->memory.read<uint32_t>(arm7, src);
+#ifdef ENDIAN_BIG
+            const uint32_t raw = __builtin_bswap32(val);
+#else
+            const uint32_t raw = val;
+#endif
+            while (remBytes > 0) {
+                uint8_t *const dpBase = writeMap[curDst >> 12];
+                const uint32_t dOff = curDst & 0xFFFu;
+                if (dpBase && (((uintptr_t)dpBase & 3u) == 0u)) {
+                    uint32_t chunk = std::min<uint32_t>(remBytes, 0x1000u - dOff);
+                    uint32_t *dp = (uint32_t *)(dpBase + dOff);
+                    for (uint32_t n = chunk >> 2; n > 0; --n)
+                        *dp++ = raw;
+#if NOODS_JIT
+                    if ((curDst >> 27) == 0u)
+                        ArmPpcJit::invalidateRange(arm7, curDst, curDst + chunk - 1u);
+#endif
+                    curDst += chunk;
+                    remBytes -= chunk;
+                } else {
+                    core->memory.write<uint32_t>(arm7, curDst, val);
+                    curDst += 4u;
+                    remBytes -= 4u;
+                }
+            }
+        } else {
+            while (remBytes > 0) {
+                uint8_t *const spBase = readMap[curSrc >> 12];
+                uint8_t *const dpBase = writeMap[curDst >> 12];
+                if (spBase && dpBase) {
+                    const uint32_t sOff = curSrc & 0xFFFu;
+                    const uint32_t dOff = curDst & 0xFFFu;
+                    uint32_t chunk = std::min<uint32_t>(remBytes, std::min<uint32_t>(0x1000u - sOff, 0x1000u - dOff));
+                    uint8_t *sp = spBase + sOff;
+                    uint8_t *dp = dpBase + dOff;
+                    if (dp > sp && dp < sp + chunk) {
+                        // Forward overlap: preserve exact 8-word LDMIA/STMIA block propagation
+                        uint32_t k = 0;
+                        for (; k + 32u <= chunk; k += 32u) {
+                            uint32_t tmp[8];
+                            std::memcpy(tmp, sp + k, 32u);
+                            std::memcpy(dp + k, tmp, 32u);
+                        }
+                        if (k < chunk)
+                            std::memmove(dp + k, sp + k, chunk - k);
+                    } else {
+                        std::memmove(dp, sp, chunk);
+                    }
+#if NOODS_JIT
+                    if ((curDst >> 27) == 0u)
+                        ArmPpcJit::invalidateRange(arm7, curDst, curDst + chunk - 1u);
+#endif
+                    curSrc += chunk;
+                    curDst += chunk;
+                    remBytes -= chunk;
+                } else {
+                    uint32_t value = core->memory.read<uint32_t>(arm7, curSrc);
+                    core->memory.write<uint32_t>(arm7, curDst, value);
+                    curSrc += 4u;
+                    curDst += 4u;
+                    remBytes -= 4u;
+                }
+            }
+        }
+        if (remBytes == 0) {
+            core->memory.gbaCpuExecActive = prevExec;
+            return 3;
+        }
+    }
+
     uint16_t waitCnt = core->memory.getWaitCnt();
     uint32_t totalCycles = 0;
 
@@ -513,15 +713,55 @@ int HleBios::swiCpuFastSet(uint32_t **registers) {
     return 3;
 }
 
-int HleBios::swiGetCrc16(uint32_t **registers) {
-    static const uint16_t table[] = { 0xC0C1, 0xC181, 0xC301, 0xC601, 0xCC01, 0xD801, 0xF001, 0xA001 };
-
-    // Calculate a CRC16 value for the given data
-    for (size_t i = 0; i < *registers[2]; i++) {
-        *registers[0] ^= core->memory.read<uint8_t>(arm7, *registers[1] + i);
-        for (size_t j = 0; j < 8; j++)
-            *registers[0] = (*registers[0] >> 1) ^ ((*registers[0] & 1) ? (table[j] << (7 - j)) : 0);
+static const uint16_t *getBiosCrc16Table() {
+    static uint16_t tbl[256];
+    static bool inited = false;
+    if (!inited) {
+        static const uint16_t poly[8] = {
+            0xC0C1, 0xC181, 0xC301, 0xC601, 0xCC01, 0xD801, 0xF001, 0xA001
+        };
+        for (uint32_t b = 0; b < 256u; b++) {
+            uint32_t v = b;
+            for (int j = 0; j < 8; j++)
+                v = (v >> 1) ^ ((v & 1u) ? (uint32_t(poly[j]) << (7 - j)) : 0u);
+            tbl[b] = (uint16_t)v;
+        }
+        inited = true;
     }
+    return tbl;
+}
+
+int HleBios::swiGetCrc16(uint32_t **registers) {
+    const uint16_t *const crcTbl = getBiosCrc16Table();
+    uint32_t crc  = *registers[0];
+    uint32_t addr = *registers[1];
+    uint32_t len  = *registers[2];
+
+    if (!core->memory.mpuDataCheckActive && !(arm7 && core->memory.gbaCpuExecActive)) {
+        uint8_t **const readMap = arm7 ? core->memory.readMap7 : core->memory.readMap9A;
+        while (len > 0) {
+            if (uint8_t *const page = readMap[addr >> 12]) {
+                const uint32_t off = addr & 0xFFFu;
+                const uint32_t chunk = std::min<uint32_t>(len, 0x1000u - off);
+                const uint8_t *p = page + off;
+                for (uint32_t k = 0; k < chunk; k++)
+                    crc = (crc >> 8) ^ crcTbl[(crc ^ p[k]) & 0xFFu];
+                addr += chunk;
+                len -= chunk;
+            } else {
+                uint8_t byte = core->memory.read<uint8_t>(arm7, addr++);
+                crc = (crc >> 8) ^ crcTbl[(crc ^ byte) & 0xFFu];
+                len--;
+            }
+        }
+    } else {
+        for (uint32_t i = 0; i < len; i++) {
+            uint8_t byte = core->memory.read<uint8_t>(arm7, addr + i);
+            crc = (crc >> 8) ^ crcTbl[(crc ^ byte) & 0xFFu];
+        }
+    }
+
+    *registers[0] = crc;
     return 3;
 }
 
@@ -662,13 +902,76 @@ int HleBios::swiBitUnpack(uint32_t **registers) {
 
 int HleBios::swiLz77Uncomp(uint32_t **registers) {
     // Get the size from the header and set the initial addresses
-    uint32_t size = core->memory.read<uint32_t>(arm7, *registers[0]) >> 8;
+    const uint32_t srcBase = *registers[0];
+    const uint32_t dstBase = *registers[1];
+    const uint32_t size = core->memory.read<uint32_t>(arm7, srcBase) >> 8;
     uint32_t src = 4;
     uint32_t dst = 0;
 
+    if (!core->gbaMode && !core->memory.mpuDataCheckActive && size > 0) {
+        uint8_t **const readMap  = arm7 ? core->memory.readMap7  : core->memory.readMap9A;
+        uint8_t **const writeMap = arm7 ? core->memory.writeMap7 : core->memory.writeMap9A;
+
+        auto fastRead8 = [&](uint32_t addr) __attribute__((always_inline)) -> uint8_t {
+            if (uint8_t *p = readMap[addr >> 12])
+                return p[addr & 0xFFFu];
+            return core->memory.read<uint8_t>(arm7, addr);
+        };
+        auto fastWrite8 = [&](uint32_t addr, uint8_t v) __attribute__((always_inline)) {
+            if (uint8_t *p = writeMap[addr >> 12])
+                p[addr & 0xFFFu] = v;
+            else
+                core->memory.write<uint8_t>(arm7, addr, v);
+        };
+
+        while (true) {
+            uint16_t flags = fastRead8(srcBase + src++);
+
+            for (uint32_t i = 0; i < 8; i++) {
+                if (dst >= size) {
+#if NOODS_JIT
+                    if ((dstBase >> 27) == 0u)
+                        ArmPpcJit::invalidateRange(arm7, dstBase, dstBase + dst - 1u);
+#endif
+                    return 3;
+                }
+
+                if ((flags <<= 1) & BIT(8)) {
+                    uint8_t val1 = fastRead8(srcBase + src++);
+                    uint8_t val2 = fastRead8(srcBase + src++);
+                    uint32_t len = 3u + ((val1 >> 4) & 0xFu);
+                    uint32_t offset = 1u + ((val1 & 0xFu) << 8) + val2;
+
+                    const uint32_t dAddr = dstBase + dst;
+                    const uint32_t sAddr = dAddr - offset;
+                    const uint32_t dOff = dAddr & 0xFFFu;
+                    const uint32_t sOff = sAddr & 0xFFFu;
+                    uint8_t *const dpBase = writeMap[dAddr >> 12];
+                    uint8_t *const spBase = readMap[sAddr >> 12];
+
+                    if (dpBase && spBase && dOff + len <= 0x1000u && sOff + len <= 0x1000u) {
+                        uint8_t *dp = dpBase + dOff;
+                        const uint8_t *sp = spBase + sOff;
+                        for (uint32_t j = 0; j < len; j++)
+                            dp[j] = sp[j];
+                        dst += len;
+                    } else {
+                        for (uint32_t j = 0; j < len; j++) {
+                            uint8_t value = fastRead8(dstBase + dst - offset);
+                            fastWrite8(dstBase + dst++, value);
+                        }
+                    }
+                } else {
+                    uint8_t value = fastRead8(srcBase + src++);
+                    fastWrite8(dstBase + dst++, value);
+                }
+            }
+        }
+    }
+
     while (true) {
         // Read the flags for the next 8 sections
-        uint16_t flags = core->memory.read<uint8_t>(arm7, *registers[0] + src++);
+        uint16_t flags = core->memory.read<uint8_t>(arm7, srcBase + src++);
 
         for (uint32_t i = 0; i < 8; i++) {
             // Finish once the destination size is reached
@@ -677,21 +980,21 @@ int HleBios::swiLz77Uncomp(uint32_t **registers) {
 
             if ((flags <<= 1) & BIT(8)) { // Next flag
                 // Decode some parameters
-                uint8_t val1 = core->memory.read<uint8_t>(arm7, *registers[0] + src++);
-                uint8_t val2 = core->memory.read<uint8_t>(arm7, *registers[0] + src++);
-                uint8_t size = 3 + ((val1 >> 4) & 0xF);
+                uint8_t val1 = core->memory.read<uint8_t>(arm7, srcBase + src++);
+                uint8_t val2 = core->memory.read<uint8_t>(arm7, srcBase + src++);
+                uint8_t len = 3 + ((val1 >> 4) & 0xF);
                 uint16_t offset = 1 + ((val1 & 0xF) << 8) + val2;
 
                 // Repeat a group of bytes from a previous offset in the destination
-                for (uint32_t j = 0; j < size; j++) {
-                    uint8_t value = core->memory.read<uint8_t>(arm7, *registers[1] + dst - offset);
-                    core->memory.write<uint8_t>(arm7, *registers[1] + dst++, value);
+                for (uint32_t j = 0; j < len; j++) {
+                    uint8_t value = core->memory.read<uint8_t>(arm7, dstBase + dst - offset);
+                    core->memory.write<uint8_t>(arm7, dstBase + dst++, value);
                 }
             }
             else {
                 // Copy a new byte from the source to the destination
-                uint8_t value = core->memory.read<uint8_t>(arm7, *registers[0] + src++);
-                core->memory.write<uint8_t>(arm7, *registers[1] + dst++, value);
+                uint8_t value = core->memory.read<uint8_t>(arm7, srcBase + src++);
+                core->memory.write<uint8_t>(arm7, dstBase + dst++, value);
             }
         }
     }
@@ -742,25 +1045,96 @@ int HleBios::swiHuffUncomp(uint32_t **registers) {
 
 int HleBios::swiRunlenUncomp(uint32_t **registers) {
     // Get the size from the header and set the initial addresses
-    uint32_t size = core->memory.read<uint32_t>(arm7, *registers[0]) >> 8;
+    const uint32_t srcBase = *registers[0];
+    const uint32_t dstBase = *registers[1];
+    const uint32_t size = core->memory.read<uint32_t>(arm7, srcBase) >> 8;
     uint32_t src = 4;
     uint32_t dst = 0;
 
+    if (!core->gbaMode && !core->memory.mpuDataCheckActive && size > 0) {
+        uint8_t **const readMap  = arm7 ? core->memory.readMap7  : core->memory.readMap9A;
+        uint8_t **const writeMap = arm7 ? core->memory.writeMap7 : core->memory.writeMap9A;
+
+        auto fastRead8 = [&](uint32_t addr) __attribute__((always_inline)) -> uint8_t {
+            if (uint8_t *p = readMap[addr >> 12])
+                return p[addr & 0xFFFu];
+            return core->memory.read<uint8_t>(arm7, addr);
+        };
+
+        while (dst < size) {
+            uint8_t flags = fastRead8(srcBase + src++);
+            if (flags & BIT(7)) { // Compressed
+                uint8_t value = fastRead8(srcBase + src++);
+                uint32_t run = (flags & 0x7Fu) + 3u;
+                while (run > 0) {
+                    const uint32_t dAddr = dstBase + dst;
+                    uint8_t *const dpBase = writeMap[dAddr >> 12];
+                    if (dpBase) {
+                        const uint32_t dOff = dAddr & 0xFFFu;
+                        const uint32_t chunk = std::min<uint32_t>(run, 0x1000u - dOff);
+                        std::memset(dpBase + dOff, value, chunk);
+                        dst += chunk;
+                        run -= chunk;
+                    } else {
+                        core->memory.write<uint8_t>(arm7, dAddr, value);
+                        dst++;
+                        run--;
+                    }
+                }
+            } else { // Uncompressed
+                uint32_t run = (flags & 0x7Fu) + 1u;
+                while (run > 0) {
+                    const uint32_t sAddr = srcBase + src;
+                    const uint32_t dAddr = dstBase + dst;
+                    uint8_t *const spBase = readMap[sAddr >> 12];
+                    uint8_t *const dpBase = writeMap[dAddr >> 12];
+                    if (spBase && dpBase) {
+                        const uint32_t sOff = sAddr & 0xFFFu;
+                        const uint32_t dOff = dAddr & 0xFFFu;
+                        const uint32_t chunk = std::min<uint32_t>(run, std::min<uint32_t>(0x1000u - sOff, 0x1000u - dOff));
+                        uint8_t *sp = spBase + sOff;
+                        uint8_t *dp = dpBase + dOff;
+                        if (dp > sp && dp < sp + chunk) {
+                            for (uint32_t j = 0; j < chunk; j++)
+                                dp[j] = sp[j];
+                        } else {
+                            std::memmove(dp, sp, chunk);
+                        }
+                        src += chunk;
+                        dst += chunk;
+                        run -= chunk;
+                    } else {
+                        uint8_t value = fastRead8(sAddr);
+                        core->memory.write<uint8_t>(arm7, dAddr, value);
+                        src++;
+                        dst++;
+                        run--;
+                    }
+                }
+            }
+        }
+#if NOODS_JIT
+        if (dst > 0 && (dstBase >> 27) == 0u)
+            ArmPpcJit::invalidateRange(arm7, dstBase, dstBase + dst - 1u);
+#endif
+        return 3;
+    }
+
     while (dst < size) {
         // Read the flags for the next section
-        uint8_t flags = core->memory.read<uint8_t>(arm7, *registers[0] + src++);
+        uint8_t flags = core->memory.read<uint8_t>(arm7, srcBase + src++);
 
         if (flags & BIT(7)) { // Compressed
             // Fill a length of destination data with the same source value
-            uint8_t value = core->memory.read<uint8_t>(arm7, *registers[0] + src++);
+            uint8_t value = core->memory.read<uint8_t>(arm7, srcBase + src++);
             for (uint32_t j = 0; j < (flags & 0x7F) + 3; j++)
-                core->memory.write<uint8_t>(arm7, *registers[1] + dst++, value);
+                core->memory.write<uint8_t>(arm7, dstBase + dst++, value);
         }
         else {
             // Copy a length of uncompressed data from the source to the destination
             for (uint32_t j = 0; j < (flags & 0x7F) + 1; j++) {
-                uint8_t value = core->memory.read<uint8_t>(arm7, *registers[0] + src++);
-                core->memory.write<uint8_t>(arm7, *registers[1] + dst++, value);
+                uint8_t value = core->memory.read<uint8_t>(arm7, srcBase + src++);
+                core->memory.write<uint8_t>(arm7, dstBase + dst++, value);
             }
         }
     }
