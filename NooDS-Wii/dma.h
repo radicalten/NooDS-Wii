@@ -46,6 +46,8 @@ public:
     bool firstPakWasWrite = false;
     bool firstPakWasRead = false;
 
+    friend class ArmPpcJit;
+
 private:
     Core *core;
     bool cpu;

@@ -246,6 +246,7 @@ inline uint32_t stmw(uint8_t rs, uint8_t ra, int16_t d) { assert(ra != 0); retur
 constexpr inline uint32_t lwzx(uint8_t rd, uint8_t ra, uint8_t rb)  { return encodeX(rd, ra, rb, 23u,  false); }
 constexpr inline uint32_t lhzx(uint8_t rd, uint8_t ra, uint8_t rb)  { return encodeX(rd, ra, rb, 279u, false); }
 constexpr inline uint32_t lbzx(uint8_t rd, uint8_t ra, uint8_t rb)  { return encodeX(rd, ra, rb, 87u,  false); }
+constexpr inline uint32_t stbx(uint8_t rs, uint8_t ra, uint8_t rb)  { return encodeX(rs, ra, rb, 215u, false); }
 constexpr inline uint32_t stwx(uint8_t rs, uint8_t ra, uint8_t rb)  { return encodeX(rs, ra, rb, 151u, false); }
 constexpr inline uint32_t lhbrx(uint8_t rd, uint8_t ra, uint8_t rb) { return encodeX(rd, ra, rb, 790u, false); }
 constexpr inline uint32_t lwbrx(uint8_t rd, uint8_t ra, uint8_t rb) { return encodeX(rd, ra, rb, 534u, false); }
