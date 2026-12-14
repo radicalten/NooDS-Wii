@@ -39,6 +39,22 @@ static inline bool mpuPureThumb(uint16_t op) {
 #define NOODS_JIT_FORWARD 0
 #endif
 
+#ifndef NOODS_JIT_REGCACHE
+#define NOODS_JIT_REGCACHE 1
+#endif
+
+#if NOODS_JIT_REGCACHE
+static constexpr int16_t JIT_FRAME_SIZE     = 64;
+static constexpr int16_t JIT_LR_SAVE_OFF    = 68;
+static constexpr uint8_t JIT_SAVE_FIRST_REG = 20;
+static constexpr int16_t JIT_SAVE_OFF       = 16;
+#else
+static constexpr int16_t JIT_FRAME_SIZE     = 32;
+static constexpr int16_t JIT_LR_SAVE_OFF    = 36;
+static constexpr uint8_t JIT_SAVE_FIRST_REG = 28;
+static constexpr int16_t JIT_SAVE_OFF       = 16;
+#endif
+
 #ifndef NOODS_REJECT_DISPATCH
 #define NOODS_REJECT_DISPATCH 0
 #endif
@@ -553,9 +569,16 @@ private:
 
     static void emitLoadGuestReg(uint32_t *&p, uint8_t dstPpc, uint8_t guestReg);
     static void emitStoreGuestReg(uint32_t *&p, uint8_t srcPpc, uint8_t guestReg);
+    static void emitLoadCpsr(uint32_t *&p, uint8_t dstPpc);
+    static void emitStoreCpsr(uint32_t *&p, uint8_t srcPpc);
+    static uint8_t regOrLoad(uint32_t *&p, uint8_t guestReg, uint8_t scratchPpc);
+    static uint8_t regOrScratch(uint8_t guestReg, uint8_t scratchPpc);
+    static void commitGuestReg(uint32_t *&p, uint8_t guestReg, uint8_t writtenPpc);
+    static uint8_t cpsrOrLoad(uint32_t *&p, uint8_t scratchPpc);
+    static void commitCpsr(uint32_t *&p, uint8_t writtenPpc);
     static void emitUpdateNZ(uint32_t *&p, uint8_t resReg);
-    static void emitUpdateAddNZCV(uint32_t *&p);
-    static void emitUpdateSubNZCV(uint32_t *&p);
+    static void emitUpdateAddNZCV(uint32_t *&p, uint8_t resReg = JitPpc::R3, uint8_t op1Reg = JitPpc::R4, uint8_t op2Reg = JitPpc::R5);
+    static void emitUpdateSubNZCV(uint32_t *&p, uint8_t resReg = JitPpc::R3, uint8_t op1Reg = JitPpc::R4, uint8_t op2Reg = JitPpc::R5);
 
     template <bool Track = false> static int tryExecuteBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode, bool thumb, bool &outIsNative0, bool *outPure = nullptr, uint32_t remIndep = 1, uint32_t remShared = 1);
     static bool compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode0, bool thumb, BlockEntry &entry);
