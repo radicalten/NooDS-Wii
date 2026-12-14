@@ -114,6 +114,8 @@ public:
     uint32_t readVecMtxResult(int index);
 
     void writeGxFifo(uint32_t mask, uint32_t value);
+    void writeGxFifoBulk(const uint8_t *src, uint32_t wordCount);
+    void checkGxFifoIrq();
     void writeMtxMode(uint32_t mask, uint32_t value);
     void writeMtxPush(uint32_t mask, uint32_t value);
     void writeMtxPop(uint32_t mask, uint32_t value);
@@ -182,6 +184,9 @@ private:
         void clear() { head = count = 0; }
         void pop_front() { head = (head + 1) & (cap - 1); count--; }
         void pop_front_n(uint32_t n) { head = (head + n) & (cap - 1); count -= n; }
+        void ensureExtra(uint32_t extra) {
+            while (count + extra > cap) grow();
+        }
         void push_back(const Entry &e) {
             if (count == cap) grow();
             buf[(head + count) & (cap - 1)] = e;

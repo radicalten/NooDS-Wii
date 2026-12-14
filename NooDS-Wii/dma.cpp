@@ -226,7 +226,7 @@ void Dma::transfer(int channel) {
     }
 #endif
 #if NOODS_DMA_GXFIFO_FAST
-    if (!cpu && mode == 7 && (dmaCnt[channel] & BIT(26)) && dstAddrCnt == 2 &&
+    if (!cpu && (mode == 7 || mode == 0) && (dmaCnt[channel] & BIT(26)) && dstAddrCnt == 2 &&
         ((dstAddrs[channel] & ~3u) - 0x04000400u) < 0x40u &&
         !core->memory.writeMap9B[dstAddrs[channel] >> 12] &&
         !core->memory.mpuDataCheckActive) {
@@ -234,36 +234,49 @@ void Dma::transfer(int channel) {
         ++g_dmaGxStats[2];
 #endif
 #if NOODS_DMA_GXFIFO_MAP
-        // Direct main-RAM reads for mapped 4-KiB pages with suitably aligned backing.
-        // Accesses remain ordered one at a time, interleaved with each exact FIFO write.
-        const uint32_t amount = wordCounts[channel] < 112u ? wordCounts[channel] : 112u;
+        // Bulk-ingest page-mapped GXFIFO DMA bursts (both mode 7 and mode 0
+        // MI_SendGXCommandAsync bursts) directly into Gpu3D::fifo.
+        const uint32_t amount = (mode == 7)
+            ? (wordCounts[channel] < 112u ? wordCounts[channel] : 112u)
+            : wordCounts[channel];
         const uint32_t src = srcAddrs[channel];
-        if (amount && srcAddrCnt == 0 && !core->dsiMode && (src >> 24) == 2 && (src & 3u) == 0u) {
+        if (amount && srcAddrCnt == 0 && !core->dsiMode && (src & 3u) == 0u) {
             uint32_t curSrc = src;
             uint32_t remaining = amount;
-            bool fastOk = true;
             while (remaining > 0) {
                 uint8_t *const mapped = core->memory.readMap9B[curSrc >> 12];
-                if (!mapped || (((uintptr_t)mapped & 3u) != 0u)) {
-                    fastOk = false;
+                if (!mapped || (((uintptr_t)mapped & 3u) != 0u))
                     break;
-                }
                 const uint32_t pageOff = curSrc & 0xFFCu;
                 const uint32_t pageAvailWords = (0x1000u - pageOff) >> 2;
                 const uint32_t chunk = (remaining < pageAvailWords) ? remaining : pageAvailWords;
-                uint32_t off = pageOff;
-                for (uint32_t i = 0; i < chunk; ++i, off += 4) {
-                    const uint32_t value = U8TO32(mapped, off);
-                    core->gpu3D.writeGxFifo(0xFFFFFFFFu, value);
-                }
+                core->gpu3D.writeGxFifoBulk(mapped + pageOff, chunk);
                 curSrc += chunk * 4u;
                 remaining -= chunk;
             }
-            if (fastOk) {
+            if (remaining == 0) {
                 srcAddrs[channel] = curSrc;
-                gxFifoCount = amount;
+                if (mode == 7) gxFifoCount = amount;
                 goto ndsDmaTransferred;
             }
+            // Partial fallback if a page boundary hit unmapped memory
+            srcAddrs[channel] = curSrc;
+            if (mode == 7) {
+                gxFifoCount = amount - remaining;
+                for (uint32_t i = 0; i < remaining; ++i) {
+                    const uint32_t value = core->memory.read<uint32_t>(false, srcAddrs[channel], false);
+                    core->gpu3D.writeGxFifo(0xFFFFFFFFu, value);
+                    srcAddrs[channel] += 4;
+                    gxFifoCount++;
+                }
+            } else {
+                for (uint32_t i = 0; i < remaining; ++i) {
+                    const uint32_t value = core->memory.read<uint32_t>(false, srcAddrs[channel], false);
+                    core->gpu3D.writeGxFifo(0xFFFFFFFFu, value);
+                    srcAddrs[channel] += 4;
+                }
+            }
+            goto ndsDmaTransferred;
         }
 #endif
         for (unsigned int i = 0; i < wordCounts[channel]; ++i) {
@@ -274,7 +287,7 @@ void Dma::transfer(int channel) {
 #if NOODS_DMA_GXFIFO_STATS
             ++g_dmaGxStats[3];
 #endif
-            if (++gxFifoCount == 112) break;
+            if (mode == 7 && ++gxFifoCount == 112) break;
         }
         goto ndsDmaTransferred;
     }

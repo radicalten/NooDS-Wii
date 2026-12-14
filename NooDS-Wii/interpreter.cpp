@@ -3156,6 +3156,11 @@ void Interpreter::writeIrf(uint32_t mask, uint32_t value) {
     // Write to the IF register
     // Setting a bit actually clears it to acknowledge an interrupt
     irf &= ~(value & mask);
+
+    // On NDS hardware, the ARM9 GXFIFO IRQ (bit 21) is level-triggered and
+    // immediately re-asserts if the configured FIFO condition still holds.
+    if (!arm7 && !core->gbaMode && (value & mask & BIT(21)))
+        core->gpu3D.checkGxFifoIrq();
 }
 
 void Interpreter::writePostFlg(uint8_t value) {

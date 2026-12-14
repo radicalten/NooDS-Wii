@@ -464,6 +464,15 @@ void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value) {
         auxSpiData[cpu] = 0;
     }
     else {
+        if (auxCommand[cpu] == 0x08 && (romCode & 0xFF) == 'I') {
+            auxSpiData[cpu] = 0xAA;
+            if (auxSpiCnt[cpu] & BIT(6))
+                auxWriteCount[cpu]++;
+            else
+                auxWriteCount[cpu] = 0;
+            return;
+        }
+
         if (saveSize == -1) {
             switch (auxCommand[cpu]) {
             case 0x0B:

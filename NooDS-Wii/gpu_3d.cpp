@@ -473,10 +473,7 @@ void Gpu3D::runCommands() {
     }
 
     // Send a GXFIFO interrupt if enabled
-    switch ((gxStat & 0xC0000000) >> 30) {
-        case 1: if (gxStat & BIT(25)) core->interpreter[0].sendInterrupt(21); break;
-        case 2: if (gxStat & BIT(26)) core->interpreter[0].sendInterrupt(21); break;
-    }
+    checkGxFifoIrq();
 
     // Unhalt the CPU if the FIFO was full but now has space free
     if (fifo.size() - pipeSize <= 256)
@@ -1716,6 +1713,92 @@ void Gpu3D::writeGxFifo(uint32_t mask, uint32_t value) {
     }
 }
 
+void Gpu3D::writeGxFifoBulk(const uint8_t *src, uint32_t wordCount) {
+    if (!wordCount) return;
+
+    // Worst case: every 32-bit word is 4 zero-parameter packed commands.
+    fifo.ensureExtra(wordCount * 4u);
+
+    uint32_t gf = gxFifo;
+    uint8_t gfCnt = gxFifoCount;
+    uint32_t pSize = pipeSize;
+    uint32_t fCount = fifo.count;
+    const uint32_t fHead = fifo.head;
+    const uint32_t fMask = fifo.cap - 1u;
+    Entry *const fBuf = fifo.buf;
+    uint32_t mQueue = matrixQueue;
+    uint32_t tQueue = testQueue;
+    bool pushedPipe = false;
+    bool pushedFifo = false;
+    bool haltCpu = false;
+
+    auto pushFast = [&](uint8_t cmd, uint32_t param) {
+        if (fCount == pSize && pSize < 4u) {
+            pSize++;
+            pushedPipe = true;
+        } else {
+            if (fCount - pSize >= 256u)
+                haltCpu = true;
+            pushedFifo = true;
+        }
+        fBuf[(fHead + fCount) & fMask] = Entry(cmd, param);
+        fCount++;
+        if (cmd == 0x11 || cmd == 0x12)
+            mQueue++;
+        else if (cmd >= 0x70 && cmd <= 0x72)
+            tQueue++;
+    };
+
+    for (uint32_t i = 0; i < wordCount; ++i) {
+        const uint32_t value = U8TO32(src, i * 4u);
+        if (gf == 0) {
+            gf = value;
+        } else {
+            const uint8_t cmd = (uint8_t)gf;
+            pushFast(cmd, value);
+            gfCnt++;
+            if (gfCnt == paramCounts[cmd]) {
+                gf >>= 8;
+                gfCnt = 0;
+            }
+        }
+        while (gf != 0 && paramCounts[gf & 0xFF] == 0) {
+            pushFast((uint8_t)gf, 0);
+            gf >>= 8;
+        }
+    }
+
+    gxFifo = gf;
+    gxFifoCount = gfCnt;
+    pipeSize = pSize;
+    fifo.count = fCount;
+
+    if (mQueue != matrixQueue) {
+        matrixQueue = mQueue;
+        gxStat |= BIT(14);
+    }
+    if (tQueue != testQueue) {
+        testQueue = tQueue;
+        gxStat |= BIT(0);
+    }
+    if (pushedPipe)
+        gxStat |= BIT(27);
+    if (pushedFifo) {
+        const uint32_t fifoEntries = fCount - pSize;
+        gxStat = (gxStat & ~0x01FF0000u) | (fifoEntries << 16);
+        gxStat &= ~BIT(26);
+        if (fifoEntries >= 128u)
+            gxStat &= ~BIT(25);
+    }
+    if (haltCpu)
+        core->interpreter[0].halt(1);
+
+    if (state == GX_IDLE && fCount > 0 && fCount >= paramCounts[fBuf[fHead].command]) {
+        core->schedule(GPU3D_COMMANDS, GPU3D_IDLE_DELAY);
+        state = GX_RUNNING;
+    }
+}
+
 void Gpu3D::writeMtxMode(uint32_t mask, uint32_t value) {
     // Add an entry to the FIFO
     Entry entry(0x10, value & mask);
@@ -1938,6 +2021,13 @@ void Gpu3D::writeVecTest(uint32_t mask, uint32_t value) {
     addEntry(entry);
 }
 
+void Gpu3D::checkGxFifoIrq() {
+    switch ((gxStat & 0xC0000000) >> 30) {
+        case 1: if (gxStat & BIT(25)) core->interpreter[0].sendInterrupt(21); break;
+        case 2: if (gxStat & BIT(26)) core->interpreter[0].sendInterrupt(21); break;
+    }
+}
+
 void Gpu3D::writeGxStat(uint32_t mask, uint32_t value) {
     // Clear the error bit and reset the projection stack pointer
     if (value & BIT(15))
@@ -1946,6 +2036,11 @@ void Gpu3D::writeGxStat(uint32_t mask, uint32_t value) {
     // Write to the GXSTAT register
     mask &= 0xC0000000;
     gxStat = (gxStat & ~mask) | (value & mask);
+
+    // GXFIFO IRQ is level-triggered: fire immediately if the newly selected
+    // FIFO threshold condition is already satisfied.
+    if (mask)
+        checkGxFifoIrq();
 }
 
 uint32_t Gpu3D::readRamCount() {
