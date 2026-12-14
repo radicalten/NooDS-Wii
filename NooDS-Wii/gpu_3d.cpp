@@ -1836,48 +1836,159 @@ void Gpu3D::writeGxFifoBulk(const uint8_t *src, uint32_t wordCount) {
     uint32_t fCount = fifo.count;
     const uint32_t fHead = fifo.head;
     const uint32_t fMask = fifo.cap - 1u;
+    uint32_t fTail = (fHead + fCount) & fMask;
     Entry *const fBuf = fifo.buf;
     uint32_t mQueue = matrixQueue;
     uint32_t tQueue = testQueue;
     bool pushedPipe = false;
     bool pushedFifo = false;
-    bool haltCpu = false;
 
-    auto pushFast = [&](uint8_t cmd, uint32_t param) {
-        if (fCount == pSize && pSize < 4u) {
+    const bool aligned = (((uintptr_t)src & 3u) == 0u);
+    const uint32_t *const src32 = (const uint32_t *)src;
+
+    auto pushEntry = [&](uint8_t cmd, uint32_t param) __attribute__((always_inline)) {
+        if (__builtin_expect(fCount == pSize && pSize < 4u, 0)) {
             pSize++;
             pushedPipe = true;
         } else {
-            if (fCount - pSize >= 256u)
-                haltCpu = true;
             pushedFifo = true;
         }
-        fBuf[(fHead + fCount) & fMask] = Entry(cmd, param);
+        Entry &e = fBuf[fTail];
+        e.command = cmd;
+        e.param = param;
+        fTail = (fTail + 1u) & fMask;
         fCount++;
-        if (cmd == 0x11 || cmd == 0x12)
+        if (__builtin_expect((uint32_t)(cmd - 0x11u) <= 1u, 0))
             mQueue++;
-        else if (cmd >= 0x70 && cmd <= 0x72)
+        else if (__builtin_expect((uint32_t)(cmd - 0x70u) <= 2u, 0))
             tQueue++;
     };
 
-    for (uint32_t i = 0; i < wordCount; ++i) {
-        const uint32_t value = U8TO32(src, i * 4u);
-        if (gf == 0) {
-            gf = value;
-        } else {
-            const uint8_t cmd = (uint8_t)gf;
-            pushFast(cmd, value);
-            gfCnt++;
-            if (gfCnt == paramCounts[cmd]) {
-                gf >>= 8;
-                gfCnt = 0;
+    auto pushFifoOnly = [&](uint8_t cmd, uint32_t param) __attribute__((always_inline)) {
+        Entry &e = fBuf[fTail];
+        e.command = cmd;
+        e.param = param;
+        fTail = (fTail + 1u) & fMask;
+        fCount++;
+        if (__builtin_expect((uint32_t)(cmd - 0x11u) <= 1u, 0))
+            mQueue++;
+        else if (__builtin_expect((uint32_t)(cmd - 0x70u) <= 2u, 0))
+            tQueue++;
+    };
+
+    uint32_t i = 0;
+    // Drain pipe prefix if pipe is not yet full (rare during DMA bursts).
+    if (__builtin_expect(fCount == pSize && pSize < 4u, 0)) {
+        for (; i < wordCount && fCount == pSize && pSize < 4u; ++i) {
+            const uint32_t value =
+#ifdef ENDIAN_BIG
+                __builtin_expect(aligned, 1) ? __builtin_bswap32(src32[i]) :
+#endif
+                U8TO32(src, i * 4u);
+            if (gf == 0) {
+                gf = value;
+                while (gf != 0 && paramCounts[gf & 0xFF] == 0) {
+                    pushEntry((uint8_t)gf, 0);
+                    gf >>= 8;
+                }
+            } else {
+                const uint8_t cmd = (uint8_t)gf;
+                pushEntry(cmd, value);
+                gfCnt++;
+                if (gfCnt == paramCounts[cmd]) {
+                    gf >>= 8;
+                    gfCnt = 0;
+                    while (gf != 0 && paramCounts[gf & 0xFF] == 0) {
+                        pushEntry((uint8_t)gf, 0);
+                        gf >>= 8;
+                    }
+                }
             }
         }
-        while (gf != 0 && paramCounts[gf & 0xFF] == 0) {
-            pushFast((uint8_t)gf, 0);
-            gf >>= 8;
+    }
+
+    // Fast main loop: pipe is full or FIFO already non-empty, so all pushes go to FIFO.
+    const uint32_t fCountBeforeMain = fCount;
+    const uint32_t fCap = fifo.cap;
+    static const uint8_t kFast1[256] = {
+        // 1 for non-special 1-param commands (excludes 0x12 MTX_POP and 0x72 VEC_TEST).
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x00..0x0F
+        1,0,0,1,1,0,0,0,0,0,0,0,0,0,0,0, // 0x10..0x1F (0x10 MTX_MODE, 0x13 MTX_STORE, 0x14 MTX_RESTORE)
+        1,1,1,0,1,1,1,1,1,1,1,1,0,0,0,0, // 0x20..0x2F (0x20..0x22, 0x24..0x2B; 0x23 VTX_16 is 2-param)
+        1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0, // 0x30..0x3F (0x30..0x33)
+        1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x40..0x4F (0x40 BEGIN_VTXS)
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x50..0x5F
+        1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x60..0x6F (0x60 VIEWPORT)
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x70..0x7F
+    };
+#ifdef ENDIAN_BIG
+    if (__builtin_expect(aligned, 1)) {
+        for (; i < wordCount; ++i) {
+            const uint32_t value = __builtin_bswap32(src32[i]);
+            if (gf == 0) {
+                const uint8_t c0 = (uint8_t)value;
+                const uint8_t c1 = (uint8_t)(value >> 8);
+                const uint8_t c2 = (uint8_t)(value >> 16);
+                const uint8_t c3 = (uint8_t)(value >> 24);
+                if (__builtin_expect((kFast1[c0] & kFast1[c1] & kFast1[c2] & kFast1[c3]) &&
+                                     (i + 4u < wordCount) && (fTail + 4u <= fCap), 1)) {
+                    Entry *dst = fBuf + fTail;
+                    dst[0].command = c0; dst[0].param = __builtin_bswap32(src32[i + 1u]);
+                    dst[1].command = c1; dst[1].param = __builtin_bswap32(src32[i + 2u]);
+                    dst[2].command = c2; dst[2].param = __builtin_bswap32(src32[i + 3u]);
+                    dst[3].command = c3; dst[3].param = __builtin_bswap32(src32[i + 4u]);
+                    fTail = (fTail + 4u) & fMask;
+                    fCount += 4u;
+                    i += 4u;
+                    continue;
+                }
+                gf = value;
+                while (gf != 0 && paramCounts[gf & 0xFF] == 0) {
+                    pushFifoOnly((uint8_t)gf, 0);
+                    gf >>= 8;
+                }
+            } else {
+                const uint8_t cmd = (uint8_t)gf;
+                pushFifoOnly(cmd, value);
+                gfCnt++;
+                if (gfCnt == paramCounts[cmd]) {
+                    gf >>= 8;
+                    gfCnt = 0;
+                    while (gf != 0 && paramCounts[gf & 0xFF] == 0) {
+                        pushFifoOnly((uint8_t)gf, 0);
+                        gf >>= 8;
+                    }
+                }
+            }
+        }
+    } else
+#endif
+    {
+        for (; i < wordCount; ++i) {
+            const uint32_t value = U8TO32(src, i * 4u);
+            if (gf == 0) {
+                gf = value;
+                while (gf != 0 && paramCounts[gf & 0xFF] == 0) {
+                    pushFifoOnly((uint8_t)gf, 0);
+                    gf >>= 8;
+                }
+            } else {
+                const uint8_t cmd = (uint8_t)gf;
+                pushFifoOnly(cmd, value);
+                gfCnt++;
+                if (gfCnt == paramCounts[cmd]) {
+                    gf >>= 8;
+                    gfCnt = 0;
+                    while (gf != 0 && paramCounts[gf & 0xFF] == 0) {
+                        pushFifoOnly((uint8_t)gf, 0);
+                        gf >>= 8;
+                    }
+                }
+            }
         }
     }
+    if (fCount != fCountBeforeMain)
+        pushedFifo = true;
 
     gxFifo = gf;
     gxFifoCount = gfCnt;
@@ -1900,9 +2011,9 @@ void Gpu3D::writeGxFifoBulk(const uint8_t *src, uint32_t wordCount) {
         gxStat &= ~BIT(26);
         if (fifoEntries >= 128u)
             gxStat &= ~BIT(25);
+        if (fifoEntries >= 257u)
+            core->interpreter[0].halt(1);
     }
-    if (haltCpu)
-        core->interpreter[0].halt(1);
 
     if (state == GX_IDLE && fCount > 0 && fCount >= paramCounts[fBuf[fHead].command]) {
         core->schedule(GPU3D_COMMANDS, GPU3D_IDLE_DELAY);

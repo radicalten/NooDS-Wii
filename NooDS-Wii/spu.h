@@ -202,6 +202,7 @@ private:
     void pushSample(int16_t sampleLeft, int16_t sampleRight);
     void pushSamplesBatch(const uint32_t *packed, uint32_t count);
     void mixNdsSamples(uint32_t count);
+    void mixNdsSamplesCore(uint32_t count, bool withCapture);
     void mixNdsSamplesWithCapture(uint32_t count);
     void startChannel(int channel);
 };
