@@ -157,13 +157,21 @@ private:
         uint32_t bgVOfs23;
         uint32_t bldMisc;    // bldCnt | (bldAlpha << 16)
         uint32_t brightMisc; // masterBright | (mosaic << 16)
+        int32_t intX0;
+        int32_t intY0;
+        int32_t intX1;
+        int32_t intY1;
+        uint32_t bgPAC0;
+        uint32_t bgPAC1;
         uint16_t bldY;
         bool operator==(const LineCacheKey &o) const {
             return dispCnt == o.dispCnt && vramBgGen == o.vramBgGen && vramObjGen == o.vramObjGen && palGen == o.palGen &&
                    oamGen == o.oamGen && bgCnt01 == o.bgCnt01 && bgCnt23 == o.bgCnt23 &&
                    bgHOfs01 == o.bgHOfs01 && bgHOfs23 == o.bgHOfs23 &&
                    bgVOfs01 == o.bgVOfs01 && bgVOfs23 == o.bgVOfs23 &&
-                   bldMisc == o.bldMisc && brightMisc == o.brightMisc && bldY == o.bldY;
+                   bldMisc == o.bldMisc && brightMisc == o.brightMisc && bldY == o.bldY &&
+                   intX0 == o.intX0 && intY0 == o.intY0 && intX1 == o.intX1 && intY1 == o.intY1 &&
+                   bgPAC0 == o.bgPAC0 && bgPAC1 == o.bgPAC1;
         }
     };
     LineCacheKey lineCacheKey[192] = {};
@@ -218,6 +226,7 @@ private:
     } __attribute__((aligned(4)));
     ObjectLine objectLine[128] = {};
     int objectLineCount = 0;
+    bool objectLineHasWin = false;
     int buildObjectLine(int line);
     // v1.123: which OAM entries can touch each line, rebuilt when OAM is written
     uint32_t objMask[192][4] = {};
