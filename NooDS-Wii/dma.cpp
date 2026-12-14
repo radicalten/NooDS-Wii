@@ -319,7 +319,7 @@ void Dma::transfer(int channel) {
                     const uint32_t raw = val;
 #endif
                     while (remBytes > 0) {
-                        uint8_t *const dpBase = writeMap[curDst >> 12];
+                        uint8_t *const dpBase = (uint8_t *)((uintptr_t)writeMap[curDst >> 12] & ~(uintptr_t)1u);
                         const uint32_t dOff = curDst & 0xFFFu;
                         if (dpBase && (((uintptr_t)dpBase & 3u) == 0u)) {
                             const uint32_t chunk = std::min<uint32_t>(remBytes, 0x1000u - dOff);
@@ -358,7 +358,7 @@ void Dma::transfer(int channel) {
                     const uint16_t raw = val;
 #endif
                     while (remBytes > 0) {
-                        uint8_t *const dpBase = writeMap[curDst >> 12];
+                        uint8_t *const dpBase = (uint8_t *)((uintptr_t)writeMap[curDst >> 12] & ~(uintptr_t)1u);
                         const uint32_t dOff = curDst & 0xFFFu;
                         if (dpBase && (((uintptr_t)dpBase & 1u) == 0u)) {
                             const uint32_t chunk = std::min<uint32_t>(remBytes, 0x1000u - dOff);
@@ -393,7 +393,7 @@ void Dma::transfer(int channel) {
             } else { // Incrementing source copy
                 while (remBytes > 0) {
                     uint8_t *const spBase = readMap[curSrc >> 12];
-                    uint8_t *const dpBase = writeMap[curDst >> 12];
+                    uint8_t *const dpBase = (uint8_t *)((uintptr_t)writeMap[curDst >> 12] & ~(uintptr_t)1u);
                     if (spBase && dpBase) {
                         const uint32_t sOff = curSrc & 0xFFFu;
                         const uint32_t dOff = curDst & 0xFFFu;

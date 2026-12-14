@@ -450,7 +450,7 @@ int HleBios::swiCpuSet(uint32_t **registers) {
                     const uint32_t raw = val;
 #endif
                     while (remBytes > 0) {
-                        uint8_t *const dpBase = writeMap[curDst >> 12];
+                        uint8_t *const dpBase = (uint8_t *)((uintptr_t)writeMap[curDst >> 12] & ~(uintptr_t)1u);
                         const uint32_t dOff = curDst & 0xFFFu;
                         if (dpBase && (((uintptr_t)dpBase & 3u) == 0u)) {
                             uint32_t chunk = std::min<uint32_t>(remBytes, 0x1000u - dOff);
@@ -477,7 +477,7 @@ int HleBios::swiCpuSet(uint32_t **registers) {
                     const uint16_t raw = val;
 #endif
                     while (remBytes > 0) {
-                        uint8_t *const dpBase = writeMap[curDst >> 12];
+                        uint8_t *const dpBase = (uint8_t *)((uintptr_t)writeMap[curDst >> 12] & ~(uintptr_t)1u);
                         const uint32_t dOff = curDst & 0xFFFu;
                         if (dpBase && (((uintptr_t)dpBase & 1u) == 0u)) {
                             uint32_t chunk = std::min<uint32_t>(remBytes, 0x1000u - dOff);
@@ -500,7 +500,7 @@ int HleBios::swiCpuSet(uint32_t **registers) {
             } else {
                 while (remBytes > 0) {
                     uint8_t *const spBase = readMap[curSrc >> 12];
-                    uint8_t *const dpBase = writeMap[curDst >> 12];
+                    uint8_t *const dpBase = (uint8_t *)((uintptr_t)writeMap[curDst >> 12] & ~(uintptr_t)1u);
                     if (spBase && dpBase) {
                         const uint32_t sOff = curSrc & 0xFFFu;
                         const uint32_t dOff = curDst & 0xFFFu;
@@ -604,7 +604,7 @@ int HleBios::swiCpuFastSet(uint32_t **registers) {
             const uint32_t raw = val;
 #endif
             while (remBytes > 0) {
-                uint8_t *const dpBase = writeMap[curDst >> 12];
+                uint8_t *const dpBase = (uint8_t *)((uintptr_t)writeMap[curDst >> 12] & ~(uintptr_t)1u);
                 const uint32_t dOff = curDst & 0xFFFu;
                 if (dpBase && (((uintptr_t)dpBase & 3u) == 0u)) {
                     uint32_t chunk = std::min<uint32_t>(remBytes, 0x1000u - dOff);
@@ -626,7 +626,7 @@ int HleBios::swiCpuFastSet(uint32_t **registers) {
         } else {
             while (remBytes > 0) {
                 uint8_t *const spBase = readMap[curSrc >> 12];
-                uint8_t *const dpBase = writeMap[curDst >> 12];
+                uint8_t *const dpBase = (uint8_t *)((uintptr_t)writeMap[curDst >> 12] & ~(uintptr_t)1u);
                 if (spBase && dpBase) {
                     const uint32_t sOff = curSrc & 0xFFFu;
                     const uint32_t dOff = curDst & 0xFFFu;
@@ -918,7 +918,7 @@ int HleBios::swiLz77Uncomp(uint32_t **registers) {
             return core->memory.read<uint8_t>(arm7, addr);
         };
         auto fastWrite8 = [&](uint32_t addr, uint8_t v) __attribute__((always_inline)) {
-            if (uint8_t *p = writeMap[addr >> 12])
+            if (uint8_t *p = (uint8_t *)((uintptr_t)writeMap[addr >> 12] & ~(uintptr_t)1u))
                 p[addr & 0xFFFu] = v;
             else
                 core->memory.write<uint8_t>(arm7, addr, v);
@@ -946,7 +946,7 @@ int HleBios::swiLz77Uncomp(uint32_t **registers) {
                     const uint32_t sAddr = dAddr - offset;
                     const uint32_t dOff = dAddr & 0xFFFu;
                     const uint32_t sOff = sAddr & 0xFFFu;
-                    uint8_t *const dpBase = writeMap[dAddr >> 12];
+                    uint8_t *const dpBase = (uint8_t *)((uintptr_t)writeMap[dAddr >> 12] & ~(uintptr_t)1u);
                     uint8_t *const spBase = readMap[sAddr >> 12];
 
                     if (dpBase && spBase && dOff + len <= 0x1000u && sOff + len <= 0x1000u) {
@@ -1068,7 +1068,7 @@ int HleBios::swiRunlenUncomp(uint32_t **registers) {
                 uint32_t run = (flags & 0x7Fu) + 3u;
                 while (run > 0) {
                     const uint32_t dAddr = dstBase + dst;
-                    uint8_t *const dpBase = writeMap[dAddr >> 12];
+                    uint8_t *const dpBase = (uint8_t *)((uintptr_t)writeMap[dAddr >> 12] & ~(uintptr_t)1u);
                     if (dpBase) {
                         const uint32_t dOff = dAddr & 0xFFFu;
                         const uint32_t chunk = std::min<uint32_t>(run, 0x1000u - dOff);
@@ -1087,7 +1087,7 @@ int HleBios::swiRunlenUncomp(uint32_t **registers) {
                     const uint32_t sAddr = srcBase + src;
                     const uint32_t dAddr = dstBase + dst;
                     uint8_t *const spBase = readMap[sAddr >> 12];
-                    uint8_t *const dpBase = writeMap[dAddr >> 12];
+                    uint8_t *const dpBase = (uint8_t *)((uintptr_t)writeMap[dAddr >> 12] & ~(uintptr_t)1u);
                     if (spBase && dpBase) {
                         const uint32_t sOff = sAddr & 0xFFFu;
                         const uint32_t dOff = dAddr & 0xFFFu;

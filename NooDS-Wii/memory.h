@@ -258,7 +258,7 @@ template <typename T> FORCE_INLINE void Memory::write(bool arm7, uint32_t addres
     }
     // Look up a pointer to writable memory and write a value to it LSB-first
     uint8_t **writeMap = arm7 ? writeMap7 : (tcm ? writeMap9A : writeMap9B);
-    if (uint8_t *data = writeMap[address >> 12]) {
+    if (uint8_t *data = (uint8_t *)((uintptr_t)writeMap[address >> 12] & ~(uintptr_t)1u)) {
         data += address & (0x1000 - sizeof(T));
 #ifdef ENDIAN_BIG
         bool fastStore = false;

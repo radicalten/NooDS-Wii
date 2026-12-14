@@ -2545,7 +2545,7 @@ FORCE_INLINE int Interpreter::runOpcode(uint32_t remIndep, uint32_t remShared) {
                 // keep those on the original checked path as well.
                 const bool isWrite = !(strictOp & BIT(20));
                 const uint32_t page = address >> 12;
-                uint8_t *const dataPage = isWrite ? core->memory.writeMap9A[page] : core->memory.readMap9A[page];
+                uint8_t *const dataPage = isWrite ? (uint8_t *)((uintptr_t)core->memory.writeMap9A[page] & ~(uintptr_t)1u) : core->memory.readMap9A[page];
                 if (dataPage && core->cp15.checkAccessPage(address, isWrite, true, priv)) {
                     // A mapped, word-sized read has no MMIO effects. When the
                     // next opcode is also a direct pointer fetch, no mapping
