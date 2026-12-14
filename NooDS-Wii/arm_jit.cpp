@@ -2502,16 +2502,20 @@ void ArmPpcJit::emitLinkStub(Interpreter *cpu, bool thumb) {
     *p++ = add(R12, R12, R11);
     *p++ = cmplw(0, R12, R5); fail(3);       // the run loop would stop here
     if (kind == 1 || kind == 2) {
-        // Two-CPU loop: this CPU goes again only if the other one is not due first, and the
-        // loop must still be working towards the same event it captured. ARM7 blocks are
-        // also used by the "ARM7 alone" loop (no second CPU to wait for) and can be left
-        // over when a DS game enters GBA mode, so they check which loop is running.
+        // Two-CPU loop:
+        // linkMode == 3: ARM7 alone (no second CPU, cap at R5 = frontCycles).
+        // linkMode == 4: dual-CPU timeslice (cap at min(frontCycles, linkEvTarget), no other.cycles check!).
+        // linkMode == 2: strict lockstep (cap at other.cycles and frontCycles == linkEvTarget).
+        *p++ = lis(R11, hi(&ArmPpcJit::linkMode));
+        *p++ = lwz(R9, R11, lo(&ArmPpcJit::linkMode));
         uint32_t *bAlone = nullptr;
         if (arm7) {
-            *p++ = lis(R11, hi(&ArmPpcJit::linkMode));
-            *p++ = lwz(R9, R11, lo(&ArmPpcJit::linkMode));
             *p++ = cmpwi(0, R9, 3);
             bAlone = p++;
+        }
+        *p++ = cmpwi(0, R9, 4);
+        uint32_t *bSlice = p++;
+        if (arm7) {
             *p++ = cmpwi(0, R9, 2); fail(0);
         }
         *p++ = lis(R11, hi(&ArmPpcJit::linkEvTarget));
@@ -2521,6 +2525,17 @@ void ArmPpcJit::emitLinkStub(Interpreter *cpu, bool thumb) {
         *p++ = lwz(R9, R9, lo(&core->interpreter[arm7 ? 0 : 1].cycles));
         *p++ = cmplw(0, R12, R9);
         fail(arm7 ? 3 : 2);                  // ARM9 goes first on a tie
+        uint32_t *bDoneMode = p++;
+        // linkMode == 4: cap R5 = min(R5, linkEvTarget) and require R12 < R5
+        *bSlice = beq((int16_t)((p - bSlice) * 4));
+        *p++ = lis(R11, hi(&ArmPpcJit::linkEvTarget));
+        *p++ = lwz(R9, R11, lo(&ArmPpcJit::linkEvTarget));
+        *p++ = cmplw(0, R9, R5);
+        uint32_t *bKeepFront = p++;
+        *p++ = mr(R5, R9);
+        *bKeepFront = bge((int16_t)((p - bKeepFront) * 4));
+        *p++ = cmplw(0, R12, R5); fail(3);
+        *bDoneMode = b((int32_t)((p - bDoneMode) * 4));
         if (bAlone) *bAlone = beq((int16_t)((p - bAlone) * 4));
     }
     *p++ = lwz(R9, R8, 0);
