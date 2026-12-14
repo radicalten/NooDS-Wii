@@ -106,6 +106,10 @@ class Interpreter;
 #else
 #define MPU_PATH_STAT(x) do {} while (0)
 #endif
+#ifndef NOODS_NDS_DUAL_SLICE
+#define NOODS_NDS_DUAL_SLICE 128u
+#endif
+
 #ifndef NOODS_JIT_DISPATCH_STATS
 #define NOODS_JIT_DISPATCH_STATS 0
 #endif
@@ -240,6 +244,8 @@ inline uint32_t stb(uint8_t rs, uint8_t ra, int16_t d)  { assert(ra != 0); retur
 inline uint32_t lmw(uint8_t rd, uint8_t ra, int16_t d)  { assert(ra != 0); return encodeD(46u, rd, ra, d); }
 inline uint32_t stmw(uint8_t rs, uint8_t ra, int16_t d) { assert(ra != 0); return encodeD(47u, rs, ra, d); }
 constexpr inline uint32_t lwzx(uint8_t rd, uint8_t ra, uint8_t rb)  { return encodeX(rd, ra, rb, 23u,  false); }
+constexpr inline uint32_t lhzx(uint8_t rd, uint8_t ra, uint8_t rb)  { return encodeX(rd, ra, rb, 279u, false); }
+constexpr inline uint32_t lbzx(uint8_t rd, uint8_t ra, uint8_t rb)  { return encodeX(rd, ra, rb, 87u,  false); }
 constexpr inline uint32_t stwx(uint8_t rs, uint8_t ra, uint8_t rb)  { return encodeX(rs, ra, rb, 151u, false); }
 constexpr inline uint32_t lhbrx(uint8_t rd, uint8_t ra, uint8_t rb) { return encodeX(rd, ra, rb, 790u, false); }
 constexpr inline uint32_t lwbrx(uint8_t rd, uint8_t ra, uint8_t rb) { return encodeX(rd, ra, rb, 534u, false); }
@@ -569,6 +575,7 @@ private:
     static bool emitInlineBxArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, uint32_t instrPC, int32_t totalDelta, int32_t prefixCycles, bool helperInBlock);
     static bool emitInlineBxThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcode, uint32_t instrPC, int32_t totalDelta, int32_t prefixCycles, bool helperInBlock);
     static bool emitPcDestLoadTerminatorArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, uint32_t instrPC, int32_t totalDelta, int32_t prefixCycles, bool helperInBlock);
+    static bool emitPopPcTerminatorThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcode, uint32_t instrPC, int32_t totalDelta, int32_t prefixCycles, bool helperInBlock);
 
     static void emitLoadGuestReg(uint32_t *&p, uint8_t dstPpc, uint8_t guestReg);
     static void emitStoreGuestReg(uint32_t *&p, uint8_t srcPpc, uint8_t guestReg);
