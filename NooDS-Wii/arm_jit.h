@@ -544,7 +544,10 @@ private:
     static bool emitNativePsrArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, int &outCycles);
     static bool emitNativeLoadThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcode, int &outCycles);
     static bool emitNativeStoreThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcode, int &outCycles);
-    static bool emitNativePushPop(uint32_t *&p, Interpreter *cpu, uint16_t regMask, bool isLoad, uint32_t rawOpcode, bool isThumb, int &outCycles);
+    static bool emitNativePushPop(uint32_t *&p, Interpreter *cpu, uint16_t regMask, bool isLoad, uint32_t rawOpcode, bool isThumb, int &outCycles, uint8_t baseReg = 13, bool pre = false, bool up = true, bool writeback = true);
+    static bool emitNativeMrsArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, int &outCycles);
+    static bool emitNativeSwpArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, int &outCycles);
+    static bool emitNativeMsrCpsrRegArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, int &outCycles);
     static bool emitNativeLoadArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, int &outCycles);
     static bool emitNativeStoreArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, int &outCycles);
     static bool emitNativeMrcArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, int &outCycles);
