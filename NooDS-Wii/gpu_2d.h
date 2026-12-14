@@ -136,6 +136,8 @@ private:
     bool soloBitmapLine(int bg, int line, uint32_t backdrop, bool raw);
     bool soloOpaqueDirectBitmapLine(int bg, int line, bool raw); // v1.118
     bool l1Needed = true; // v1.114: this line needs the second (underneath) layer
+    bool layer0Empty = false; // true while layers[0] holds only backdrop/prio 4
+    bool has3DTranslucent = false; // true if 3D BG0 wrote any alpha<63 pixel on this line
     void buildWindowMask(int line);
 
     // v1.80: one parsed active-object list per scanline. It replaces the old
