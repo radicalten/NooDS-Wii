@@ -129,7 +129,7 @@ bool s_emptyTestDone = false, s_emptyTestBypass = false;
 struct TexEntry {
     uint32_t addr, pal, hash, lastFrame, bytes, gen;
     uint16_t w, h;
-    uint8_t fmt;
+    uint8_t fmt, wrapS, wrapT;
     bool trans0;
     void *data;
     GXTexObj obj;
@@ -187,6 +187,81 @@ void freeAllTextures() {
 }
 
 inline uint8_t c6to8(uint32_t c) { return (uint8_t)((c << 2) | (c >> 4)); }
+
+// Exact 5-bit DS channel -> 6-bit (c ? c*2+1 : 0) -> 8-bit c6to8 lookup.
+constexpr uint8_t s_c5to8[32] = {
+    0, 12, 20, 28, 36, 44, 52, 60, 69, 77, 85, 93, 101, 109, 117, 125,
+    134, 142, 150, 158, 166, 174, 182, 190, 199, 207, 215, 223, 231, 239, 247, 255
+};
+constexpr uint8_t s_a3to8[8] = {
+    s_c5to8[0], s_c5to8[4], s_c5to8[9], s_c5to8[13],
+    s_c5to8[18], s_c5to8[22], s_c5to8[27], s_c5to8[31]
+};
+
+inline uint16_t rgb555To5a3(uint16_t c) {
+    return (uint16_t)(0x8000u | ((c & 0x1Fu) << 10) | (c & 0x3E0u) | ((c >> 10) & 0x1Fu));
+}
+
+inline uint16_t mix5To5a3(uint16_t c0, uint16_t c1, uint32_t w) {
+    const uint32_t inv = 8u - w;
+    const uint32_t r0 = (c0 & 0x1Fu) ? ((c0 & 0x1Fu) * 2u + 1u) : 0u;
+    const uint32_t g0 = ((c0 >> 5) & 0x1Fu) ? (((c0 >> 5) & 0x1Fu) * 2u + 1u) : 0u;
+    const uint32_t b0 = ((c0 >> 10) & 0x1Fu) ? (((c0 >> 10) & 0x1Fu) * 2u + 1u) : 0u;
+    const uint32_t r1 = (c1 & 0x1Fu) ? ((c1 & 0x1Fu) * 2u + 1u) : 0u;
+    const uint32_t g1 = ((c1 >> 5) & 0x1Fu) ? (((c1 >> 5) & 0x1Fu) * 2u + 1u) : 0u;
+    const uint32_t b1 = ((c1 >> 10) & 0x1Fu) ? (((c1 >> 10) & 0x1Fu) * 2u + 1u) : 0u;
+    const uint32_t r5 = ((r0 * inv + r1 * w) >> 4);
+    const uint32_t g5 = ((g0 * inv + g1 * w) >> 4);
+    const uint32_t b5 = ((b0 * inv + b1 * w) >> 4);
+    return (uint16_t)(0x8000u | (r5 << 10) | (g5 << 5) | b5);
+}
+
+inline void storeBE16(uint8_t *p, uint16_t v) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    *(uint16_t*)p = v;
+#else
+    p[0] = (uint8_t)(v >> 8);
+    p[1] = (uint8_t)(v & 0xFF);
+#endif
+}
+
+// 1.0f / (16.0f * size) for power-of-2 DS texture sizes 8..1024 without fdivs.
+inline float inv16Size(uint16_t sz) {
+    static constexpr float kInv16[8] = {
+        1.0f / (16.0f * 8.0f),    1.0f / (16.0f * 16.0f),
+        1.0f / (16.0f * 32.0f),   1.0f / (16.0f * 64.0f),
+        1.0f / (16.0f * 128.0f),  1.0f / (16.0f * 256.0f),
+        1.0f / (16.0f * 512.0f),  1.0f / (16.0f * 1024.0f)
+    };
+    const unsigned idx = (unsigned)__builtin_ctz((unsigned)sz) - 3u;
+    return (idx < 8u) ? kInv16[idx] : (1.0f / (16.0f * (float)sz));
+}
+
+// Unpack GX RGBA8 4x4 tiles (AR pairs, then GB pairs) into the 3D line buffers.
+// Uses paired 32-bit loads on big-endian host to halve memory loads per tile row.
+inline void unpackEfbRgba8(const uint8_t *copyBuf, uint32_t *fb) {
+    const uint8_t *tile = copyBuf;
+    for (int ty = 0; ty < 192; ty += 4) {
+        for (int tx = 0; tx < 256; tx += 4) {
+            for (int y = 0; y < 4; y++) {
+                uint32_t *row = &fb[(ty + y) * 512 + tx];
+                const uint32_t *ar32 = (const uint32_t*)(tile + y * 8);
+                const uint32_t *gb32 = (const uint32_t*)(tile + 32 + y * 8);
+                const uint32_t ar01 = ar32[0], gb01 = gb32[0];
+                const uint32_t ar23 = ar32[1], gb23 = gb32[1];
+                row[0] = BIT(26) | ((ar01 & 0xFC000000u) >> 8) | ((ar01 & 0x00FC0000u) >> 18) |
+                         ((gb01 & 0xFC000000u) >> 20) | ((gb01 & 0x00FC0000u) >> 6);
+                row[1] = BIT(26) | ((ar01 & 0x0000FC00u) << 8) | ((ar01 & 0x000000FCu) >> 2) |
+                         ((gb01 & 0x0000FC00u) >> 4) | ((gb01 & 0x000000FCu) << 10);
+                row[2] = BIT(26) | ((ar23 & 0xFC000000u) >> 8) | ((ar23 & 0x00FC0000u) >> 18) |
+                         ((gb23 & 0xFC000000u) >> 20) | ((gb23 & 0x00FC0000u) >> 6);
+                row[3] = BIT(26) | ((ar23 & 0x0000FC00u) << 8) | ((ar23 & 0x000000FCu) >> 2) |
+                         ((gb23 & 0x0000FC00u) >> 4) | ((gb23 & 0x000000FCu) << 10);
+            }
+            tile += 64;
+        }
+    }
+}
 
 } // namespace
 
@@ -371,6 +446,7 @@ int Gpu3DRenderer::gxGetTexture(_Polygon *p) {
         GX_InitTlutObj(&e.tlut, pal, GX_TL_RGB5A3, 256);
         GX_InitTexObjCI(&e.obj, e.data, w, h, GX_TF_CI8, GX_CLAMP, GX_CLAMP, GX_FALSE, GX_TLUT0);
         GX_InitTexObjLOD(&e.obj, GX_NEAR, GX_NEAR, 0.0f, 0.0f, 0.0f, GX_FALSE, GX_FALSE, GX_ANISO_1);
+        e.wrapS = GX_CLAMP; e.wrapT = GX_CLAMP;
         ++g_gxIndexedStats[p->textureFmt - 2];
         g_gxIndexedStats[7] += w * h;
         s_texDirty = true;
@@ -378,32 +454,312 @@ int Gpu3DRenderer::gxGetTexture(_Polygon *p) {
     }
     if (NOODS_GX_INDEXED && paletteFmt && !s_ciReference) ++g_gxIndexedStats[6];
 
-    // Decode with the software texel reader, without wrapping, into GX's 4x4-tiled layout.
-    _Polygon tmp = *p;
-    tmp.repeatS = tmp.repeatT = tmp.flipS = tmp.flipT = false;
+    // Fast path: decode directly from contiguous VRAM slots into GX 4x4 tiles,
+    // avoiding per-texel readTexture() calls and 5->6->5 round-trips.
     uint8_t *dst = (uint8_t*)e.data;
-    for (uint32_t ty = 0; ty < h; ty += 4) {
-        for (uint32_t tx = 0; tx < w; tx += 4) {
-            for (uint32_t y = 0; y < 4; y++) {
-                for (uint32_t x = 0; x < 4; x++) {
-                    const uint32_t c = readTexture(&tmp, tx + x, ty + y); // a6 b6 g6 r6
-                    const uint32_t r = c & 0x3F, g = (c >> 6) & 0x3F, b = (c >> 12) & 0x3F, a = (c >> 18) & 0x3F;
-                    const uint32_t i = y * 4 + x;
-                    if (alphaFmt) {
-                        dst[i * 2] = c6to8(a); dst[i * 2 + 1] = c6to8(r);
-                        dst[32 + i * 2] = c6to8(g); dst[32 + i * 2 + 1] = c6to8(b);
-                    } else {
-                        const uint16_t v = a ? (0x8000 | ((r >> 1) << 10) | ((g >> 1) << 5) | (b >> 1)) : 0;
-                        dst[i * 2] = v >> 8; dst[i * 2 + 1] = v & 0xFF;
+    bool fastDecoded = false;
+    const uint32_t texOff = p->textureAddr & 0x1FFFFu;
+    const uint32_t palOff = p->paletteAddr & 0x3FFFu;
+    if (p->textureAddr < 0x80000u) {
+        switch (p->textureFmt) {
+        case 1: { // A3I5 -> GX_TF_RGBA8
+            const uint32_t need = w * h;
+            if (texOff + need <= 0x20000u && p->paletteAddr < 0x18000u && palOff + 64u <= 0x4000u) {
+                const uint8_t *src = getTexture(p->textureAddr);
+                const uint8_t *pal = getPalette(p->paletteAddr);
+                if (src && pal) {
+                    uint8_t palR[32];
+                    uint16_t palGB[32];
+                    for (uint32_t k = 0; k < 32; ++k) {
+                        const uint16_t c = U8TO16(pal, k * 2);
+                        palR[k] = s_c5to8[c & 0x1Fu];
+                        palGB[k] = (uint16_t)(((uint16_t)s_c5to8[(c >> 5) & 0x1Fu] << 8) | s_c5to8[(c >> 10) & 0x1Fu]);
                     }
+                    for (uint32_t ty = 0; ty < h; ty += 4) {
+                        const uint8_t *r0 = src + ty * w;
+                        const uint8_t *r1 = r0 + w;
+                        const uint8_t *r2 = r1 + w;
+                        const uint8_t *r3 = r2 + w;
+                        for (uint32_t tx = 0; tx < w; tx += 4) {
+                            const uint8_t *rows4[4] = { r0 + tx, r1 + tx, r2 + tx, r3 + tx };
+                            for (uint32_t y = 0; y < 4; ++y) {
+                                const uint8_t *srow = rows4[y];
+                                uint8_t *ar = dst + y * 8;
+                                uint8_t *gb = dst + 32 + y * 8;
+                                for (uint32_t x = 0; x < 4; ++x) {
+                                    const uint8_t idx = srow[x];
+                                    const uint8_t ci = idx & 0x1Fu;
+                                    storeBE16(ar + x * 2, (uint16_t)(((uint16_t)s_a3to8[idx >> 5] << 8) | palR[ci]));
+                                    storeBE16(gb + x * 2, palGB[ci]);
+                                }
+                            }
+                            dst += 64;
+                        }
+                    }
+                    fastDecoded = true;
                 }
             }
-            dst += alphaFmt ? 64 : 32;
+            break;
+        }
+        case 2: { // 4-color 2bpp -> GX_TF_RGB5A3
+            const uint32_t need = (w * h) >> 2;
+            if (texOff + need <= 0x20000u && p->paletteAddr < 0x18000u && palOff + 8u <= 0x4000u) {
+                const uint8_t *src = getTexture(p->textureAddr);
+                const uint8_t *pal = getPalette(p->paletteAddr);
+                if (src && pal) {
+                    uint16_t p5[4];
+                    for (uint32_t k = 0; k < 4; ++k) p5[k] = rgb555To5a3(U8TO16(pal, k * 2));
+                    if (p->transparent0) p5[0] = 0;
+                    const uint32_t stride = w >> 2;
+                    for (uint32_t ty = 0; ty < h; ty += 4) {
+                        const uint8_t *r0 = src + ty * stride;
+                        const uint8_t *r1 = r0 + stride;
+                        const uint8_t *r2 = r1 + stride;
+                        const uint8_t *r3 = r2 + stride;
+                        for (uint32_t tx = 0; tx < stride; ++tx) {
+                            const uint8_t b0 = r0[tx], b1 = r1[tx], b2 = r2[tx], b3 = r3[tx];
+                            storeBE16(dst + 0,  p5[b0 & 3]); storeBE16(dst + 2,  p5[(b0 >> 2) & 3]);
+                            storeBE16(dst + 4,  p5[(b0 >> 4) & 3]); storeBE16(dst + 6,  p5[b0 >> 6]);
+                            storeBE16(dst + 8,  p5[b1 & 3]); storeBE16(dst + 10, p5[(b1 >> 2) & 3]);
+                            storeBE16(dst + 12, p5[(b1 >> 4) & 3]); storeBE16(dst + 14, p5[b1 >> 6]);
+                            storeBE16(dst + 16, p5[b2 & 3]); storeBE16(dst + 18, p5[(b2 >> 2) & 3]);
+                            storeBE16(dst + 20, p5[(b2 >> 4) & 3]); storeBE16(dst + 22, p5[b2 >> 6]);
+                            storeBE16(dst + 24, p5[b3 & 3]); storeBE16(dst + 26, p5[(b3 >> 2) & 3]);
+                            storeBE16(dst + 28, p5[(b3 >> 4) & 3]); storeBE16(dst + 30, p5[b3 >> 6]);
+                            dst += 32;
+                        }
+                    }
+                    fastDecoded = true;
+                }
+            }
+            break;
+        }
+        case 3: { // 16-color 4bpp -> GX_TF_RGB5A3
+            const uint32_t need = (w * h) >> 1;
+            if (texOff + need <= 0x20000u && p->paletteAddr < 0x18000u && palOff + 32u <= 0x4000u) {
+                const uint8_t *src = getTexture(p->textureAddr);
+                const uint8_t *pal = getPalette(p->paletteAddr);
+                if (src && pal) {
+                    uint16_t p5[16];
+                    for (uint32_t k = 0; k < 16; ++k) p5[k] = rgb555To5a3(U8TO16(pal, k * 2));
+                    if (p->transparent0) p5[0] = 0;
+                    const uint32_t stride = w >> 1;
+                    for (uint32_t ty = 0; ty < h; ty += 4) {
+                        const uint8_t *r0 = src + ty * stride;
+                        const uint8_t *r1 = r0 + stride;
+                        const uint8_t *r2 = r1 + stride;
+                        const uint8_t *r3 = r2 + stride;
+                        for (uint32_t tx = 0; tx < stride; tx += 2) {
+                            const uint8_t *rows4[4] = { r0 + tx, r1 + tx, r2 + tx, r3 + tx };
+                            for (uint32_t y = 0; y < 4; ++y) {
+                                const uint8_t b0 = rows4[y][0], b1 = rows4[y][1];
+                                uint8_t *d = dst + y * 8;
+                                storeBE16(d + 0, p5[b0 & 0x0Fu]); storeBE16(d + 2, p5[b0 >> 4]);
+                                storeBE16(d + 4, p5[b1 & 0x0Fu]); storeBE16(d + 6, p5[b1 >> 4]);
+                            }
+                            dst += 32;
+                        }
+                    }
+                    fastDecoded = true;
+                }
+            }
+            break;
+        }
+        case 4: { // 256-color 8bpp -> GX_TF_RGB5A3
+            const uint32_t need = w * h;
+            if (texOff + need <= 0x20000u && p->paletteAddr < 0x18000u && palOff + 512u <= 0x4000u) {
+                const uint8_t *src = getTexture(p->textureAddr);
+                const uint8_t *pal = getPalette(p->paletteAddr);
+                if (src && pal) {
+                    uint16_t p5[256];
+                    for (uint32_t k = 0; k < 256; ++k) p5[k] = rgb555To5a3(U8TO16(pal, k * 2));
+                    if (p->transparent0) p5[0] = 0;
+                    for (uint32_t ty = 0; ty < h; ty += 4) {
+                        const uint8_t *r0 = src + ty * w;
+                        const uint8_t *r1 = r0 + w;
+                        const uint8_t *r2 = r1 + w;
+                        const uint8_t *r3 = r2 + w;
+                        for (uint32_t tx = 0; tx < w; tx += 4) {
+                            const uint8_t *rows4[4] = { r0 + tx, r1 + tx, r2 + tx, r3 + tx };
+                            for (uint32_t y = 0; y < 4; ++y) {
+                                const uint8_t *srow = rows4[y];
+                                uint8_t *d = dst + y * 8;
+                                storeBE16(d + 0, p5[srow[0]]); storeBE16(d + 2, p5[srow[1]]);
+                                storeBE16(d + 4, p5[srow[2]]); storeBE16(d + 6, p5[srow[3]]);
+                            }
+                            dst += 32;
+                        }
+                    }
+                    fastDecoded = true;
+                }
+            }
+            break;
+        }
+        case 5: { // 4x4 compressed -> GX_TF_RGB5A3 (1 palette decode per tile instead of 16)
+            const uint32_t numTiles = (w >> 2) * (h >> 2);
+            const uint32_t needTex = numTiles * 4u;
+            const uint32_t idxAddr = 0x20000u + (texOff >> 1) + (((p->textureAddr >> 17) == 2u) ? 0x10000u : 0u);
+            const uint32_t idxOff = idxAddr & 0x1FFFFu;
+            const uint32_t needIdx = numTiles * 2u;
+            if (texOff + needTex <= 0x20000u && idxAddr < 0x80000u && idxOff + needIdx <= 0x20000u) {
+                const uint8_t *src = getTexture(p->textureAddr);
+                const uint8_t *idxSrc = getTexture(idxAddr);
+                if (src && idxSrc) {
+                    for (uint32_t tile = 0; tile < numTiles; ++tile) {
+                        const uint16_t palBase = U8TO16(idxSrc, tile * 2);
+                        const uint32_t palAddr = p->paletteAddr + (palBase & 0x3FFFu) * 4u;
+                        const uint8_t *pal = (palAddr < 0x18000u && (palAddr & 0x3FFFu) <= 0x3FF8u)
+                                                 ? getPalette(palAddr) : nullptr;
+                        if (!pal) {
+                            // Unmapped or cross-slot palette: fall back per-texel for this tile
+                            if (palAddr >= 0x18000u || !getPalette(palAddr)) {
+                                memset(dst, 0, 32);
+                                dst += 32;
+                                continue;
+                            }
+                            fastDecoded = false;
+                            break;
+                        }
+                        uint16_t tp[4];
+                        const uint16_t c0 = U8TO16(pal, 0);
+                        const uint16_t c1 = U8TO16(pal, 2);
+                        tp[0] = rgb555To5a3(c0);
+                        tp[1] = rgb555To5a3(c1);
+                        switch (palBase >> 14) {
+                        case 0:
+                            tp[2] = rgb555To5a3(U8TO16(pal, 4));
+                            tp[3] = 0;
+                            break;
+                        case 1:
+                            tp[2] = mix5To5a3(c0, c1, 4u);
+                            tp[3] = 0;
+                            break;
+                        case 2:
+                            tp[2] = rgb555To5a3(U8TO16(pal, 4));
+                            tp[3] = rgb555To5a3(U8TO16(pal, 6));
+                            break;
+                        default:
+                            tp[2] = mix5To5a3(c0, c1, 3u);
+                            tp[3] = mix5To5a3(c0, c1, 5u);
+                            break;
+                        }
+                        const uint8_t *tb = src + tile * 4;
+                        for (uint32_t y = 0; y < 4; ++y) {
+                            const uint8_t b = tb[y];
+                            uint8_t *d = dst + y * 8;
+                            storeBE16(d + 0, tp[b & 3]);
+                            storeBE16(d + 2, tp[(b >> 2) & 3]);
+                            storeBE16(d + 4, tp[(b >> 4) & 3]);
+                            storeBE16(d + 6, tp[b >> 6]);
+                        }
+                        dst += 32;
+                    }
+                    if (dst == (uint8_t*)e.data + numTiles * 32u)
+                        fastDecoded = true;
+                }
+            }
+            break;
+        }
+        case 6: { // A5I3 -> GX_TF_RGBA8
+            const uint32_t need = w * h;
+            if (texOff + need <= 0x20000u && p->paletteAddr < 0x18000u && palOff + 16u <= 0x4000u) {
+                const uint8_t *src = getTexture(p->textureAddr);
+                const uint8_t *pal = getPalette(p->paletteAddr);
+                if (src && pal) {
+                    uint8_t palR[8];
+                    uint16_t palGB[8];
+                    for (uint32_t k = 0; k < 8; ++k) {
+                        const uint16_t c = U8TO16(pal, k * 2);
+                        palR[k] = s_c5to8[c & 0x1Fu];
+                        palGB[k] = (uint16_t)(((uint16_t)s_c5to8[(c >> 5) & 0x1Fu] << 8) | s_c5to8[(c >> 10) & 0x1Fu]);
+                    }
+                    for (uint32_t ty = 0; ty < h; ty += 4) {
+                        const uint8_t *r0 = src + ty * w;
+                        const uint8_t *r1 = r0 + w;
+                        const uint8_t *r2 = r1 + w;
+                        const uint8_t *r3 = r2 + w;
+                        for (uint32_t tx = 0; tx < w; tx += 4) {
+                            const uint8_t *rows4[4] = { r0 + tx, r1 + tx, r2 + tx, r3 + tx };
+                            for (uint32_t y = 0; y < 4; ++y) {
+                                const uint8_t *srow = rows4[y];
+                                uint8_t *ar = dst + y * 8;
+                                uint8_t *gb = dst + 32 + y * 8;
+                                for (uint32_t x = 0; x < 4; ++x) {
+                                    const uint8_t idx = srow[x];
+                                    const uint8_t ci = idx & 0x07u;
+                                    storeBE16(ar + x * 2, (uint16_t)(((uint16_t)s_c5to8[idx >> 3] << 8) | palR[ci]));
+                                    storeBE16(gb + x * 2, palGB[ci]);
+                                }
+                            }
+                            dst += 64;
+                        }
+                    }
+                    fastDecoded = true;
+                }
+            }
+            break;
+        }
+        default: { // Direct 16-bit -> GX_TF_RGB5A3
+            const uint32_t need = w * h * 2u;
+            if (texOff + need <= 0x20000u) {
+                const uint8_t *src = getTexture(p->textureAddr);
+                if (src) {
+                    const uint32_t stride = w * 2u;
+                    for (uint32_t ty = 0; ty < h; ty += 4) {
+                        const uint8_t *r0 = src + ty * stride;
+                        const uint8_t *r1 = r0 + stride;
+                        const uint8_t *r2 = r1 + stride;
+                        const uint8_t *r3 = r2 + stride;
+                        for (uint32_t tx = 0; tx < stride; tx += 8) {
+                            const uint8_t *rows4[4] = { r0 + tx, r1 + tx, r2 + tx, r3 + tx };
+                            for (uint32_t y = 0; y < 4; ++y) {
+                                const uint8_t *srow = rows4[y];
+                                uint8_t *d = dst + y * 8;
+                                for (uint32_t x = 0; x < 4; ++x) {
+                                    const uint16_t c = U8TO16(srow, x * 2);
+                                    storeBE16(d + x * 2, (c & 0x8000u) ? rgb555To5a3(c) : 0u);
+                                }
+                            }
+                            dst += 32;
+                        }
+                    }
+                    fastDecoded = true;
+                }
+            }
+            break;
+        }
+        }
+    }
+
+    if (!fastDecoded) {
+        // Fallback: decode with the software texel reader into GX's 4x4-tiled layout.
+        _Polygon tmp = *p;
+        tmp.repeatS = tmp.repeatT = tmp.flipS = tmp.flipT = false;
+        dst = (uint8_t*)e.data;
+        for (uint32_t ty = 0; ty < h; ty += 4) {
+            for (uint32_t tx = 0; tx < w; tx += 4) {
+                for (uint32_t y = 0; y < 4; y++) {
+                    for (uint32_t x = 0; x < 4; x++) {
+                        const uint32_t c = readTexture(&tmp, tx + x, ty + y); // a6 b6 g6 r6
+                        const uint32_t r = c & 0x3F, g = (c >> 6) & 0x3F, b = (c >> 12) & 0x3F, a = (c >> 18) & 0x3F;
+                        const uint32_t i = y * 4 + x;
+                        if (alphaFmt) {
+                            dst[i * 2] = c6to8(a); dst[i * 2 + 1] = c6to8(r);
+                            dst[32 + i * 2] = c6to8(g); dst[32 + i * 2 + 1] = c6to8(b);
+                        } else {
+                            const uint16_t v = a ? (0x8000 | ((r >> 1) << 10) | ((g >> 1) << 5) | (b >> 1)) : 0;
+                            dst[i * 2] = v >> 8; dst[i * 2 + 1] = v & 0xFF;
+                        }
+                    }
+                }
+                dst += alphaFmt ? 64 : 32;
+            }
         }
     }
     DCFlushRange(e.data, (bytes + 31) & ~31u);
     GX_InitTexObj(&e.obj, e.data, w, h, alphaFmt ? GX_TF_RGBA8 : GX_TF_RGB5A3, GX_CLAMP, GX_CLAMP, GX_FALSE);
     GX_InitTexObjLOD(&e.obj, GX_NEAR, GX_NEAR, 0.0f, 0.0f, 0.0f, GX_FALSE, GX_FALSE, GX_ANISO_1);
+    e.wrapS = GX_CLAMP; e.wrapT = GX_CLAMP;
     s_texDirty = true;
     return found;
 }
@@ -629,22 +985,7 @@ void Gpu3DRenderer::drawFrameGx() {
         GX_DrawDone();
         Wii_GxUnlock();
 #endif
-        uint32_t *const fb = framebuffer[0];
-        const uint8_t *tile = s_copyBuf;
-        for (int ty = 0; ty < 192; ty += 4) {
-            for (int tx = 0; tx < 256; tx += 4) {
-                for (int y = 0; y < 4; y++) {
-                    uint32_t *row = &fb[(ty + y) * 512 + tx];
-                    const uint16_t *ar = (const uint16_t*)(tile + y * 8), *gb = (const uint16_t*)(tile + 32 + y * 8);
-                    for (int x = 0; x < 4; x++) {
-                        const uint32_t p = ar[x], q = gb[x];
-                        row[x] = BIT(26) | ((p & 0xFC00u) << 8) | ((p & 0xFCu) >> 2) |
-                                 ((q & 0xFC00u) >> 4) | ((q & 0xFCu) << 10);
-                    }
-                }
-                tile += 64;
-            }
-        }
+        unpackEfbRgba8(s_copyBuf, framebuffer[0]);
         PPCIrqState st = PPCIrqLockByMsr();
         for (int i = 0; i < 192 * 2; i++)
             ready[i] = 3;
@@ -780,13 +1121,18 @@ void Gpu3DRenderer::drawFrameGx() {
             Vertex *vs[10];
             for (int j = 0; j < n; ++j) vs[j] = &g3.verticesOut[p->vertices + j];
             if (p->crossed && n >= 4) { Vertex *t = vs[2]; vs[2] = vs[3]; vs[3] = t; }
-            uint32_t wMax = 1;
-            for (int j = 0; j < n; ++j)
-                if ((uint32_t)vs[j]->w > wMax) wMax = (uint32_t)vs[j]->w;
-            const float fwMax = (float)wMax;
-            const float sScale = ti >= 0 ? 1.0f / (16.0f * p->sizeS) : 0.0f;
-            const float tScale = ti >= 0 ? 1.0f / (16.0f * p->sizeT) : 0.0f;
+            const bool hasTex = ti >= 0;
+            float fwMax = 1.0f, sScale = 0.0f, tScale = 0.0f;
+            if (hasTex) {
+                uint32_t wMax = 1;
+                for (int j = 0; j < n; ++j)
+                    if ((uint32_t)vs[j]->w > wMax) wMax = (uint32_t)vs[j]->w;
+                fwMax = (float)wMax;
+                sScale = inv16Size(p->sizeS);
+                tScale = inv16Size(p->sizeT);
+            }
             const uint8_t a8 = c6to8(p->alpha);
+            const bool useWBuf = p->wBuffer;
 #if NOODS_GX_EDGE_EXPERIMENT
             // EXPERIMENT ONLY: outward bias of opaque polygon coverage. Not DS accurate.
             int sx = 0, sy = 0;
@@ -795,11 +1141,18 @@ void Gpu3DRenderer::drawFrameGx() {
 #endif
             for (int j = 0; j < n; ++j) {
                 const Vertex *v = vs[j];
-                const float fw = v->w ? (float)(uint32_t)v->w : 1.0f;
-                float d = p->wBuffer ? (1.0f - wMin / fw) : (float)(uint32_t)v->z * (1.0f / 16777216.0f);
+                float d, q;
+                if (useWBuf || hasTex) {
+                    const float fw = v->w ? (float)(uint32_t)v->w : 1.0f;
+                    const float invFw = 1.0f / fw;
+                    d = useWBuf ? (1.0f - wMin * invFw) : (float)(uint32_t)v->z * (1.0f / 16777216.0f);
+                    q = hasTex ? (fwMax * invFw) : 1.0f;
+                } else {
+                    d = (float)(uint32_t)v->z * (1.0f / 16777216.0f);
+                    q = 1.0f;
+                }
                 if (d < 0.0f) d = 0.0f;
                 if (d > 0.99998f) d = 0.99998f;
-                const float q = fwMax / fw;
                 uint32_t col = v->color;
                 if (p->mode == 2) col = rgba5ToRgba6(toonTable[(col & 0x3F) / 2]);
                 GxVertex &out = s_vertices[s_vertexBase[i] + j];
@@ -814,9 +1167,13 @@ void Gpu3DRenderer::drawFrameGx() {
                 }
 #endif
                 out.pos[2] = -d;
-                out.tex[0] = (float)v->s * sScale * q;
-                out.tex[1] = (float)v->t * tScale * q;
-                out.tex[2] = q;
+                if (hasTex) {
+                    out.tex[0] = (float)v->s * sScale * q;
+                    out.tex[1] = (float)v->t * tScale * q;
+                    out.tex[2] = q;
+                } else {
+                    out.tex[0] = 0.0f; out.tex[1] = 0.0f; out.tex[2] = 1.0f;
+                }
                 out.color[0] = c6to8(col & 0x3F);
                 out.color[1] = c6to8((col >> 6) & 0x3F);
                 out.color[2] = c6to8((col >> 12) & 0x3F);
@@ -965,7 +1322,10 @@ void Gpu3DRenderer::drawFrameGx() {
                 const uint8_t wt = p->repeatT ? (p->flipT ? GX_MIRROR : GX_REPEAT) : GX_CLAMP;
                 const int key = (ti << 4) | (ws << 2) | wt;
                 if (key != curTexKey) {
-                    GX_InitTexObjWrapMode(&e.obj, ws, wt);
+                    if (e.wrapS != ws || e.wrapT != wt) {
+                        GX_InitTexObjWrapMode(&e.obj, ws, wt);
+                        e.wrapS = ws; e.wrapT = wt;
+                    }
                     if (e.indexed) { GX_LoadTlut(&e.tlut, GX_TLUT0); ++g_gxIndexedStats[3]; }
                     GX_LoadTexObj(&e.obj, GX_TEXMAP0);
                     curTexKey = key;
@@ -989,7 +1349,10 @@ void Gpu3DRenderer::drawFrameGx() {
             const uint8_t wt = p->repeatT ? (p->flipT ? GX_MIRROR : GX_REPEAT) : GX_CLAMP;
             const int key = (ti << 4) | (ws << 2) | wt;
             if (key != curTexKey) {
-                GX_InitTexObjWrapMode(&e.obj, ws, wt);
+                if (e.wrapS != ws || e.wrapT != wt) {
+                    GX_InitTexObjWrapMode(&e.obj, ws, wt);
+                    e.wrapS = ws; e.wrapT = wt;
+                }
                 if (e.indexed) { GX_LoadTlut(&e.tlut, GX_TLUT0); ++g_gxIndexedStats[3]; }
                 GX_LoadTexObj(&e.obj, GX_TEXMAP0);
                 curTexKey = key;
@@ -1148,20 +1511,144 @@ void Gpu3DRenderer::drawFrameGx() {
     // Opaque polygons first, as the software renderer does.
     GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
     int zState = -1;
-    for (int i = 0; i < polyCount && i < 2048; i++) {
-        _Polygon *p = &g3.polygonsOut[i];
-        if (p->alpha < 0x3F || p->textureFmt == 1 || p->textureFmt == 6 || p->mode == 3 || p->size < 3)
-            continue;
-        const int zs = p->depthTestEqual ? 1 : 0;
-        if (zs != zState) {
-            GX_SetZMode(GX_TRUE, zs ? GX_LEQUAL : GX_LESS, GX_TRUE);
-            zState = zs;
+#if NOODS_V130_GX
+    if (indexed) {
+        // Order-preserving opaque batching: coalesce consecutive polygons with
+        // identical GX state into a single GX_TRIANGLES primitive.
+        static uint16_t batchBase[2048];
+        static uint8_t batchN[2048];
+        int batchCount = 0;
+        uint32_t batchVerts = 0;
+        int bTexKey = -2, bTev = -1, bFog = -1, bZ = -1, bTi = -1;
+        uint8_t bWs = GX_CLAMP, bWt = GX_CLAMP;
+
+        auto flushBatch = [&]() {
+            if (!batchCount) return;
+            if (bZ != zState) {
+                GX_SetZMode(GX_TRUE, bZ ? GX_LEQUAL : GX_LESS, GX_TRUE);
+                zState = bZ;
+            }
+            if (bTi >= 0) {
+                if (bTexKey != curTexKey) {
+                    TexEntry &e = s_tex[bTi];
+                    if (e.wrapS != bWs || e.wrapT != bWt) {
+                        GX_InitTexObjWrapMode(&e.obj, bWs, bWt);
+                        e.wrapS = bWs; e.wrapT = bWt;
+                    }
+                    if (e.indexed) { GX_LoadTlut(&e.tlut, GX_TLUT0); ++g_gxIndexedStats[3]; }
+                    GX_LoadTexObj(&e.obj, GX_TEXMAP0);
+                    curTexKey = bTexKey;
+                }
+                if (bTev != curTev) {
+                    GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
+                    GX_SetTevOp(GX_TEVSTAGE0, (bTev == 2) ? GX_DECAL : GX_MODULATE);
+                    curTev = bTev;
+                }
+            } else if (curTev != 0) {
+                GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+                GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+                curTev = 0;
+            }
+            if (bFog != curFog) {
+                if (bFog) GX_SetFog(GX_FOG_ORTHO_LIN, fogStart, fogEnd, 0.0f, 1.0f, fogCol);
+                else      GX_SetFog(GX_FOG_NONE, 0.0f, 1.0f, 0.0f, 1.0f, fogCol);
+                curFog = bFog;
+            }
+            if (batchCount == 1) {
+                const uint16_t base = batchBase[0];
+                const int n = batchN[0];
+                GX_Begin(GX_TRIANGLEFAN, GX_VTXFMT1, n);
+                for (int j = 0; j < n; ++j) {
+                    const uint16_t idx = (uint16_t)(base + j);
+                    GX_Position1x16(idx); GX_Normal1x16(idx); GX_Color1x16(idx);
+                }
+                GX_End();
+            } else {
+                GX_Begin(GX_TRIANGLES, GX_VTXFMT1, (uint16_t)batchVerts);
+                for (int k = 0; k < batchCount; ++k) {
+                    const uint16_t base = batchBase[k];
+                    const int n = batchN[k];
+                    for (int j = 1; j + 1 < n; ++j) {
+                        const uint16_t i1 = (uint16_t)(base + j);
+                        const uint16_t i2 = (uint16_t)(base + j + 1);
+                        GX_Position1x16(base); GX_Normal1x16(base); GX_Color1x16(base);
+                        GX_Position1x16(i1);   GX_Normal1x16(i1);   GX_Color1x16(i1);
+                        GX_Position1x16(i2);   GX_Normal1x16(i2);   GX_Color1x16(i2);
+                    }
+                }
+                GX_End();
+            }
+            batchCount = 0;
+            batchVerts = 0;
+        };
+
+        for (int i = 0; i < polyCount && i < 2048; i++) {
+            _Polygon *p = &g3.polygonsOut[i];
+            if (p->alpha < 0x3F || p->textureFmt == 1 || p->textureFmt == 6 || p->mode == 3 || p->size < 3)
+                continue;
+            const int zs = p->depthTestEqual ? 1 : 0;
+#if NOODS_GX_SPAN_COVERAGE
+            if (!g_gxOverlayBudgetSkip) {
+                bool spanEligible = p->textureFmt == 0 && p->mode < 2 && !p->depthTestEqual &&
+                    !(disp3DCnt & (BIT(4) | BIT(5))) && !(fogOk && p->fog);
+                if (spanEligible) {
+                    const Vertex *v0 = &g3.verticesOut[p->vertices];
+                    for (int j = 1; spanEligible && j < p->size; ++j) {
+                        const Vertex *v = &g3.verticesOut[p->vertices + j];
+                        spanEligible = v->z == v0->z && v->w == v0->w && v->color == v0->color;
+                    }
+                    if (spanEligible && v0->w > 0) {
+                        flushBatch();
+                        if (zs != zState) {
+                            GX_SetZMode(GX_TRUE, zs ? GX_LEQUAL : GX_LESS, GX_TRUE);
+                            zState = zs;
+                        }
+                        submit(i);
+                        continue;
+                    }
+                }
+                ++g_gxSpanStats[3];
+            }
+#endif
+            const int ti = texIdx[i];
+            const uint8_t ws = (ti >= 0) ? (p->repeatS ? (p->flipS ? GX_MIRROR : GX_REPEAT) : GX_CLAMP) : GX_CLAMP;
+            const uint8_t wt = (ti >= 0) ? (p->repeatT ? (p->flipT ? GX_MIRROR : GX_REPEAT) : GX_CLAMP) : GX_CLAMP;
+            const int key = (ti >= 0) ? ((ti << 4) | (ws << 2) | wt) : -1;
+            const int tev = (ti >= 0) ? ((p->mode == 1) ? 2 : 1) : 0;
+            const int wantFog = (fogOk && p->fog) ? 1 : 0;
+            const uint32_t triVerts = (uint32_t)(p->size - 2) * 3u;
+            if (batchCount > 0 &&
+                (key != bTexKey || tev != bTev || wantFog != bFog || zs != bZ || batchVerts + triVerts > 65532u)) {
+                flushBatch();
+            }
+            if (batchCount == 0) {
+                bTexKey = key; bTev = tev; bFog = wantFog; bZ = zs; bTi = ti; bWs = ws; bWt = wt;
+            }
+            batchBase[batchCount] = s_vertexBase[i];
+            batchN[batchCount] = (uint8_t)p->size;
+            ++batchCount;
+            batchVerts += triVerts;
         }
-        submit(i);
+        flushBatch();
+    } else
+#endif
+    {
+        for (int i = 0; i < polyCount && i < 2048; i++) {
+            _Polygon *p = &g3.polygonsOut[i];
+            if (p->alpha < 0x3F || p->textureFmt == 1 || p->textureFmt == 6 || p->mode == 3 || p->size < 3)
+                continue;
+            const int zs = p->depthTestEqual ? 1 : 0;
+            if (zs != zState) {
+                GX_SetZMode(GX_TRUE, zs ? GX_LEQUAL : GX_LESS, GX_TRUE);
+                zState = zs;
+            }
+            submit(i);
+        }
     }
 
     // Translucent polygons in list order: colour pass, then a pass that accumulates coverage
     // in the alpha channel (the 2D compositor uses it to blend the 3D layer).
+    int transZState = -1;
     for (int i = 0; i < polyCount && i < 2048; i++) {
         _Polygon *p = &g3.polygonsOut[i];
         if (!(p->alpha < 0x3F || p->textureFmt == 1 || p->textureFmt == 6) || p->mode == 3 || p->size < 3)
@@ -1180,8 +1667,11 @@ void Gpu3DRenderer::drawFrameGx() {
             submit(i);
             GX_SetColorUpdate(GX_TRUE);
         } else {
-            GX_SetZMode(GX_TRUE, p->depthTestEqual ? GX_LEQUAL : GX_LESS, p->transNewDepth ? GX_TRUE : GX_FALSE);
-            GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+            const int tzs = (p->depthTestEqual ? 2 : 0) | (p->transNewDepth ? 1 : 0);
+            if (tzs != transZState) {
+                GX_SetZMode(GX_TRUE, p->depthTestEqual ? GX_LEQUAL : GX_LESS, p->transNewDepth ? GX_TRUE : GX_FALSE);
+                transZState = tzs;
+            }
             submit(i);
         }
     }
@@ -1284,24 +1774,7 @@ void Gpu3DRenderer::drawFrameGx() {
     Wii_GxUnlock();
 #endif
 
-    // Unpack the 4x4 tiles (AR pairs, then GB pairs) into the 3D line buffers.
-    uint32_t *const fb = framebuffer[0];
-    const uint8_t *tile = s_copyBuf;
-    for (int ty = 0; ty < 192; ty += 4) {
-        for (int tx = 0; tx < 256; tx += 4) {
-            for (int y = 0; y < 4; y++) {
-                uint32_t *row = &fb[(ty + y) * 512 + tx];
-                // v1.115: one 16-bit load per pair instead of two byte loads (big-endian host)
-                const uint16_t *ar = (const uint16_t*)(tile + y * 8), *gb = (const uint16_t*)(tile + 32 + y * 8);
-                for (int x = 0; x < 4; x++) {
-                    const uint32_t p = ar[x], q = gb[x]; // p = A:R, q = G:B
-                    row[x] = BIT(26) | ((p & 0xFC00u) << 8) | ((p & 0xFCu) >> 2) |
-                             ((q & 0xFC00u) >> 4) | ((q & 0xFCu) << 10);
-                }
-            }
-            tile += 64;
-        }
-    }
+    unpackEfbRgba8(s_copyBuf, framebuffer[0]);
 
     if (doShadows)
         gxDrawShadows();
