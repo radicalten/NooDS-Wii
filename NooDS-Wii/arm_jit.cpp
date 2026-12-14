@@ -1284,6 +1284,8 @@ static uint32_t *s_linkStub[8];
 static uint32_t *s_slowTramp = nullptr; // v1.121
 static uint32_t *s_smcCheck = nullptr;
 static uint32_t *s_pollHalf[2] = {}; // generation-local MMIO leaf routines
+static uint32_t *s_ioReadWord9 = nullptr; // ARM9 32-bit aligned MMIO fast-read leaf
+static uint32_t *s_ioWriteWord9 = nullptr; // ARM9 32-bit aligned MMIO fast-write leaf
 void ArmPpcJit::configureCodePool(void *memory, size_t bytes) {
     if (memory && bytes >= MAX_BLOCK_WORDS * 2 * sizeof(uint32_t) &&
         ((uintptr_t)memory & 31u) == 0) {
@@ -1326,7 +1328,7 @@ void ArmPpcJit::init() {
     s_forwardBlocks = s_forwardLoads = 0;
     s_sequentialPC[0] = s_sequentialPC[1] = 0;
     s_sequentialSuppressed = 0;
-    s_dynStub = nullptr; s_slowTramp = nullptr; s_smcCheck = nullptr; std::memset(s_pollHalf, 0, sizeof(s_pollHalf)); std::memset(s_linkStub, 0, sizeof(s_linkStub)); // v1.121: routines live in the pool
+    s_dynStub = nullptr; s_slowTramp = nullptr; s_smcCheck = nullptr; s_ioReadWord9 = nullptr; s_ioWriteWord9 = nullptr; std::memset(s_pollHalf, 0, sizeof(s_pollHalf)); std::memset(s_linkStub, 0, sizeof(s_linkStub)); // v1.121: routines live in the pool
     if (poolLimitWords == 0 || poolLimitWords > s_codeCapacityWords)
         poolLimitWords = s_codeCapacityWords;
     currentEpoch = 1;
@@ -1379,6 +1381,7 @@ void ArmPpcJit::wrapPool() {
     std::memset(s_linkStub, 0, sizeof(s_linkStub));
     s_slowTramp = nullptr;
     s_smcCheck = nullptr;
+    s_ioReadWord9 = nullptr; s_ioWriteWord9 = nullptr;
     std::memset(s_pollHalf, 0, sizeof(s_pollHalf));
     currentEpoch++;
     g_evCnt[6]++;
@@ -2417,7 +2420,7 @@ void ArmPpcJit::ensureSlowTramp(Interpreter *cpu) {
         alignCodePool();
         start = codePool + poolWordsUsed;
         p = start;
-        uint32_t *hits[4];
+        uint32_t *hits[8];
         int count = 0;
         emitPollHalfBody(p, &cpu->core->interpreter[c], 0,
             [](uint32_t *&, uint8_t, uint8_t) {}, hits, count);
@@ -2432,6 +2435,201 @@ void ArmPpcJit::ensureSlowTramp(Interpreter *cpu) {
         poolWordsUsed += words;
         flushCodeRange(start, words * sizeof(uint32_t));
         s_pollHalf[c] = start;
+    }
+
+    // ARM9 32-bit aligned MMIO fast-read leaf: preserves R3, R20..R31; out R0=hit, R8=val.
+    {
+        alignCodePool();
+        start = codePool + poolWordsUsed;
+        p = start;
+        uint32_t *hits[24];
+        int hcnt = 0;
+        uint32_t *misses[8];
+        int mcnt = 0;
+
+        emitLoadImm32(p, JitPpc::R5, 0x04000000u);
+        *p++ = JitPpc::subf(JitPpc::R5, JitPpc::R5, JitPpc::R3); // R5 = addr - 0x04000000
+        *p++ = JitPpc::cmplwi(0, JitPpc::R5, 0x0300u);
+        misses[mcnt++] = p++; // bge miss
+        *p++ = JitPpc::andi_rc(JitPpc::R0, JitPpc::R5, 3u);
+        uint32_t *mUnalign = p++; // bne miss
+
+        // Interrupt regs directly on Interpreter* (R31): IME (0x208), IE (0x210), IF (0x214)
+        *p++ = JitPpc::cmplwi(0, JitPpc::R5, 0x0208u);
+        uint32_t *nIme = p++;
+        *p++ = JitPpc::lbz(JitPpc::R8, JitPpc::R31, (int16_t)offsetof(Interpreter, ime));
+        hits[hcnt++] = p++;
+        *nIme = JitPpc::bne((int16_t)((p - nIme) * 4));
+
+        *p++ = JitPpc::cmplwi(0, JitPpc::R5, 0x0210u);
+        uint32_t *nIe = p++;
+        *p++ = JitPpc::lwz(JitPpc::R8, JitPpc::R31, (int16_t)offsetof(Interpreter, ie));
+        hits[hcnt++] = p++;
+        *nIe = JitPpc::bne((int16_t)((p - nIe) * 4));
+
+        *p++ = JitPpc::cmplwi(0, JitPpc::R5, 0x0214u);
+        uint32_t *nIf = p++;
+        *p++ = JitPpc::lwz(JitPpc::R8, JitPpc::R31, (int16_t)offsetof(Interpreter, irf));
+        hits[hcnt++] = p++;
+        *nIf = JitPpc::bne((int16_t)((p - nIf) * 4));
+
+        // Load Core* into R4
+        *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R31, (int16_t)offsetof(Interpreter, core));
+
+        // DMA3FILL (0x0EC)
+        *p++ = JitPpc::cmplwi(0, JitPpc::R5, 0x00ECu);
+        uint32_t *nDma3 = p++;
+        emitLoadImm32(p, JitPpc::R6, (uint32_t)(offsetof(Core, memory) + offsetof(Memory, dmaFill) + 3 * sizeof(uint32_t)));
+        *p++ = JitPpc::add(JitPpc::R4, JitPpc::R4, JitPpc::R6);
+        *p++ = JitPpc::lwz(JitPpc::R8, JitPpc::R4, 0);
+        hits[hcnt++] = p++;
+        *nDma3 = JitPpc::bne((int16_t)((p - nDma3) * 4));
+
+        // DivSqrt range: 0x0280..0x02BC
+        *p++ = JitPpc::cmplwi(0, JitPpc::R5, 0x0280u);
+        uint32_t *mLow = p++; // blt miss
+        emitLoadImm32(p, JitPpc::R6, (uint32_t)offsetof(Core, divSqrt));
+        *p++ = JitPpc::add(JitPpc::R4, JitPpc::R4, JitPpc::R6); // R4 = &core->divSqrt
+
+        // DIVCNT (0x280) - only if !divDirty
+        *p++ = JitPpc::cmplwi(0, JitPpc::R5, 0x0280u);
+        uint32_t *nDivCnt = p++;
+        *p++ = JitPpc::lbz(JitPpc::R6, JitPpc::R4, (int16_t)offsetof(DivSqrt, divDirty));
+        *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
+        uint32_t *mDivDirty1 = p++; // bne miss
+        *p++ = JitPpc::lhz(JitPpc::R8, JitPpc::R4, (int16_t)offsetof(DivSqrt, divCnt));
+        hits[hcnt++] = p++;
+        *nDivCnt = JitPpc::bne((int16_t)((p - nDivCnt) * 4));
+
+        // SQRTCNT (0x2B0) - only if !(sqrtCnt & 0x8000)
+        *p++ = JitPpc::cmplwi(0, JitPpc::R5, 0x02B0u);
+        uint32_t *nSqrtCnt = p++;
+        *p++ = JitPpc::lhz(JitPpc::R8, JitPpc::R4, (int16_t)offsetof(DivSqrt, sqrtCnt));
+        *p++ = JitPpc::andi_rc(JitPpc::R0, JitPpc::R8, 0x8000u);
+        uint32_t *mSqrtBusy1 = p++; // bne miss
+        hits[hcnt++] = p++;
+        *nSqrtCnt = JitPpc::bne((int16_t)((p - nSqrtCnt) * 4));
+
+        // SQRTRESULT (0x2B4) - only if !(sqrtCnt & 0x8000)
+        *p++ = JitPpc::cmplwi(0, JitPpc::R5, 0x02B4u);
+        uint32_t *nSqrtRes = p++;
+        *p++ = JitPpc::lhz(JitPpc::R6, JitPpc::R4, (int16_t)offsetof(DivSqrt, sqrtCnt));
+        *p++ = JitPpc::andi_rc(JitPpc::R0, JitPpc::R6, 0x8000u);
+        uint32_t *mSqrtBusy2 = p++; // bne miss
+        *p++ = JitPpc::lwz(JitPpc::R8, JitPpc::R4, (int16_t)offsetof(DivSqrt, sqrtResult));
+        hits[hcnt++] = p++;
+        *nSqrtRes = JitPpc::bne((int16_t)((p - nSqrtRes) * 4));
+
+        // Big-endian PowerPC: 64-bit low word is at +4, high word is at +0!
+        auto emitRead32Off = [&](uint16_t ioOff, int16_t fieldOff) {
+            *p++ = JitPpc::cmplwi(0, JitPpc::R5, ioOff);
+            uint32_t *nx = p++;
+            *p++ = JitPpc::lwz(JitPpc::R8, JitPpc::R4, fieldOff);
+            hits[hcnt++] = p++;
+            *nx = JitPpc::bne((int16_t)((p - nx) * 4));
+        };
+        emitRead32Off(0x0290u, (int16_t)(offsetof(DivSqrt, divNumer) + 4));
+        emitRead32Off(0x0294u, (int16_t)(offsetof(DivSqrt, divNumer) + 0));
+        emitRead32Off(0x0298u, (int16_t)(offsetof(DivSqrt, divDenom) + 4));
+        emitRead32Off(0x029Cu, (int16_t)(offsetof(DivSqrt, divDenom) + 0));
+        emitRead32Off(0x02B8u, (int16_t)(offsetof(DivSqrt, sqrtParam) + 4));
+        emitRead32Off(0x02BCu, (int16_t)(offsetof(DivSqrt, sqrtParam) + 0));
+
+        // DIVRESULT/DIVREM (0x2A0..0x2AC) - only if !divDirty
+        *p++ = JitPpc::lbz(JitPpc::R6, JitPpc::R4, (int16_t)offsetof(DivSqrt, divDirty));
+        *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
+        uint32_t *mDivDirty2 = p++; // bne miss
+        emitRead32Off(0x02A0u, (int16_t)(offsetof(DivSqrt, divResult) + 4));
+        emitRead32Off(0x02A4u, (int16_t)(offsetof(DivSqrt, divResult) + 0));
+        emitRead32Off(0x02A8u, (int16_t)(offsetof(DivSqrt, divRemResult) + 4));
+        emitRead32Off(0x02ACu, (int16_t)(offsetof(DivSqrt, divRemResult) + 0));
+
+        uint32_t *missLbl = p;
+        *p++ = JitPpc::li(JitPpc::R0, 0);
+        *p++ = JitPpc::blr();
+        uint32_t *hitLbl = p;
+        *p++ = JitPpc::li(JitPpc::R0, 1);
+        *p++ = JitPpc::blr();
+
+        *misses[0]  = JitPpc::bge((int16_t)((missLbl - misses[0]) * 4));
+        *mUnalign   = JitPpc::bne((int16_t)((missLbl - mUnalign) * 4));
+        *mLow       = JitPpc::blt((int16_t)((missLbl - mLow) * 4));
+        *mDivDirty1 = JitPpc::bne((int16_t)((missLbl - mDivDirty1) * 4));
+        *mSqrtBusy1 = JitPpc::bne((int16_t)((missLbl - mSqrtBusy1) * 4));
+        *mSqrtBusy2 = JitPpc::bne((int16_t)((missLbl - mSqrtBusy2) * 4));
+        *mDivDirty2 = JitPpc::bne((int16_t)((missLbl - mDivDirty2) * 4));
+        for (int i = 0; i < hcnt; ++i)
+            *hits[i] = JitPpc::b((int32_t)((hitLbl - hits[i]) * 4));
+        words = (size_t)(p - start);
+        poolWordsUsed += words;
+        flushCodeRange(start, words * sizeof(uint32_t));
+        s_ioReadWord9 = start;
+    }
+
+    // ARM9 32-bit aligned MMIO fast-write leaf (side-effect-free DivSqrt inputs/cnt & DMA3FILL):
+    // preserves R3, R8, R20..R31; out R0=hit.
+    {
+        alignCodePool();
+        start = codePool + poolWordsUsed;
+        p = start;
+        uint32_t *hits[8];
+        int hcnt = 0;
+
+        emitLoadImm32(p, JitPpc::R5, 0x04000000u);
+        *p++ = JitPpc::subf(JitPpc::R5, JitPpc::R5, JitPpc::R3);
+        *p++ = JitPpc::cmplwi(0, JitPpc::R5, 0x02A0u);
+        uint32_t *mHigh = p++; // bge miss
+        *p++ = JitPpc::andi_rc(JitPpc::R0, JitPpc::R5, 3u);
+        uint32_t *mUnalign = p++; // bne miss
+
+        *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R31, (int16_t)offsetof(Interpreter, core));
+        *p++ = JitPpc::cmplwi(0, JitPpc::R5, 0x0280u);
+        uint32_t *mLow = p++; // blt miss
+        emitLoadImm32(p, JitPpc::R6, (uint32_t)offsetof(Core, divSqrt));
+        *p++ = JitPpc::add(JitPpc::R4, JitPpc::R4, JitPpc::R6);
+
+        // DIVCNT (0x280): mask 0x0003, divDirty = 1
+        *p++ = JitPpc::cmplwi(0, JitPpc::R5, 0x0280u);
+        uint32_t *nDivCnt = p++;
+        *p++ = JitPpc::lhz(JitPpc::R6, JitPpc::R4, (int16_t)offsetof(DivSqrt, divCnt));
+        *p++ = JitPpc::rlwinm(JitPpc::R6, JitPpc::R6, 0, 0, 29); // clear bits 0..1
+        *p++ = JitPpc::andi_rc(JitPpc::R7, JitPpc::R8, 3u);
+        *p++ = JitPpc::or_(JitPpc::R6, JitPpc::R6, JitPpc::R7);
+        *p++ = JitPpc::sth(JitPpc::R6, JitPpc::R4, (int16_t)offsetof(DivSqrt, divCnt));
+        hits[hcnt++] = p++;
+        *nDivCnt = JitPpc::bne((int16_t)((p - nDivCnt) * 4));
+
+        // Big-endian PowerPC: low word at +4, high word at +0
+        auto emitWriteDiv32 = [&](uint16_t ioOff, int16_t fieldOff) {
+            *p++ = JitPpc::cmplwi(0, JitPpc::R5, ioOff);
+            uint32_t *nx = p++;
+            *p++ = JitPpc::stw(JitPpc::R8, JitPpc::R4, fieldOff);
+            hits[hcnt++] = p++;
+            *nx = JitPpc::bne((int16_t)((p - nx) * 4));
+        };
+        emitWriteDiv32(0x0290u, (int16_t)(offsetof(DivSqrt, divNumer) + 4));
+        emitWriteDiv32(0x0294u, (int16_t)(offsetof(DivSqrt, divNumer) + 0));
+        emitWriteDiv32(0x0298u, (int16_t)(offsetof(DivSqrt, divDenom) + 4));
+        emitWriteDiv32(0x029Cu, (int16_t)(offsetof(DivSqrt, divDenom) + 0));
+
+        uint32_t *missLbl = p;
+        *p++ = JitPpc::li(JitPpc::R0, 0);
+        *p++ = JitPpc::blr();
+        uint32_t *hitLbl = p;
+        *p++ = JitPpc::li(JitPpc::R6, 1);
+        *p++ = JitPpc::stb(JitPpc::R6, JitPpc::R4, (int16_t)offsetof(DivSqrt, divDirty));
+        *p++ = JitPpc::li(JitPpc::R0, 1);
+        *p++ = JitPpc::blr();
+
+        *mHigh    = JitPpc::bge((int16_t)((missLbl - mHigh) * 4));
+        *mUnalign = JitPpc::bne((int16_t)((missLbl - mUnalign) * 4));
+        *mLow     = JitPpc::blt((int16_t)((missLbl - mLow) * 4));
+        for (int i = 0; i < hcnt; ++i)
+            *hits[i] = JitPpc::b((int32_t)((hitLbl - hits[i]) * 4));
+        words = (size_t)(p - start);
+        poolWordsUsed += words;
+        flushCodeRange(start, words * sizeof(uint32_t));
+        s_ioWriteWord9 = start;
     }
 #endif
 }
@@ -2513,6 +2711,57 @@ void ArmPpcJit::emitPollHalfBody(uint32_t *&p, Interpreter *cpu, uint8_t rd,
     storeFn(p, JitPpc::R8, rd);
     outJumpSlots[jumpCount++] = p++;
     *bNotKey = JitPpc::bne((int16_t)((p - bNotKey) * 4));
+
+    if (!cpu->arm7) {
+        // 4. REG_DIVCNT (0x04000280) if !divDirty
+        *p++ = JitPpc::rlwinm(JitPpc::R4, JitPpc::R3, 0, 0, 30);
+        emitLoadImm32(p, JitPpc::R5, 0x04000280u);
+        *p++ = JitPpc::cmplw(0, JitPpc::R4, JitPpc::R5);
+        uint32_t *bNotDiv = p++;
+        *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R31, (int16_t)offsetof(Interpreter, core));
+        emitLoadImm32(p, JitPpc::R5, (uint32_t)offsetof(Core, divSqrt));
+        *p++ = JitPpc::add(JitPpc::R4, JitPpc::R4, JitPpc::R5);
+        *p++ = JitPpc::lbz(JitPpc::R5, JitPpc::R4, (int16_t)offsetof(DivSqrt, divDirty));
+        *p++ = JitPpc::cmpwi(0, JitPpc::R5, 0);
+        uint32_t *bDivDirty = p++;
+        *p++ = JitPpc::lhz(JitPpc::R8, JitPpc::R4, (int16_t)offsetof(DivSqrt, divCnt));
+        storeFn(p, JitPpc::R8, rd);
+        outJumpSlots[jumpCount++] = p++;
+        *bNotDiv = JitPpc::bne((int16_t)((p - bNotDiv) * 4));
+        *bDivDirty = JitPpc::bne((int16_t)((p - bDivDirty) * 4));
+
+        // 5. REG_SQRTCNT (0x040002B0) if !(sqrtCnt & 0x8000)
+        *p++ = JitPpc::rlwinm(JitPpc::R4, JitPpc::R3, 0, 0, 30);
+        emitLoadImm32(p, JitPpc::R5, 0x040002B0u);
+        *p++ = JitPpc::cmplw(0, JitPpc::R4, JitPpc::R5);
+        uint32_t *bNotSqrt = p++;
+        *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R31, (int16_t)offsetof(Interpreter, core));
+        emitLoadImm32(p, JitPpc::R5, (uint32_t)offsetof(Core, divSqrt));
+        *p++ = JitPpc::add(JitPpc::R4, JitPpc::R4, JitPpc::R5);
+        *p++ = JitPpc::lhz(JitPpc::R8, JitPpc::R4, (int16_t)offsetof(DivSqrt, sqrtCnt));
+        *p++ = JitPpc::andi_rc(JitPpc::R0, JitPpc::R8, 0x8000u);
+        uint32_t *bSqrtBusy = p++;
+        storeFn(p, JitPpc::R8, rd);
+        outJumpSlots[jumpCount++] = p++;
+        *bNotSqrt = JitPpc::bne((int16_t)((p - bNotSqrt) * 4));
+        *bSqrtBusy = JitPpc::bne((int16_t)((p - bSqrtBusy) * 4));
+    } else {
+        // 4. REG_AUXSPICNT (0x040001A0) on ARM7
+        *p++ = JitPpc::rlwinm(JitPpc::R4, JitPpc::R3, 0, 0, 30);
+        emitLoadImm32(p, JitPpc::R5, 0x040001A0u);
+        *p++ = JitPpc::cmplw(0, JitPpc::R4, JitPpc::R5);
+        uint32_t *bNotAux = p++;
+        *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R31, (int16_t)offsetof(Interpreter, core));
+        emitLoadImm32(p, JitPpc::R5, (uint32_t)(offsetof(Core, cartridgeNds) + offsetof(CartridgeNds, auxSpiCnt) + sizeof(uint16_t)));
+        *p++ = JitPpc::add(JitPpc::R4, JitPpc::R4, JitPpc::R5);
+        *p++ = JitPpc::lhz(JitPpc::R8, JitPpc::R4, 0);
+        *p++ = JitPpc::rlwinm(JitPpc::R9, JitPpc::R3, 3, 28, 28);
+        *p++ = JitPpc::subfic(JitPpc::R9, JitPpc::R9, 32);
+        *p++ = JitPpc::rlwnm(JitPpc::R8, JitPpc::R8, JitPpc::R9, 0, 31);
+        storeFn(p, JitPpc::R8, rd);
+        outJumpSlots[jumpCount++] = p++;
+        *bNotAux = JitPpc::bne((int16_t)((p - bNotAux) * 4));
+    }
 }
 
 // v1.130: one MMIO decoder per CPU/cache generation instead of one per LDRH.
@@ -4008,6 +4257,13 @@ bool ArmPpcJit::emitNativeLoadThumb(uint32_t *&p, Interpreter *cpu, uint16_t opc
 #if NOODS_V130_JIT
     if (isHalf && !isSigned) {
         emitGuardedPollHalfLoad(p, cpu, rd, &ArmPpcJit::emitStoreGuestReg, fastJumps, fastJumpCnt);
+    } else if (!cpu->arm7 && !isByte && !isHalf) {
+        *p = JitPpc::bl((int32_t)((s_ioReadWord9 - p) * 4)); ++p;
+        *p++ = JitPpc::cmpwi(0, JitPpc::R0, 0);
+        uint32_t *miss = p++;
+        emitStoreGuestReg(p, JitPpc::R8, rd);
+        fastJumps[fastJumpCnt++] = p++;
+        *miss = JitPpc::beq((int16_t)((p - miss) * 4));
     }
 #endif
     uintptr_t helper = resolveThumbHandler(opcode);
@@ -4095,6 +4351,17 @@ bool ArmPpcJit::emitNativeStoreThumb(uint32_t *&p, Interpreter *cpu, uint16_t op
     uint32_t *bOver = p++;
 
     uint32_t *slow = p;
+    uint32_t *ioHitJump = nullptr;
+#if NOODS_V130_JIT
+    if (!cpu->arm7 && !isByte && !isHalf) {
+        if (valR != JitPpc::R8) *p++ = JitPpc::mr(JitPpc::R8, valR);
+        *p = JitPpc::bl((int32_t)((s_ioWriteWord9 - p) * 4)); ++p;
+        *p++ = JitPpc::cmpwi(0, JitPpc::R0, 0);
+        uint32_t *miss = p++;
+        ioHitJump = p++;
+        *miss = JitPpc::beq((int16_t)((p - miss) * 4));
+    }
+#endif
     uintptr_t helper = resolveThumbHandler(opcode);
     if (NOODS_STORE_WORD9 && !cpu->arm7 && !isByte && !isHalf) {
         // v1.117: R3 = address, valR = value (s_smcCheck preserves R8 and R20..R27)
@@ -4113,6 +4380,7 @@ bool ArmPpcJit::emitNativeStoreThumb(uint32_t *&p, Interpreter *cpu, uint16_t op
     *bBusy = JitPpc::bne((int16_t)((slow - bBusy) * 4));
     *bSlow = JitPpc::beq((int16_t)((slow - bSlow) * 4));
     *bOver = JitPpc::b((int32_t)((join - bOver) * 4));
+    if (ioHitJump) *ioHitJump = JitPpc::b((int32_t)((join - ioHitJump) * 4));
 
     outCycles = cpu->arm7 ? 2 : 1;
     return true;
@@ -4205,6 +4473,46 @@ bool ArmPpcJit::emitNativePushPop(uint32_t *&p, Interpreter *cpu, uint16_t regMa
 
     // Slow path: invoke exact original interpreter handler
     uint32_t *slow = p;
+    uint32_t *cpFastJump = nullptr;
+    if (!cpu->arm7 && !writeback && !pre && up && ((isLoad && (m == 4 || m == 2)) || (!isLoad && m == 4))) {
+        const uint32_t targetIo = (m == 4) ? 0x04000290u : 0x040002B8u;
+        emitLoadImm32(p, JitPpc::R4, targetIo);
+        *p++ = JitPpc::cmplw(0, JitPpc::R3, JitPpc::R4);
+        uint32_t *bNotCp = p++;
+        *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R31, (int16_t)offsetof(Interpreter, core));
+        emitLoadImm32(p, JitPpc::R5, (uint32_t)offsetof(Core, divSqrt));
+        *p++ = JitPpc::add(JitPpc::R4, JitPpc::R4, JitPpc::R5);
+        // Big-endian PowerPC: low 32-bit word is at +4, high 32-bit word is at +0
+        const int16_t offs4[4] = {
+            (int16_t)(offsetof(DivSqrt, divNumer) + 4),
+            (int16_t)(offsetof(DivSqrt, divNumer) + 0),
+            (int16_t)(offsetof(DivSqrt, divDenom) + 4),
+            (int16_t)(offsetof(DivSqrt, divDenom) + 0)
+        };
+        const int16_t offs2[2] = {
+            (int16_t)(offsetof(DivSqrt, sqrtParam) + 4),
+            (int16_t)(offsetof(DivSqrt, sqrtParam) + 0)
+        };
+        int k = 0;
+        for (int reg = 0; reg < 15; reg++) {
+            if (!(regMask & (1u << reg))) continue;
+            int16_t off = (m == 4) ? offs4[k++] : offs2[k++];
+            if (isLoad) {
+                uint8_t dst = regOrScratch((uint8_t)reg, JitPpc::R8);
+                *p++ = JitPpc::lwz(dst, JitPpc::R4, off);
+                commitGuestReg(p, (uint8_t)reg, dst);
+            } else {
+                uint8_t src = regOrLoad(p, (uint8_t)reg, JitPpc::R8);
+                *p++ = JitPpc::stw(src, JitPpc::R4, off);
+            }
+        }
+        if (!isLoad) {
+            *p++ = JitPpc::li(JitPpc::R5, 1);
+            *p++ = JitPpc::stb(JitPpc::R5, JitPpc::R4, (int16_t)offsetof(DivSqrt, divDirty));
+        }
+        cpFastJump = p++;
+        *bNotCp = JitPpc::bne((int16_t)((p - bNotCp) * 4));
+    }
     uintptr_t helper = isThumb ? resolveThumbHandler((uint16_t)rawOpcode) : resolveArmHandler(rawOpcode);
     *p++ = JitPpc::mr(JitPpc::R3, JitPpc::R31);
     emitLoadImm32(p, JitPpc::R4, rawOpcode);
@@ -4216,6 +4524,7 @@ bool ArmPpcJit::emitNativePushPop(uint32_t *&p, Interpreter *cpu, uint16_t regMa
         *slowFix[i] = JitPpc::bne((int16_t)((slow - slowFix[i]) * 4));
     *bNull = JitPpc::beq((int16_t)((slow - bNull) * 4));
     *bOver = JitPpc::b((int32_t)((join - bOver) * 4));
+    if (cpFastJump) *cpFastJump = JitPpc::b((int32_t)((join - cpFastJump) * 4));
 
     outCycles = isLoad ? (m + (cpu->arm7 ? 2 : (m < 2))) : (m + (cpu->arm7 || m < 2));
     return true;
@@ -4339,8 +4648,16 @@ bool ArmPpcJit::emitNativeLoadArm(uint32_t *&p, Interpreter *cpu, uint32_t opcod
 
     uint32_t *slow = p;
 #if NOODS_V130_JIT
-    if (isHalf && !isSigned) {
+    if (isHalf && !isSigned && !wb) {
         emitGuardedPollHalfLoad(p, cpu, rd, &ArmPpcJit::emitStoreGuestReg, fastJumps, fastJumpCnt);
+    } else if (!cpu->arm7 && single && !isByte && rd != 15) {
+        *p = JitPpc::bl((int32_t)((s_ioReadWord9 - p) * 4)); ++p;
+        *p++ = JitPpc::cmpwi(0, JitPpc::R0, 0);
+        uint32_t *miss = p++;
+        emitStoreGuestReg(p, JitPpc::R8, rd);
+        if (wb && rn != 15 && rn != rd) emitStoreGuestReg(p, JitPpc::R28, rn);
+        fastJumps[fastJumpCnt++] = p++;
+        *miss = JitPpc::beq((int16_t)((p - miss) * 4));
     }
 #endif
     uintptr_t helper = resolveArmHandler(opcode);
@@ -4445,6 +4762,18 @@ bool ArmPpcJit::emitNativeStoreArm(uint32_t *&p, Interpreter *cpu, uint32_t opco
     uint32_t *bOver = p++;
 
     uint32_t *slow = p;
+    uint32_t *ioHitJump = nullptr;
+#if NOODS_V130_JIT
+    if (!cpu->arm7 && single && !isByte && !isHalf && rd != 15) {
+        if (valR != JitPpc::R8) *p++ = JitPpc::mr(JitPpc::R8, valR);
+        *p = JitPpc::bl((int32_t)((s_ioWriteWord9 - p) * 4)); ++p;
+        *p++ = JitPpc::cmpwi(0, JitPpc::R0, 0);
+        uint32_t *miss = p++;
+        if (wb) emitStoreGuestReg(p, JitPpc::R28, rn);
+        ioHitJump = p++;
+        *miss = JitPpc::beq((int16_t)((p - miss) * 4));
+    }
+#endif
     uintptr_t helper = resolveArmHandler(opcode);
     if (NOODS_STORE_WORD9 && !cpu->arm7 && single && !isByte && pre && !wb && rd != 15 && rn != 15 && (immOff || rm != 15)) {
         // v1.117: plain STR Rd,[Rn,...] without writeback: R3 = address, valR = value
@@ -4463,6 +4792,7 @@ bool ArmPpcJit::emitNativeStoreArm(uint32_t *&p, Interpreter *cpu, uint32_t opco
     *bBusy = JitPpc::bne((int16_t)((slow - bBusy) * 4));
     *bSlow = JitPpc::beq((int16_t)((slow - bSlow) * 4));
     *bOver = JitPpc::b((int32_t)((join - bOver) * 4));
+    if (ioHitJump) *ioHitJump = JitPpc::b((int32_t)((join - ioHitJump) * 4));
 
     outCycles = cpu->arm7 ? 2 : 1;
     return true;

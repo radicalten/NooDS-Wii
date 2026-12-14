@@ -74,6 +74,7 @@ private:
 };
 
 class CartridgeNds: public Cartridge {
+    friend class ArmPpcJit;
 public:
     CartridgeNds(Core *core): Cartridge(core) {}
     void saveState(FILE *file);

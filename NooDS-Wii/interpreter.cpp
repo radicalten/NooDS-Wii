@@ -191,8 +191,16 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
                 !(pagePerm & (priv ? 0x04u : 0x20u))) {
                 MPU_PATH_STAT(++g_mpuPureJitStats[3]); return 0;
             }
-        } else
-#endif
+        } else {
+            if ((cpsr & 0x1Fu) == 0x10u) return 0;
+            const uint32_t page = instrPC >> 12;
+            if (__builtin_expect(page != core->cp15.execOkPage, 0)) {
+                if (!core->cp15.mpuFastPriv || !(core->cp15.getPagePerm(page) & 0x04))
+                    return 0;
+                core->cp15.execOkPage = page;
+            }
+        }
+#else
         {
             if ((cpsr & 0x1Fu) == 0x10u) return 0;
             const uint32_t page = instrPC >> 12;
@@ -202,6 +210,7 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
                 core->cp15.execOkPage = page;
             }
         }
+#endif
     }
 
     // Same budget rule as tryExecuteBlock: the whole block must end before the next event.
