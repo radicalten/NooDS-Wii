@@ -610,6 +610,24 @@ int Interpreter::ldmia(uint32_t opcode) { // LDMIA Rn, <Rlist>
     uint8_t m = bitCount[opcode & 0xFF] + bitCount[(opcode >> 8) & 0xFF];
     HANDLE_EMPTY_ARM_LDM(true, false, false, false);
     uint32_t op0 = *registers[(opcode >> 16) & 0xF];
+    if (!arm7 && (~opcode & BIT(15))) {
+        if (op0 == 0x04000290u && m == 4) {
+            uint32_t v[4];
+            core->divSqrt.readDivInputs(v[0], v[1], v[2], v[3]);
+            int k = 0;
+            for (uint32_t mask = opcode & 0x7FFF; mask; mask &= mask - 1)
+                *registers[__builtin_ctz(mask)] = v[k++];
+            return 4;
+        }
+        if (op0 == 0x040002B8u && m == 2) {
+            uint32_t v[2];
+            core->divSqrt.readSqrtInputs(v[0], v[1]);
+            int k = 0;
+            for (uint32_t mask = opcode & 0x7FFF; mask; mask &= mask - 1)
+                *registers[__builtin_ctz(mask)] = v[k++];
+            return 2;
+        }
+    }
     for (int i = 0; i < 16; i++) {
         if (~opcode & BIT(i)) continue;
         *registers[i] = core->memory.read<uint32_t>(arm7, op0);
@@ -628,6 +646,35 @@ int Interpreter::stmia(uint32_t opcode) { // STMIA Rn, <Rlist>
     uint8_t m = bitCount[opcode & 0xFF] + bitCount[(opcode >> 8) & 0xFF];
     HANDLE_EMPTY_ARM_STM(true, false, false);
     uint32_t op0 = *registers[(opcode >> 16) & 0xF];
+    if (!arm7 && (op0 & 3u) == 0u) {
+        if (op0 == 0x04000290u && m == 4) {
+            uint32_t v[4];
+            int k = 0;
+            for (uint32_t mask = opcode & 0xFFFF; mask; mask &= mask - 1) {
+                int i = __builtin_ctz(mask);
+                v[k++] = (i == 15) ? (*registers[15] + 4) : *registers[i];
+            }
+            core->divSqrt.writeDivInputs(v[0], v[1], v[2], v[3]);
+            return 4;
+        }
+        if (op0 == 0x040002B8u && m == 2) {
+            uint32_t v[2];
+            int k = 0;
+            for (uint32_t mask = opcode & 0xFFFF; mask; mask &= mask - 1) {
+                int i = __builtin_ctz(mask);
+                v[k++] = (i == 15) ? (*registers[15] + 4) : *registers[i];
+            }
+            core->divSqrt.writeSqrtInputs(v[0], v[1]);
+            return 2;
+        }
+        if (op0 >= 0x04000400u && op0 + ((uint32_t)m << 2) <= 0x04000440u) {
+            for (uint32_t mask = opcode & 0xFFFF; mask; mask &= mask - 1) {
+                int i = __builtin_ctz(mask);
+                core->gpu3D.writeGxFifo(0xFFFFFFFFu, (i == 15) ? (*registers[15] + 4) : *registers[i]);
+            }
+            return m + (m < 2);
+        }
+    }
     for (int i = 0; i < 16; i++) {
         if (~opcode & BIT(i)) continue;
         core->memory.write<uint32_t>(arm7, op0, ((i == 15) ? (*registers[15] + 4) : *registers[i]));
@@ -769,6 +816,14 @@ int Interpreter::stmiaW(uint32_t opcode) { // STMIA Rn!, <Rlist>
         *registers[op0] = address + (m << 2);
 
     // Block store, post-increment with writeback
+    if (!arm7 && (address & 3u) == 0u && address >= 0x04000400u && address + ((uint32_t)m << 2) <= 0x04000440u) {
+        for (uint32_t mask = opcode & 0xFFFF; mask; mask &= mask - 1) {
+            int i = __builtin_ctz(mask);
+            core->gpu3D.writeGxFifo(0xFFFFFFFFu, (i == 15) ? (*registers[15] + 4) : *registers[i]);
+        }
+        *registers[op0] = address + ((uint32_t)m << 2);
+        return m + (m < 2);
+    }
     for (int i = 0; i < 16; i++) {
         if (~opcode & BIT(i)) continue;
         core->memory.write<uint32_t>(arm7, address, ((i == 15) ? (*registers[15] + 4) : *registers[i]));

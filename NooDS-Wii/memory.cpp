@@ -1283,6 +1283,36 @@ template <typename T> void Memory::writeFallback(bool arm7, uint32_t address, T 
 }
 
 template <typename T> T Memory::ioRead9(uint32_t address) {
+    // Fast early-outs for hottest aligned ARM9 MMIO reads (DivSqrt, IRQ, DMA3FILL)
+    if (sizeof(T) == 4 && !(address & 3u)) {
+        switch (address) {
+            case 0x4000280: return (T)core->divSqrt.readDivCnt();
+            case 0x4000290: return (T)core->divSqrt.readDivNumerL();
+            case 0x4000294: return (T)core->divSqrt.readDivNumerH();
+            case 0x4000298: return (T)core->divSqrt.readDivDenomL();
+            case 0x400029C: return (T)core->divSqrt.readDivDenomH();
+            case 0x40002A0: return (T)core->divSqrt.readDivResultL();
+            case 0x40002A4: return (T)core->divSqrt.readDivResultH();
+            case 0x40002A8: return (T)core->divSqrt.readDivRemResultL();
+            case 0x40002AC: return (T)core->divSqrt.readDivRemResultH();
+            case 0x40002B0: return (T)core->divSqrt.readSqrtCnt();
+            case 0x40002B4: return (T)core->divSqrt.readSqrtResult();
+            case 0x40002B8: return (T)core->divSqrt.readSqrtParamL();
+            case 0x40002BC: return (T)core->divSqrt.readSqrtParamH();
+            case 0x4000208: return (T)core->interpreter[0].readIme();
+            case 0x4000210: return (T)core->interpreter[0].readIe();
+            case 0x4000214: return (T)core->interpreter[0].readIrf();
+            case 0x40000EC: return (T)readDmaFill(3);
+            default: break;
+        }
+    } else if (sizeof(T) == 2 && !(address & 1u)) {
+        switch (address) {
+            case 0x4000280: return (T)core->divSqrt.readDivCnt();
+            case 0x40002B0: return (T)core->divSqrt.readSqrtCnt();
+            case 0x4000208: return (T)core->interpreter[0].readIme();
+            default: break;
+        }
+    }
     // Read a value from one or more ARM9 I/O registers
     T value = 0;
     for (uint32_t i = 0; i < sizeof(T);) {
@@ -1429,6 +1459,21 @@ template <typename T> T Memory::ioRead9(uint32_t address) {
 }
 
 template <typename T> T Memory::ioRead7(uint32_t address) {
+    if (sizeof(T) == 2 && !(address & 1u)) {
+        switch (address) {
+            case 0x40001A0: return (T)core->cartridgeNds.readAuxSpiCnt(1);
+            case 0x4000100: return (T)core->timers[1].readTmCntL(0);
+            case 0x4000208: return (T)core->interpreter[1].readIme();
+            default: break;
+        }
+    } else if (sizeof(T) == 4 && !(address & 3u)) {
+        switch (address) {
+            case 0x4000214: return (T)core->interpreter[1].readIrf();
+            case 0x4000210: return (T)core->interpreter[1].readIe();
+            case 0x4000208: return (T)core->interpreter[1].readIme();
+            default: break;
+        }
+    }
     // Mirror the WiFi regions
     if (address >= 0x4808000 && address < 0x4810000)
         address &= ~0x8000;
@@ -1723,15 +1768,40 @@ template <typename T> void Memory::ioWrite9(uint32_t address, T value) {
     // v1.115: the geometry command ports (0x4000440-0x40005C8, command = offset / 4) are by
     // far the most written registers in a 3D game; send a whole-word write straight to the
     // command FIFO instead of through the register switch below.
-    if (sizeof(T) == 4) {
+    if (sizeof(T) == 4 && !(address & 3u)) {
+        if ((address & ~0x3Cu) == 0x4000400u) {
+            core->gpu3D.writeGxFifo(0xFFFFFFFFu, (uint32_t)value);
+            return;
+        }
         const uint32_t off = address - 0x4000440;
-        if (off < 0x18C && !(off & 3)) {
+        if (off < 0x18C) {
             const uint32_t cmd = (off >> 2) + 0x10;
             static const uint32_t valid[4] = { 0x1FFF0000u, 0x001F0FFFu, 0x00010003u, 0x00070001u };
             if (valid[cmd >> 5] & (1u << (cmd & 31))) {
                 core->gpu3D.writeCommandPort(cmd, (uint32_t)value);
                 return;
             }
+        }
+        switch (address) {
+            case 0x4000280: core->divSqrt.writeDivCnt(0xFFFFu, (uint16_t)value); return;
+            case 0x4000290: core->divSqrt.writeDivNumerL(0xFFFFFFFFu, (uint32_t)value); return;
+            case 0x4000294: core->divSqrt.writeDivNumerH(0xFFFFFFFFu, (uint32_t)value); return;
+            case 0x4000298: core->divSqrt.writeDivDenomL(0xFFFFFFFFu, (uint32_t)value); return;
+            case 0x400029C: core->divSqrt.writeDivDenomH(0xFFFFFFFFu, (uint32_t)value); return;
+            case 0x40002B0: core->divSqrt.writeSqrtCnt(0xFFFFu, (uint16_t)value); return;
+            case 0x40002B8: core->divSqrt.writeSqrtParamL(0xFFFFFFFFu, (uint32_t)value); return;
+            case 0x40002BC: core->divSqrt.writeSqrtParamH(0xFFFFFFFFu, (uint32_t)value); return;
+            case 0x4000208: core->interpreter[0].writeIme((uint8_t)value); return;
+            case 0x4000210: core->interpreter[0].writeIe(0xFFFFFFFFu, (uint32_t)value); return;
+            case 0x4000214: core->interpreter[0].writeIrf(0xFFFFFFFFu, (uint32_t)value); return;
+            default: break;
+        }
+    } else if (sizeof(T) == 2 && !(address & 1u)) {
+        switch (address) {
+            case 0x4000280: core->divSqrt.writeDivCnt(0xFFFFu, (uint16_t)value); return;
+            case 0x40002B0: core->divSqrt.writeSqrtCnt(0xFFFFu, (uint16_t)value); return;
+            case 0x4000208: core->interpreter[0].writeIme((uint8_t)value); return;
+            default: break;
         }
     }
     for (uint32_t i = 0; i < sizeof(T);) {
@@ -2018,6 +2088,20 @@ template <typename T> void Memory::ioWrite9(uint32_t address, T value) {
 }
 
 template <typename T> void Memory::ioWrite7(uint32_t address, T value) {
+    if (sizeof(T) == 2 && !(address & 1u)) {
+        switch (address) {
+            case 0x40001A0: core->cartridgeNds.writeAuxSpiCnt(1, 0xFFFFu, (uint16_t)value); return;
+            case 0x4000208: core->interpreter[1].writeIme((uint8_t)value); return;
+            default: break;
+        }
+    } else if (sizeof(T) == 4 && !(address & 3u)) {
+        switch (address) {
+            case 0x4000208: core->interpreter[1].writeIme((uint8_t)value); return;
+            case 0x4000210: core->interpreter[1].writeIe(0xFFFFFFFFu, (uint32_t)value); return;
+            case 0x4000214: core->interpreter[1].writeIrf(0xFFFFFFFFu, (uint32_t)value); return;
+            default: break;
+        }
+    }
     // Mirror the WiFi regions
     if (address >= 0x4808000 && address < 0x4810000)
         address &= ~0x8000;
