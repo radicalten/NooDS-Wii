@@ -512,7 +512,12 @@ void Gpu::scanline256() {
             }}
 
             if (vCount + 1 == height) {
-                { extern uint32_t g_vramGen; g_vramGen++; } // captured image may be used as a texture
+                {
+                    extern uint32_t g_vramGen;
+                    extern uint32_t g_vramTex3DGen[4];
+                    g_vramGen++;
+                    for (int s = 0; s < 4; s++) g_vramTex3DGen[s]++;
+                } // captured image may be used as a texture
                 displayCapture = false;
                 dispCapCnt &= ~BIT(31);
             }

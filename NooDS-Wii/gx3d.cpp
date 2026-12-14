@@ -127,7 +127,7 @@ bool s_emptyTestDone = false, s_emptyTestBypass = false;
 
 
 struct TexEntry {
-    uint32_t addr, pal, hash, lastFrame, bytes, gen;
+    uint32_t addr, pal, hash, lastFrame, bytes, gen, palGen, idxGen;
     uint16_t w, h;
     uint8_t fmt, wrapS, wrapT;
     bool trans0;
@@ -184,6 +184,39 @@ void freeAllTextures() {
 #endif
     s_texBytes = 0;
     s_texDirty = true;
+}
+
+void evictStaleTextures() {
+    int dst = 0;
+    uint32_t keptBytes = 0;
+    for (int i = 0; i < s_texCount; i++) {
+        if ((uint32_t)(s_frame - s_tex[i].lastFrame) > 2u) {
+            free(s_tex[i].data);
+        } else {
+            if (dst != i) s_tex[dst] = s_tex[i];
+            keptBytes += s_tex[dst].bytes;
+            dst++;
+        }
+    }
+    if (dst == s_texCount) {
+        freeAllTextures();
+        return;
+    }
+    s_texCount = dst;
+    s_texBytes = keptBytes;
+#if NOODS_GX_TEX_INDEX
+    s_texIndex.clear();
+    for (int i = 0; i < s_texCount; i++) {
+        struct Key { uint32_t textureAddr, paletteAddr; uint16_t sizeS, sizeT; uint8_t textureFmt; bool transparent0; };
+        const Key k = { s_tex[i].addr, s_tex[i].pal, s_tex[i].w, s_tex[i].h, s_tex[i].fmt, s_tex[i].trans0 };
+        uint32_t slot = GxTextureIndex::hash(k);
+        while (s_texIndex.slots[slot]) slot = (slot + 1) & 511u;
+        s_texIndex.insert(slot, i);
+    }
+#endif
+    s_texDirty = true;
+    if (s_texCount >= MAX_TEX - 16 || s_texBytes > MAX_TEX_BYTES - (512 * 1024))
+        evictStaleTextures();
 }
 
 inline uint8_t c6to8(uint32_t c) { return (uint8_t)((c << 2) | (c >> 4)); }
@@ -281,6 +314,8 @@ void gx3dReleaseCaches() {
 
 uint32_t g_gx3dDbg[8];
 extern uint32_t g_vramGen; // memory.cpp: counts VRAM mapping changes
+extern uint32_t g_vramTex3DGen[4]; // memory.cpp: per-slot 3D texture VRAM generation
+extern uint32_t g_vramPal3DGen[6]; // memory.cpp: per-slot 3D palette VRAM generation
 
 #if NOODS_V161_GX_OVERLAY
 uint32_t g_gxOverlayActive = 0;
@@ -396,19 +431,34 @@ int Gpu3DRenderer::gxGetTexture(_Polygon *p) {
         if (GxTextureIndex::same(*p, s_tex[i])) { found = i; break; }
     }
 #endif
+    const uint32_t texSlotGen = g_vramTex3DGen[(p->textureAddr >> 17) & 3u];
+    const uint32_t idxSlotGen = (p->textureFmt == 5)
+        ? g_vramTex3DGen[((0x20000u + ((p->textureAddr & 0x1FFFFu) >> 1) + (((p->textureAddr >> 17) == 2u) ? 0x10000u : 0u)) >> 17) & 3u]
+        : 0u;
+    const bool usesPalSlot = (p->textureFmt >= 1 && p->textureFmt <= 4) || p->textureFmt == 6;
+    const uint32_t palSlotGen = (usesPalSlot && p->paletteAddr < (6u << 14))
+        ? g_vramPal3DGen[p->paletteAddr >> 14]
+        : 0u;
+
     if (found >= 0) {
         TexEntry &e = s_tex[found];
         if (e.indexed == indexed) {
             if (e.lastFrame == s_frame) return found;
-            // Texture-mapped VRAM cannot be written until remapped. Preserve
-            // the original generation/hash validation, including capture invalidation.
-            if (e.gen == g_vramGen) { e.lastFrame = s_frame; return found; }
+            // Texture-mapped VRAM cannot be written until remapped. Check only
+            // the specific 3D texture/index/palette slots backing this entry so
+            // unrelated 2D VRAM bank flips do not trigger texture re-hashing.
+            if (e.gen == texSlotGen && e.idxGen == idxSlotGen && e.palGen == palSlotGen) {
+                e.lastFrame = s_frame;
+                return found;
+            }
         }
     }
     const uint32_t hash = gxTextureHash(p);
     if (found >= 0 && s_tex[found].indexed == indexed && s_tex[found].hash == hash) {
         s_tex[found].lastFrame = s_frame;
-        s_tex[found].gen = g_vramGen;
+        s_tex[found].gen = texSlotGen;
+        s_tex[found].idxGen = idxSlotGen;
+        s_tex[found].palGen = palSlotGen;
         return found;
     }
 
@@ -434,7 +484,9 @@ int Gpu3DRenderer::gxGetTexture(_Polygon *p) {
     TexEntry &e = s_tex[found];
     e.hash = hash;
     e.lastFrame = s_frame;
-    e.gen = g_vramGen;
+    e.gen = texSlotGen;
+    e.idxGen = idxSlotGen;
+    e.palGen = palSlotGen;
     e.indexed = indexed;
     if (indexed) {
         uint8_t *pal = (uint8_t*)e.data + w * h * 2; // 32-byte aligned
@@ -1081,13 +1133,26 @@ void Gpu3DRenderer::drawFrameGx() {
 
     // Depth: the z-buffer value is linear in screen space and used as is. In w-buffer mode
     // 1 - wMin / w is used: it is monotonic in w and, unlike w, linear in screen space.
+    // Fused pre-pass computes wBuf/wMin, indexed vertex offsets, and shadow polygon count together.
     bool wBuf = false;
     float wMin = 1.0f;
+    int shadowCount = 0;
+#if NOODS_V130_GX
+    uint32_t vertexCount = 0;
+#endif
     {
         uint32_t m = 0xFFFFFFFFu;
         for (int i = 0; i < polyCount; i++) {
-            _Polygon *p = &g3.polygonsOut[i];
+            const _Polygon *p = &g3.polygonsOut[i];
             if (p->wBuffer) wBuf = true;
+            if (i < 2048) {
+#if NOODS_V130_GX
+                s_vertexBase[i] = (uint16_t)vertexCount;
+                if (p->mode != 3 && p->size >= 3 && p->alpha != 0)
+                    vertexCount += p->size;
+#endif
+                if (p->mode == 3 && p->size >= 3) shadowCount++;
+            }
             for (int j = 0; j < p->size; j++) {
                 const uint32_t w = (uint32_t)g3.verticesOut[p->vertices + j].w;
                 if (w && w < m) m = w;
@@ -1098,13 +1163,6 @@ void Gpu3DRenderer::drawFrameGx() {
     gxWMin = wMin;
 
 #if NOODS_V130_GX
-    uint32_t vertexCount = 0;
-    for (int i = 0; i < polyCount && i < 2048; ++i) {
-        const _Polygon *p = &g3.polygonsOut[i];
-        s_vertexBase[i] = (uint16_t)vertexCount;
-        if (p->mode != 3 && p->size >= 3 && p->alpha != 0)
-            vertexCount += p->size;
-    }
     if (vertexCount > s_vertexCapacity) {
         // Old data was consumed by the previous frame's DrawDone. Keep the old
         // allocation on failure and fall back to direct submission this frame.
@@ -1122,9 +1180,9 @@ void Gpu3DRenderer::drawFrameGx() {
             for (int j = 0; j < n; ++j) vs[j] = &g3.verticesOut[p->vertices + j];
             if (p->crossed && n >= 4) { Vertex *t = vs[2]; vs[2] = vs[3]; vs[3] = t; }
             const bool hasTex = ti >= 0;
+            uint32_t wMax = 1;
             float fwMax = 1.0f, sScale = 0.0f, tScale = 0.0f;
             if (hasTex) {
-                uint32_t wMax = 1;
                 for (int j = 0; j < n; ++j)
                     if ((uint32_t)vs[j]->w > wMax) wMax = (uint32_t)vs[j]->w;
                 fwMax = (float)wMax;
@@ -1133,29 +1191,36 @@ void Gpu3DRenderer::drawFrameGx() {
             }
             const uint8_t a8 = c6to8(p->alpha);
             const bool useWBuf = p->wBuffer;
+            const bool isToon = (p->mode == 2);
 #if NOODS_GX_EDGE_EXPERIMENT
             // EXPERIMENT ONLY: outward bias of opaque polygon coverage. Not DS accurate.
             int sx = 0, sy = 0;
             const bool expCoverage = (disp3DCnt & (BIT(4) | BIT(5))) && p->alpha == 63 && p->textureFmt != 1 && p->textureFmt != 6 && !p->crossed;
             if (expCoverage) for (int k = 0; k < n; ++k) { sx += vs[k]->x; sy += vs[k]->y; }
 #endif
+            GxVertex *outBase = &s_vertices[s_vertexBase[i]];
             for (int j = 0; j < n; ++j) {
                 const Vertex *v = vs[j];
                 float d, q;
-                if (useWBuf || hasTex) {
+                if (useWBuf) {
                     const float fw = v->w ? (float)(uint32_t)v->w : 1.0f;
                     const float invFw = 1.0f / fw;
-                    d = useWBuf ? (1.0f - wMin * invFw) : (float)(uint32_t)v->z * (1.0f / 16777216.0f);
+                    d = 1.0f - wMin * invFw;
                     q = hasTex ? (fwMax * invFw) : 1.0f;
                 } else {
                     d = (float)(uint32_t)v->z * (1.0f / 16777216.0f);
-                    q = 1.0f;
+                    if (hasTex) {
+                        const uint32_t vw = (uint32_t)v->w;
+                        q = (vw == wMax) ? 1.0f : (fwMax / (vw ? (float)vw : 1.0f));
+                    } else {
+                        q = 1.0f;
+                    }
                 }
                 if (d < 0.0f) d = 0.0f;
                 if (d > 0.99998f) d = 0.99998f;
                 uint32_t col = v->color;
-                if (p->mode == 2) col = rgba5ToRgba6(toonTable[(col & 0x3F) / 2]);
-                GxVertex &out = s_vertices[s_vertexBase[i] + j];
+                if (isToon) col = rgba5ToRgba6(toonTable[(col & 0x3F) / 2]);
+                GxVertex &out = outBase[j];
                 out.pos[0] = (float)v->x + GX3D_OFS_X;
                 out.pos[1] = (float)v->y + GX3D_OFS_Y;
 #if NOODS_GX_EDGE_EXPERIMENT
@@ -1183,10 +1248,6 @@ void Gpu3DRenderer::drawFrameGx() {
         DCFlushRange(s_vertices, (vertexCount * sizeof(GxVertex) + 31u) & ~31u);
     }
 #endif
-
-    int shadowCount = 0;
-    for (int i = 0; i < polyCount && i < 2048; i++)
-        if (g3.polygonsOut[i].mode == 3 && g3.polygonsOut[i].size >= 3) shadowCount++;
 #ifdef GX3D_FORCE_SHADOW
     shadowCount++;
 #endif
@@ -1649,6 +1710,103 @@ void Gpu3DRenderer::drawFrameGx() {
     // Translucent polygons in list order: colour pass, then a pass that accumulates coverage
     // in the alpha channel (the 2D compositor uses it to blend the 3D layer).
     int transZState = -1;
+#if NOODS_V130_GX
+    if (indexed && !blendOn) {
+        static uint16_t tBatchBase[2048];
+        static uint8_t tBatchN[2048];
+        int tbCount = 0;
+        uint32_t tbVerts = 0;
+        int tbTexKey = -2, tbTev = -1, tbFog = -1, tbZ = -1, tbTi = -1;
+        uint8_t tbWs = GX_CLAMP, tbWt = GX_CLAMP;
+
+        auto flushTransBatch = [&]() {
+            if (!tbCount) return;
+            if (tbZ != transZState) {
+                GX_SetZMode(GX_TRUE, (tbZ & 2) ? GX_LEQUAL : GX_LESS, (tbZ & 1) ? GX_TRUE : GX_FALSE);
+                transZState = tbZ;
+            }
+            if (tbTi >= 0) {
+                if (tbTexKey != curTexKey) {
+                    TexEntry &e = s_tex[tbTi];
+                    if (e.wrapS != tbWs || e.wrapT != tbWt) {
+                        GX_InitTexObjWrapMode(&e.obj, tbWs, tbWt);
+                        e.wrapS = tbWs; e.wrapT = tbWt;
+                    }
+                    if (e.indexed) { GX_LoadTlut(&e.tlut, GX_TLUT0); ++g_gxIndexedStats[3]; }
+                    GX_LoadTexObj(&e.obj, GX_TEXMAP0);
+                    curTexKey = tbTexKey;
+                }
+                if (tbTev != curTev) {
+                    GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
+                    GX_SetTevOp(GX_TEVSTAGE0, (tbTev == 2) ? GX_DECAL : GX_MODULATE);
+                    curTev = tbTev;
+                }
+            } else if (curTev != 0) {
+                GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+                GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+                curTev = 0;
+            }
+            if (tbFog != curFog) {
+                if (tbFog) GX_SetFog(GX_FOG_ORTHO_LIN, fogStart, fogEnd, 0.0f, 1.0f, fogCol);
+                else       GX_SetFog(GX_FOG_NONE, 0.0f, 1.0f, 0.0f, 1.0f, fogCol);
+                curFog = tbFog;
+            }
+            if (tbCount == 1) {
+                const uint16_t base = tBatchBase[0];
+                const int n = tBatchN[0];
+                GX_Begin(GX_TRIANGLEFAN, GX_VTXFMT1, n);
+                for (int j = 0; j < n; ++j) {
+                    const uint16_t idx = (uint16_t)(base + j);
+                    GX_Position1x16(idx); GX_Normal1x16(idx); GX_Color1x16(idx);
+                }
+                GX_End();
+            } else {
+                GX_Begin(GX_TRIANGLES, GX_VTXFMT1, (uint16_t)tbVerts);
+                for (int k = 0; k < tbCount; ++k) {
+                    const uint16_t base = tBatchBase[k];
+                    const int n = tBatchN[k];
+                    for (int j = 1; j + 1 < n; ++j) {
+                        const uint16_t i1 = (uint16_t)(base + j);
+                        const uint16_t i2 = (uint16_t)(base + j + 1);
+                        GX_Position1x16(base); GX_Normal1x16(base); GX_Color1x16(base);
+                        GX_Position1x16(i1);   GX_Normal1x16(i1);   GX_Color1x16(i1);
+                        GX_Position1x16(i2);   GX_Normal1x16(i2);   GX_Color1x16(i2);
+                    }
+                }
+                GX_End();
+            }
+            tbCount = 0;
+            tbVerts = 0;
+        };
+
+        for (int i = 0; i < polyCount && i < 2048; i++) {
+            _Polygon *p = &g3.polygonsOut[i];
+            if (!(p->alpha < 0x3F || p->textureFmt == 1 || p->textureFmt == 6) || p->mode == 3 || p->size < 3)
+                continue;
+            if (p->alpha == 0) continue;
+            const int tzs = (p->depthTestEqual ? 2 : 0) | (p->transNewDepth ? 1 : 0);
+            const int ti = texIdx[i];
+            const uint8_t ws = (ti >= 0) ? (p->repeatS ? (p->flipS ? GX_MIRROR : GX_REPEAT) : GX_CLAMP) : GX_CLAMP;
+            const uint8_t wt = (ti >= 0) ? (p->repeatT ? (p->flipT ? GX_MIRROR : GX_REPEAT) : GX_CLAMP) : GX_CLAMP;
+            const int key = (ti >= 0) ? ((ti << 4) | (ws << 2) | wt) : -1;
+            const int tev = (ti >= 0) ? ((p->mode == 1) ? 2 : 1) : 0;
+            const int wantFog = (fogOk && p->fog) ? 1 : 0;
+            const uint32_t triVerts = (uint32_t)(p->size - 2) * 3u;
+            if (tbCount > 0 &&
+                (key != tbTexKey || tev != tbTev || wantFog != tbFog || tzs != tbZ || tbVerts + triVerts > 65532u)) {
+                flushTransBatch();
+            }
+            if (tbCount == 0) {
+                tbTexKey = key; tbTev = tev; tbFog = wantFog; tbZ = tzs; tbTi = ti; tbWs = ws; tbWt = wt;
+            }
+            tBatchBase[tbCount] = s_vertexBase[i];
+            tBatchN[tbCount] = (uint8_t)p->size;
+            ++tbCount;
+            tbVerts += triVerts;
+        }
+        flushTransBatch();
+    } else
+#endif
     for (int i = 0; i < polyCount && i < 2048; i++) {
         _Polygon *p = &g3.polygonsOut[i];
         if (!(p->alpha < 0x3F || p->textureFmt == 1 || p->textureFmt == 6) || p->mode == 3 || p->size < 3)
