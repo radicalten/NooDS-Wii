@@ -343,7 +343,11 @@ void Core::updateRun() {
     else
         runFunc = &Interpreter::runCoreSingle<false, 0>;
 #if NOODS_JIT
+#if NOODS_JIT_BLOCKS && NOODS_NDS_DUAL_SLICE > 0
+    ArmPpcJit::setSolo(runFunc == &Interpreter::runCoreSingle<false, 0> || runFunc == &Interpreter::runCoreNds);
+#else
     ArmPpcJit::setSolo(runFunc == &Interpreter::runCoreSingle<false, 0>);
+#endif
 #endif
 
     PPCIrqState st = PPCIrqLockByMsr();

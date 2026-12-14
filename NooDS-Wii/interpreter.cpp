@@ -2295,7 +2295,7 @@ void Interpreter::runCoreNds(Core &core) {
 #define NOODS_NDS_DUAL_SLICE 128u
 #endif
 #if NOODS_JIT && NOODS_JIT_BLOCKS && NOODS_NDS_DUAL_SLICE > 0
-        ArmPpcJit::linkMode = 4u;
+        ArmPpcJit::linkMode = 5u;
         while (core.events.frontCycles > core.globalCycles) {
             const uint32_t evTarget = core.events.frontCycles;
             const uint32_t sliceEnd = std::min<uint32_t>(evTarget, core.globalCycles + (uint32_t)NOODS_NDS_DUAL_SLICE);
