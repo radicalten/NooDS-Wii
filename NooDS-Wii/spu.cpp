@@ -623,7 +623,7 @@ static FORCE_INLINE uint16_t spuRead16(Core *core, uint32_t addr) {
     return core->memory.read<uint16_t>(1, addr);
 }
 
-static constexpr uint32_t NDS_SPU_BATCH_SIZE = 32u;
+static constexpr uint32_t NDS_SPU_BATCH_SIZE = 64u;
 
 void Spu::syncNdsSpu() {
     if (core->gbaMode || ndsBatchCount <= 1u)
@@ -675,12 +675,15 @@ void Spu::wakeNdsSpu() {
 }
 
 void Spu::mixNdsSamples(uint32_t count) {
-    int32_t mixL[NDS_SPU_BATCH_SIZE] = {};
-    int32_t mixR[NDS_SPU_BATCH_SIZE] = {};
+    int32_t mixL[NDS_SPU_BATCH_SIZE];
+    int32_t mixR[NDS_SPU_BATCH_SIZE];
     int32_t ch1L[NDS_SPU_BATCH_SIZE];
     int32_t ch1R[NDS_SPU_BATCH_SIZE];
     int32_t ch3L[NDS_SPU_BATCH_SIZE];
     int32_t ch3R[NDS_SPU_BATCH_SIZE];
+
+    memset(mixL, 0, count * sizeof(int32_t));
+    memset(mixR, 0, count * sizeof(int32_t));
 
     const uint32_t outSelL = (mainSoundCnt & 0x0300u) >> 8;
     const uint32_t outSelR = (mainSoundCnt & 0x0C00u) >> 10;
@@ -697,9 +700,9 @@ void Spu::mixNdsSamples(uint32_t count) {
 
     uint8_t **const readMap7 = core->memory.readMap7;
 
-    // Channel-outer, sample-inner: hoist all per-channel register decode, volume/pan
-    // fixed-point factors, and 4 KiB page lookups across the entire batch, and reuse
-    // (dataLeft, dataRight) on non-overflow samples.
+    // Channel-outer, run-length inner: hoist per-channel register decode, combined
+    // volume*pan gains, ADPCM/PSG state, and 4 KiB page lookups across the batch,
+    // and emit contiguous constant-sample runs between timer overflows.
     for (uint32_t mask = enabled; mask; mask &= mask - 1) {
         const int i = __builtin_ctz(mask);
         const uint32_t cnt = soundCnt[i];
@@ -719,37 +722,39 @@ void Spu::mixNdsSamples(uint32_t count) {
         if (mulFactor == 127) mulFactor = 128;
         int pan = (cnt >> 16) & 0x7F;
         if (pan == 127) pan = 128;
-        const int32_t panL = 128 - pan;
-        const int32_t panR = pan;
+        const int32_t gainL = mulFactor * (128 - pan);
+        const int32_t gainR = mulFactor * pan;
 
         const bool skipMixer = ((i == 1 && (mainSoundCnt & BIT(12))) ||
                                 (i == 3 && (mainSoundCnt & BIT(13))));
         const bool recordCh1 = (i == 1 && needCh1);
         const bool recordCh3 = (i == 3 && needCh3);
+        const bool fastMixOnly = (!recordCh1 && !recordCh3 && !skipMixer);
+        const bool silentGain = (mulFactor == 0 && !recordCh1 && !recordCh3);
 
         uint16_t timer = soundTimers[i];
         uint32_t curAddr = soundCurrent[i];
-        uint32_t cachedPageIdx = 0xFFFFFFFFu;
-        uint8_t *cachedPage = nullptr;
+        uint32_t cachedPageIdx = curAddr >> 12;
+        uint8_t *cachedPage = readMap7[cachedPageIdx];
 
         auto read8Fast = [&](uint32_t addr) __attribute__((always_inline)) -> uint8_t {
             const uint32_t pIdx = addr >> 12;
-            if (pIdx != cachedPageIdx) {
+            if (__builtin_expect(pIdx != cachedPageIdx, 0)) {
                 cachedPageIdx = pIdx;
                 cachedPage = readMap7[pIdx];
             }
-            if (cachedPage)
+            if (__builtin_expect(cachedPage != nullptr, 1))
                 return cachedPage[addr & 0xFFFu];
             return core->memory.read<uint8_t>(1, addr);
         };
 
         auto read16Fast = [&](uint32_t addr) __attribute__((always_inline)) -> uint16_t {
             const uint32_t pIdx = addr >> 12;
-            if (pIdx != cachedPageIdx) {
+            if (__builtin_expect(pIdx != cachedPageIdx, 0)) {
                 cachedPageIdx = pIdx;
                 cachedPage = readMap7[pIdx];
             }
-            if (cachedPage) {
+            if (__builtin_expect(cachedPage != nullptr, 1)) {
                 const uint8_t *p = cachedPage + (addr & 0xFFEu);
 #ifdef ENDIAN_BIG
                 if (((uintptr_t)p & 1u) == 0) {
@@ -763,99 +768,88 @@ void Spu::mixNdsSamples(uint32_t count) {
             return core->memory.read<uint16_t>(1, addr);
         };
 
-        auto computeSample = [&]() __attribute__((always_inline)) -> int32_t {
-            switch (format) {
-                case 0: return (int8_t)read8Fast(curAddr) << 8;
-                case 1: return (int16_t)read16Fast(curAddr);
-                case 2: return adpcmValue[i];
-                case 3:
-                    if (i >= 8 && i <= 13) {
-                        uint8_t duty = 7 - ((cnt >> 24) & 0x7);
-                        return (dutyCycles[i - 8] < duty) ? -0x7FFF : 0x7FFF;
-                    } else if (i >= 14) {
-                        return (noiseValues[i - 14] & BIT(15)) ? -0x7FFF : 0x7FFF;
+        auto emitRun = [&](uint32_t sStart, uint32_t sEnd, int32_t dL, int32_t dR) __attribute__((always_inline)) {
+            if (silentGain)
+                return;
+            if (fastMixOnly) {
+                for (uint32_t s = sStart; s < sEnd; ++s) {
+                    mixL[s] += dL;
+                    mixR[s] += dR;
+                }
+            } else {
+                for (uint32_t s = sStart; s < sEnd; ++s) {
+                    if (recordCh1) { ch1L[s] = dL; ch1R[s] = dR; }
+                    else if (recordCh3) { ch3L[s] = dL; ch3R[s] = dR; }
+                    if (!skipMixer) {
+                        mixL[s] += dL;
+                        mixR[s] += dR;
                     }
-                    return 0;
+                }
             }
-            return 0;
         };
 
-        int32_t data = computeSample();
-        int32_t scaled = data * mulFactor;
-        int32_t prodL = scaled * panL;
-        int32_t prodR = scaled * panR;
-        int32_t dataLeft  = (prodL + ((prodL >> 31) & roundBias)) >> panShift;
-        int32_t dataRight = (prodR + ((prodR >> 31) & roundBias)) >> panShift;
+        if (format == 2) {
+            int32_t aVal = adpcmValue[i];
+            int8_t  aIdx = adpcmIndex[i];
+            bool    aTog = adpcmToggle[i];
+            int32_t aLoopVal = adpcmLoopValue[i];
+            int8_t  aLoopIdx = adpcmLoopIndex[i];
 
-        for (uint32_t s = 0; s < count; ++s) {
-            if (recordCh1) { ch1L[s] = dataLeft; ch1R[s] = dataRight; }
-            else if (recordCh3) { ch3L[s] = dataLeft; ch3R[s] = dataRight; }
-            if (!skipMixer) {
-                mixL[s] += dataLeft;
-                mixR[s] += dataRight;
-            }
+            int32_t prodL = aVal * gainL;
+            int32_t prodR = aVal * gainR;
+            int32_t dataLeft  = (prodL + ((prodL >> 31) & roundBias)) >> panShift;
+            int32_t dataRight = (prodR + ((prodR >> 31) & roundBias)) >> panShift;
 
-            timer += 512;
-            if (timer < 512) {
+            uint32_t s = 0;
+            while (s < count) {
+                const uint32_t run = ((0x10000u - (uint32_t)timer) + 511u) >> 9;
+                const uint32_t rem = count - s;
+                if (run > rem) {
+                    emitRun(s, count, dataLeft, dataRight);
+                    timer = (uint16_t)(timer + (rem << 9));
+                    break;
+                }
+                emitRun(s, s + run, dataLeft, dataRight);
+                s += run;
+                timer = (uint16_t)(timer + (run << 9));
+
                 bool overflow;
                 bool stopped = false;
                 do {
                     timer += tmr;
                     overflow = (timer < tmr);
 
-                    switch (format) {
-                        case 0: curAddr += 1; break;
-                        case 1: curAddr += 2; break;
-                        case 2: {
-                            if (curAddr == loopAddr && !adpcmToggle[i]) {
-                                adpcmLoopValue[i] = adpcmValue[i];
-                                adpcmLoopIndex[i] = adpcmIndex[i];
-                            }
-                            uint8_t byte = read8Fast(curAddr);
-                            uint8_t nibble = adpcmToggle[i] ? (byte >> 4) : (byte & 0x0F);
-                            int32_t step = adpcmTable[adpcmIndex[i]];
-                            int32_t diff = step >> 3;
-                            if (nibble & 1) diff += step >> 2;
-                            if (nibble & 2) diff += step >> 1;
-                            if (nibble & 4) diff += step;
-                            int32_t val = adpcmValue[i];
-                            if (nibble & 8) {
-                                val -= diff;
-                                if (val < -0x7FFF) val = -0x7FFF;
-                            } else {
-                                val += diff;
-                                if (val >  0x7FFF) val =  0x7FFF;
-                            }
-                            adpcmValue[i] = val;
-                            int32_t idx = adpcmIndex[i] + indexTable[nibble & 0x7];
-                            if (idx <  0) idx =  0;
-                            if (idx > 88) idx = 88;
-                            adpcmIndex[i] = (int8_t)idx;
-                            adpcmToggle[i] = !adpcmToggle[i];
-                            if (!adpcmToggle[i]) curAddr++;
-                            break;
-                        }
-                        case 3:
-                            if (i >= 8 && i <= 13) {
-                                dutyCycles[i - 8] = (dutyCycles[i - 8] + 1) & 7;
-                            } else if (i >= 14) {
-                                uint16_t nv = noiseValues[i - 14] & ~BIT(15);
-                                if (nv & 1)
-                                    noiseValues[i - 14] = (uint16_t)(BIT(15) | ((nv >> 1) ^ 0x6000));
-                                else
-                                    noiseValues[i - 14] = nv >> 1;
-                            }
-                            break;
+                    if (__builtin_expect(curAddr == loopAddr && !aTog, 0)) {
+                        aLoopVal = aVal;
+                        aLoopIdx = aIdx;
                     }
+                    const uint8_t byte = read8Fast(curAddr);
+                    const uint8_t nibble = aTog ? (byte >> 4) : (byte & 0x0F);
+                    const int32_t step = adpcmTable[aIdx];
+                    int32_t diff = step >> 3;
+                    if (nibble & 1) diff += step >> 2;
+                    if (nibble & 2) diff += step >> 1;
+                    if (nibble & 4) diff += step;
+                    if (nibble & 8) {
+                        aVal -= diff;
+                        if (aVal < -0x7FFF) aVal = -0x7FFF;
+                    } else {
+                        aVal += diff;
+                        if (aVal >  0x7FFF) aVal =  0x7FFF;
+                    }
+                    int32_t idx = aIdx + indexTable[nibble & 0x7];
+                    if (idx <  0) idx =  0;
+                    if (idx > 88) idx = 88;
+                    aIdx = (int8_t)idx;
+                    aTog = !aTog;
+                    if (!aTog) curAddr++;
 
-                    if (format != 3 && curAddr >= endAddr) {
+                    if (__builtin_expect(curAddr >= endAddr, 0)) {
                         if (isLoop) {
                             curAddr = loopAddr;
-                            if (format == 2) {
-                                adpcmValue[i]  = adpcmLoopValue[i];
-                                adpcmIndex[i]  = adpcmLoopIndex[i];
-                                adpcmToggle[i] = false;
-                            }
+                            aVal = aLoopVal;
+                            aIdx = aLoopIdx;
+                            aTog = false;
                         } else {
                             soundCnt[i] &= ~BIT(31);
                             enabled     &= ~BIT(i);
@@ -868,13 +862,171 @@ void Spu::mixNdsSamples(uint32_t count) {
                 if (stopped)
                     break;
 
-                data = computeSample();
-                scaled = data * mulFactor;
-                prodL = scaled * panL;
-                prodR = scaled * panR;
+                prodL = aVal * gainL;
+                prodR = aVal * gainR;
                 dataLeft  = (prodL + ((prodL >> 31) & roundBias)) >> panShift;
                 dataRight = (prodR + ((prodR >> 31) & roundBias)) >> panShift;
             }
+
+            adpcmValue[i]     = aVal;
+            adpcmIndex[i]     = aIdx;
+            adpcmToggle[i]    = aTog;
+            adpcmLoopValue[i] = aLoopVal;
+            adpcmLoopIndex[i] = aLoopIdx;
+        } else if (format == 1) {
+            int32_t data = (int16_t)read16Fast(curAddr);
+            int32_t prodL = data * gainL;
+            int32_t prodR = data * gainR;
+            int32_t dataLeft  = (prodL + ((prodL >> 31) & roundBias)) >> panShift;
+            int32_t dataRight = (prodR + ((prodR >> 31) & roundBias)) >> panShift;
+
+            uint32_t s = 0;
+            while (s < count) {
+                const uint32_t run = ((0x10000u - (uint32_t)timer) + 511u) >> 9;
+                const uint32_t rem = count - s;
+                if (run > rem) {
+                    emitRun(s, count, dataLeft, dataRight);
+                    timer = (uint16_t)(timer + (rem << 9));
+                    break;
+                }
+                emitRun(s, s + run, dataLeft, dataRight);
+                s += run;
+                timer = (uint16_t)(timer + (run << 9));
+
+                bool overflow;
+                bool stopped = false;
+                do {
+                    timer += tmr;
+                    overflow = (timer < tmr);
+                    curAddr += 2;
+                    if (__builtin_expect(curAddr >= endAddr, 0)) {
+                        if (isLoop) {
+                            curAddr = loopAddr;
+                        } else {
+                            soundCnt[i] &= ~BIT(31);
+                            enabled     &= ~BIT(i);
+                            stopped = true;
+                            break;
+                        }
+                    }
+                } while (overflow);
+
+                if (stopped)
+                    break;
+
+                data = (int16_t)read16Fast(curAddr);
+                prodL = data * gainL;
+                prodR = data * gainR;
+                dataLeft  = (prodL + ((prodL >> 31) & roundBias)) >> panShift;
+                dataRight = (prodR + ((prodR >> 31) & roundBias)) >> panShift;
+            }
+        } else if (format == 0) {
+            int32_t data = (int8_t)read8Fast(curAddr) << 8;
+            int32_t prodL = data * gainL;
+            int32_t prodR = data * gainR;
+            int32_t dataLeft  = (prodL + ((prodL >> 31) & roundBias)) >> panShift;
+            int32_t dataRight = (prodR + ((prodR >> 31) & roundBias)) >> panShift;
+
+            uint32_t s = 0;
+            while (s < count) {
+                const uint32_t run = ((0x10000u - (uint32_t)timer) + 511u) >> 9;
+                const uint32_t rem = count - s;
+                if (run > rem) {
+                    emitRun(s, count, dataLeft, dataRight);
+                    timer = (uint16_t)(timer + (rem << 9));
+                    break;
+                }
+                emitRun(s, s + run, dataLeft, dataRight);
+                s += run;
+                timer = (uint16_t)(timer + (run << 9));
+
+                bool overflow;
+                bool stopped = false;
+                do {
+                    timer += tmr;
+                    overflow = (timer < tmr);
+                    curAddr += 1;
+                    if (__builtin_expect(curAddr >= endAddr, 0)) {
+                        if (isLoop) {
+                            curAddr = loopAddr;
+                        } else {
+                            soundCnt[i] &= ~BIT(31);
+                            enabled     &= ~BIT(i);
+                            stopped = true;
+                            break;
+                        }
+                    }
+                } while (overflow);
+
+                if (stopped)
+                    break;
+
+                data = (int8_t)read8Fast(curAddr) << 8;
+                prodL = data * gainL;
+                prodR = data * gainR;
+                dataLeft  = (prodL + ((prodL >> 31) & roundBias)) >> panShift;
+                dataRight = (prodR + ((prodR >> 31) & roundBias)) >> panShift;
+            }
+        } else {
+            // Format 3: PSG square (ch 8-13) or Noise (ch 14-15)
+            const bool isPsg = (i >= 8 && i <= 13);
+            const bool isNoise = (i >= 14);
+            const uint8_t duty = isPsg ? (uint8_t)(7 - ((cnt >> 24) & 0x7)) : 0u;
+            uint8_t dc = isPsg ? dutyCycles[i - 8] : 0u;
+            uint16_t nv = isNoise ? noiseValues[i - 14] : 0u;
+
+            const int32_t posL = (0x7FFF * gainL + ((0x7FFF * gainL >> 31) & roundBias)) >> panShift;
+            const int32_t posR = (0x7FFF * gainR + ((0x7FFF * gainR >> 31) & roundBias)) >> panShift;
+            const int32_t negL = (-0x7FFF * gainL + ((-0x7FFF * gainL >> 31) & roundBias)) >> panShift;
+            const int32_t negR = (-0x7FFF * gainR + ((-0x7FFF * gainR >> 31) & roundBias)) >> panShift;
+
+            auto curLevel = [&]() __attribute__((always_inline)) -> bool {
+                if (isPsg) return dc < duty;
+                if (isNoise) return (nv & BIT(15)) != 0;
+                return false;
+            };
+
+            bool neg = curLevel();
+            int32_t dataLeft  = (isPsg || isNoise) ? (neg ? negL : posL) : 0;
+            int32_t dataRight = (isPsg || isNoise) ? (neg ? negR : posR) : 0;
+
+            uint32_t s = 0;
+            while (s < count) {
+                const uint32_t run = ((0x10000u - (uint32_t)timer) + 511u) >> 9;
+                const uint32_t rem = count - s;
+                if (run > rem) {
+                    emitRun(s, count, dataLeft, dataRight);
+                    timer = (uint16_t)(timer + (rem << 9));
+                    break;
+                }
+                emitRun(s, s + run, dataLeft, dataRight);
+                s += run;
+                timer = (uint16_t)(timer + (run << 9));
+
+                bool overflow;
+                do {
+                    timer += tmr;
+                    overflow = (timer < tmr);
+                    if (isPsg) {
+                        dc = (dc + 1) & 7;
+                    } else if (isNoise) {
+                        uint16_t v = nv & ~BIT(15);
+                        if (v & 1)
+                            nv = (uint16_t)(BIT(15) | ((v >> 1) ^ 0x6000));
+                        else
+                            nv = v >> 1;
+                    }
+                } while (overflow);
+
+                if (isPsg || isNoise) {
+                    neg = curLevel();
+                    dataLeft  = neg ? negL : posL;
+                    dataRight = neg ? negR : posR;
+                }
+            }
+
+            if (isPsg) dutyCycles[i - 8] = dc;
+            else if (isNoise) noiseValues[i - 14] = nv;
         }
 
         soundTimers[i]  = timer;
@@ -888,39 +1040,65 @@ void Spu::mixNdsSamples(uint32_t count) {
     const int32_t bias16 = bias << 6;
 
     uint32_t packedBuf[NDS_SPU_BATCH_SIZE];
-    for (uint32_t s = 0; s < count; ++s) {
-        int32_t sampleLeft;
-        switch (outSelL) {
-            case 0:  sampleLeft = mixL[s];              break;
-            case 1:  sampleLeft = ch1L[s];              break;
-            case 2:  sampleLeft = ch3L[s];              break;
-            case 3:  sampleLeft = ch1L[s] + ch3L[s];    break;
-            default: sampleLeft = mixL[s];              break;
-        }
-        int32_t sampleRight;
-        switch (outSelR) {
-            case 0:  sampleRight = mixR[s];             break;
-            case 1:  sampleRight = ch1R[s];             break;
-            case 2:  sampleRight = ch3R[s];             break;
-            case 3:  sampleRight = ch1R[s] + ch3R[s];   break;
-            default: sampleRight = mixR[s];             break;
-        }
-
-        const int64_t mL = (int64_t)sampleLeft  * masterVol;
-        const int64_t mR = (int64_t)sampleRight * masterVol;
-        sampleLeft  = (int32_t)((mL + ((mL >> 63) & 127)) >> 15);
-        sampleRight = (int32_t)((mR + ((mR >> 63) & 127)) >> 15);
-
+    if (outSelL == 0 && outSelR == 0) {
         if (is16Bit) {
-            sampleLeft  = std::max(0, std::min<int32_t>(0xFFFF, sampleLeft  + bias16)) - 0x8000;
-            sampleRight = std::max(0, std::min<int32_t>(0xFFFF, sampleRight + bias16)) - 0x8000;
+            for (uint32_t s = 0; s < count; ++s) {
+                const int64_t mL = (int64_t)mixL[s] * masterVol;
+                const int64_t mR = (int64_t)mixR[s] * masterVol;
+                int32_t sampleLeft  = (int32_t)((mL + ((mL >> 63) & 127)) >> 15) + bias16;
+                int32_t sampleRight = (int32_t)((mR + ((mR >> 63) & 127)) >> 15) + bias16;
+                if (sampleLeft  < 0) sampleLeft  = 0; else if (sampleLeft  > 0xFFFF) sampleLeft  = 0xFFFF;
+                if (sampleRight < 0) sampleRight = 0; else if (sampleRight > 0xFFFF) sampleRight = 0xFFFF;
+                packedBuf[s] = ((uint32_t)(uint16_t)(int16_t)(sampleRight - 0x8000) << 16) |
+                               ((uint32_t)(uint16_t)(int16_t)(sampleLeft  - 0x8000) & 0xFFFFu);
+            }
         } else {
-            sampleLeft  = (std::max(0, std::min<int32_t>(0x3FF, (sampleLeft  >> 6) + bias)) - 0x200) << 6;
-            sampleRight = (std::max(0, std::min<int32_t>(0x3FF, (sampleRight >> 6) + bias)) - 0x200) << 6;
+            for (uint32_t s = 0; s < count; ++s) {
+                const int64_t mL = (int64_t)mixL[s] * masterVol;
+                const int64_t mR = (int64_t)mixR[s] * masterVol;
+                int32_t sampleLeft  = ((int32_t)((mL + ((mL >> 63) & 127)) >> 15) >> 6) + bias;
+                int32_t sampleRight = ((int32_t)((mR + ((mR >> 63) & 127)) >> 15) >> 6) + bias;
+                if (sampleLeft  < 0) sampleLeft  = 0; else if (sampleLeft  > 0x3FF) sampleLeft  = 0x3FF;
+                if (sampleRight < 0) sampleRight = 0; else if (sampleRight > 0x3FF) sampleRight = 0x3FF;
+                packedBuf[s] = ((uint32_t)(uint16_t)(int16_t)((sampleRight - 0x200) << 6) << 16) |
+                               ((uint32_t)(uint16_t)(int16_t)((sampleLeft  - 0x200) << 6) & 0xFFFFu);
+            }
         }
+    } else {
+        for (uint32_t s = 0; s < count; ++s) {
+            int32_t sampleLeft;
+            switch (outSelL) {
+                case 0:  sampleLeft = mixL[s];              break;
+                case 1:  sampleLeft = ch1L[s];              break;
+                case 2:  sampleLeft = ch3L[s];              break;
+                case 3:  sampleLeft = ch1L[s] + ch3L[s];    break;
+                default: sampleLeft = mixL[s];              break;
+            }
+            int32_t sampleRight;
+            switch (outSelR) {
+                case 0:  sampleRight = mixR[s];             break;
+                case 1:  sampleRight = ch1R[s];             break;
+                case 2:  sampleRight = ch3R[s];             break;
+                case 3:  sampleRight = ch1R[s] + ch3R[s];   break;
+                default: sampleRight = mixR[s];             break;
+            }
 
-        packedBuf[s] = ((uint32_t)(uint16_t)(int16_t)sampleRight << 16) |
-                       ((uint32_t)(uint16_t)(int16_t)sampleLeft  & 0xFFFFu);
+            const int64_t mL = (int64_t)sampleLeft  * masterVol;
+            const int64_t mR = (int64_t)sampleRight * masterVol;
+            sampleLeft  = (int32_t)((mL + ((mL >> 63) & 127)) >> 15);
+            sampleRight = (int32_t)((mR + ((mR >> 63) & 127)) >> 15);
+
+            if (is16Bit) {
+                sampleLeft  = std::max(0, std::min<int32_t>(0xFFFF, sampleLeft  + bias16)) - 0x8000;
+                sampleRight = std::max(0, std::min<int32_t>(0xFFFF, sampleRight + bias16)) - 0x8000;
+            } else {
+                sampleLeft  = (std::max(0, std::min<int32_t>(0x3FF, (sampleLeft  >> 6) + bias)) - 0x200) << 6;
+                sampleRight = (std::max(0, std::min<int32_t>(0x3FF, (sampleRight >> 6) + bias)) - 0x200) << 6;
+            }
+
+            packedBuf[s] = ((uint32_t)(uint16_t)(int16_t)sampleRight << 16) |
+                           ((uint32_t)(uint16_t)(int16_t)sampleLeft  & 0xFFFFu);
+        }
     }
 
     pushSamplesBatch(packedBuf, count);
