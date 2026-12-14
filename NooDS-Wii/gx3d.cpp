@@ -150,8 +150,10 @@ uint8_t *s_copyBuf = nullptr;
 uint8_t *s_scratch = nullptr;
 uint8_t *s_idBuf = nullptr;   // v1.110: polygon IDs read back for shadows (R8, 8x4 tiles)
 uint8_t *s_zBuf = nullptr;    // v1.110: depth read back for shadows (Z24X8, 4x4 tiles)
-uint8_t s_stencil[256 * 192]; // shadow mask
+uint8_t s_stencil[256 * 192]; // shadow mask (stamped with s_stencilGen)
+uint8_t s_stencilGen = 0;
 uint8_t s_shadowId[256 * 192];// ID of the last shadow drawn on a pixel (0xFF = none)
+bool s_shadowIdInit = false;
 bool s_texDirty = false;
 #if NOODS_V130_GX
 // Polygon-local vertices: strip vertices may have different alpha/texture scales
@@ -277,29 +279,54 @@ inline void unpackEfbRgba8(const uint8_t *copyBuf, uint32_t *fb, uint8_t *alphaC
     for (int ty = 0; ty < 192; ty += 4) {
         uint32_t and0 = 0xFC00FC00u, and1 = 0xFC00FC00u, and2 = 0xFC00FC00u, and3 = 0xFC00FC00u;
         uint32_t or0 = 0u, or1 = 0u, or2 = 0u, or3 = 0u;
+        uint32_t *r0 = &fb[ty * 512];
+        uint32_t *r1 = r0 + 512;
+        uint32_t *r2 = r0 + 1024;
+        uint32_t *r3 = r0 + 1536;
+        const uint32_t baseBit = BIT(26);
         for (int tx = 0; tx < 256; tx += 4) {
-            #define UNPACK_ROW(Y, ANDV, ORV) do { \
-                uint32_t *row = &fb[(ty + (Y)) * 512 + tx]; \
+            #if defined(__PPC__) || defined(__powerpc__)
+            #define UNPACK_PAIR(OUT0, OUT1, AR, GB) do { \
+                uint32_t p0 = baseBit, p1 = baseBit; \
+                __asm__( \
+                    "rlwimi %0, %2, 24,  8, 13\n\t" \
+                    "rlwimi %0, %2, 14, 26, 31\n\t" \
+                    "rlwimi %0, %3, 12, 20, 25\n\t" \
+                    "rlwimi %0, %3, 26, 14, 19\n\t" \
+                    "rlwimi %1, %2,  8,  8, 13\n\t" \
+                    "rlwimi %1, %2, 30, 26, 31\n\t" \
+                    "rlwimi %1, %3, 28, 20, 25\n\t" \
+                    "rlwimi %1, %3, 10, 14, 19" \
+                    : "+r"(p0), "+r"(p1) \
+                    : "r"(AR), "r"(GB) \
+                ); \
+                (OUT0) = p0; (OUT1) = p1; \
+            } while (0)
+            #else
+            #define UNPACK_PAIR(OUT0, OUT1, AR, GB) do { \
+                (OUT0) = baseBit | (((AR) & 0xFC000000u) >> 8) | (((AR) & 0x00FC0000u) >> 18) | \
+                         (((GB) & 0xFC000000u) >> 20) | (((GB) & 0x00FC0000u) >> 6); \
+                (OUT1) = baseBit | (((AR) & 0x0000FC00u) << 8) | (((AR) & 0x000000FCu) >> 2) | \
+                         (((GB) & 0x0000FC00u) >> 4) | (((GB) & 0x000000FCu) << 10); \
+            } while (0)
+            #endif
+            #define UNPACK_ROW(ROW, Y, ANDV, ORV) do { \
                 const uint32_t *ar32 = (const uint32_t*)(tile + (Y) * 8); \
                 const uint32_t *gb32 = (const uint32_t*)(tile + 32 + (Y) * 8); \
                 const uint32_t ar01 = ar32[0], gb01 = gb32[0]; \
                 const uint32_t ar23 = ar32[1], gb23 = gb32[1]; \
                 ANDV &= (ar01 & ar23); \
                 ORV  |= (ar01 | ar23); \
-                row[0] = BIT(26) | ((ar01 & 0xFC000000u) >> 8) | ((ar01 & 0x00FC0000u) >> 18) | \
-                         ((gb01 & 0xFC000000u) >> 20) | ((gb01 & 0x00FC0000u) >> 6); \
-                row[1] = BIT(26) | ((ar01 & 0x0000FC00u) << 8) | ((ar01 & 0x000000FCu) >> 2) | \
-                         ((gb01 & 0x0000FC00u) >> 4) | ((gb01 & 0x000000FCu) << 10); \
-                row[2] = BIT(26) | ((ar23 & 0xFC000000u) >> 8) | ((ar23 & 0x00FC0000u) >> 18) | \
-                         ((gb23 & 0xFC000000u) >> 20) | ((gb23 & 0x00FC0000u) >> 6); \
-                row[3] = BIT(26) | ((ar23 & 0x0000FC00u) << 8) | ((ar23 & 0x000000FCu) >> 2) | \
-                         ((gb23 & 0x0000FC00u) >> 4) | ((gb23 & 0x000000FCu) << 10); \
+                UNPACK_PAIR((ROW)[0], (ROW)[1], ar01, gb01); \
+                UNPACK_PAIR((ROW)[2], (ROW)[3], ar23, gb23); \
+                (ROW) += 4; \
             } while (0)
-            UNPACK_ROW(0, and0, or0);
-            UNPACK_ROW(1, and1, or1);
-            UNPACK_ROW(2, and2, or2);
-            UNPACK_ROW(3, and3, or3);
+            UNPACK_ROW(r0, 0, and0, or0);
+            UNPACK_ROW(r1, 1, and1, or1);
+            UNPACK_ROW(r2, 2, and2, or2);
+            UNPACK_ROW(r3, 3, and3, or3);
             #undef UNPACK_ROW
+            #undef UNPACK_PAIR
             tile += 64;
         }
         if (alphaClass) {
@@ -840,18 +867,34 @@ void Gpu3DRenderer::gxDrawShadows() {
     Gpu3D &g3 = core->gpu3D;
     const int polyCount = g3.polygonCountOut;
     uint32_t *const fb = framebuffer[0];
-    memset(s_shadowId, 0xFF, sizeof(s_shadowId));
-    memset(s_stencil, 0, sizeof(s_stencil));
+    if (!s_shadowIdInit) {
+        memset(s_shadowId, 0xFF, sizeof(s_shadowId));
+        s_shadowIdInit = true;
+    }
+    auto bumpStencilGen = [&]() {
+        if (++s_stencilGen == 0) {
+            memset(s_stencil, 0, sizeof(s_stencil));
+            s_stencilGen = 1;
+        }
+    };
+    bumpStencilGen();
     bool lastWasMask = false;
+    int stencilX0 = 256, stencilX1 = 0, stencilY0 = 192, stencilY1 = 0;
+    uint32_t dirtyRows[6] = {};
     const bool blendOn = (disp3DCnt & BIT(3)) != 0;
 
     auto one = [&](const _Polygon *p, const Vertex *verts) {
         if (p->mode != 3 || p->size < 3) return;
         const bool mask = (p->id == 0);
-        if (mask && !lastWasMask)
-            memset(s_stencil, 0, sizeof(s_stencil));
+        if (mask && !lastWasMask) {
+            bumpStencilGen();
+            stencilX0 = 256; stencilX1 = 0; stencilY0 = 192; stencilY1 = 0;
+        }
         lastWasMask = mask;
-        if (!mask && p->alpha == 0) return;
+        if (!mask) {
+            if (p->alpha == 0) return;
+            if (stencilY0 >= stencilY1) { g_gx3dDbg[0]++; return; }
+        }
 
         // vertices: screen position and the same depth value that was sent to GX
         const int n = p->size;
@@ -875,65 +918,169 @@ void Gpu3DRenderer::gxDrawShadows() {
         }
         if (yMin < 0) yMin = 0;
         if (yMax > 192) yMax = 192;
+        if (!mask) {
+            if (yMin < stencilY0) yMin = stencilY0;
+            if (yMax > stencilY1) yMax = stencilY1;
+        }
+        if (yMin >= yMax) { g_gx3dDbg[0]++; return; }
+
+        // Precompute non-horizontal edges once per polygon (avoids per-scanline fdivs)
+        int eCount = 0;
+        float ey0[10], ey1[10], ex0[10], ed0[10], edx[10], edd[10];
+        for (int j = 0; j < n; j++) {
+            const int k = (j + 1 == n) ? 0 : j + 1;
+            const float y0 = vy[j], y1 = vy[k];
+            if (y0 == y1) continue;
+            const float invDy = 1.0f / (y1 - y0);
+            ey0[eCount] = y0;
+            ey1[eCount] = y1;
+            ex0[eCount] = vx[j];
+            ed0[eCount] = vd[j];
+            edx[eCount] = (vx[k] - vx[j]) * invDy;
+            edd[eCount] = (vd[k] - vd[j]) * invDy;
+            eCount++;
+        }
 
         const uint32_t col = verts[0].color;
         const uint32_t sr = col & 0x3F, sg = (col >> 6) & 0x3F, sb = (col >> 12) & 0x3F, sa = p->alpha;
+        const uint8_t curGen = s_stencilGen;
 
         for (int y = yMin; y < yMax; y++) {
-            // span of the convex polygon on this line, sampled at the pixel centre row
             const float fy = (float)y + 0.5f;
             float xl = 1e9f, xr = -1e9f, dl = 0, dr = 0;
-            for (int j = 0; j < n; j++) {
-                const int k = (j + 1 == n) ? 0 : j + 1;
-                const float y0 = vy[j], y1 = vy[k];
-                if (y0 == y1) continue;
-                if ((fy < y0) == (fy < y1)) continue;
-                const float t = (fy - y0) / (y1 - y0);
-                const float x = vx[j] + (vx[k] - vx[j]) * t;
-                const float d = vd[j] + (vd[k] - vd[j]) * t;
+            for (int e = 0; e < eCount; e++) {
+                if ((fy < ey0[e]) == (fy < ey1[e])) continue;
+                const float dy = fy - ey0[e];
+                const float x = ex0[e] + edx[e] * dy;
+                const float d = ed0[e] + edd[e] * dy;
                 if (x < xl) { xl = x; dl = d; }
                 if (x > xr) { xr = x; dr = d; }
             }
             if (xr <= xl) continue;
             int x0 = (int)(xl + 0.5f), x1 = (int)(xr + 0.5f);
-            const float dStep = (dr - dl) / (xr - xl);
             if (x0 < 0) x0 = 0;
             if (x1 > 256) x1 = 256;
+            if (!mask) {
+                if (x0 < stencilX0) x0 = stencilX0;
+                if (x1 > stencilX1) x1 = stencilX1;
+                if (x0 >= x1) continue;
+            } else if (x0 >= x1) {
+                continue;
+            }
+            const float dStep = (dr - dl) / (xr - xl);
             float d = dl + dStep * ((float)x0 + 0.5f - xl);
-            const uint8_t *zrow4 = s_zBuf + ((y >> 2) * 64) * 64; // 64 tiles per row, 64 bytes each
-            const uint8_t *irow8 = s_idBuf + ((y >> 2) * 32) * 32; // 32 tiles per row, 32 bytes each
-            for (int x = x0; x < x1; x++, d += dStep) {
-                const uint8_t *zt = zrow4 + (x >> 2) * 64 + (y & 3) * 8 + (x & 3) * 2;
-                const uint32_t zb = ((uint32_t)zt[1] << 16) | ((uint32_t)zt[32] << 8) | zt[33];
-                const int idx = y * 256 + x;
-                const bool pass = d < (float)zb;
-                if (mask) {
-                    if (!pass) s_stencil[idx] = 1;
+            const uint8_t *zrow4 = s_zBuf + ((y >> 2) * 64) * 64 + (y & 3) * 8;
+            const int rowBase = y * 256;
+
+            const float dEnd = d + dStep * (float)(x1 - x0 - 1);
+            if (mask) {
+                uint8_t *stRow = s_stencil + rowBase;
+                if (d < 0.0f && dEnd < 0.0f) continue;
+                if (d >= 16777215.0f && dEnd >= 16777215.0f) {
+                    memset(stRow + x0, curGen, (size_t)(x1 - x0));
+                    if (x0 < stencilX0) stencilX0 = x0;
+                    if (x1 > stencilX1) stencilX1 = x1;
+                    if (y < stencilY0) stencilY0 = y;
+                    if (y + 1 > stencilY1) stencilY1 = y + 1;
                     continue;
                 }
-                if (!pass || !s_stencil[idx]) continue;
-                const uint32_t dstId = irow8[(x >> 3) * 32 + (y & 3) * 8 + (x & 7)] >> 2;
-                if (dstId == p->id || s_shadowId[idx] == p->id) continue;
-                s_shadowId[idx] = p->id;
-                uint32_t &px = fb[y * 512 + x];
-                const uint32_t c = px;
-                uint32_t r = c & 0x3F, g = (c >> 6) & 0x3F, b = (c >> 12) & 0x3F, a = (c >> 18) & 0x3F;
-                if (blendOn && a) {
-                    r = (sr * (sa + 1) + r * (63 - sa)) >> 6;
-                    g = (sg * (sa + 1) + g * (63 - sa)) >> 6;
-                    b = (sb * (sa + 1) + b * (63 - sa)) >> 6;
-                    if (sa > a) a = sa;
-                } else {
-                    r = sr; g = sg; b = sb; a = sa;
+                int32_t dFix = (int32_t)(d * 128.0f);
+                const int32_t dStepFix = (int32_t)(dStep * 128.0f);
+                int hitMin = x1, hitMax = x0;
+                int x = x0;
+                while (x < x1 && (x & 3)) {
+                    const uint8_t *zt = zrow4 + ((x >> 2) << 6) + ((x & 3) << 1);
+                    const int32_t zbFix = (int32_t)((((uint32_t)zt[1] << 16) | ((uint32_t)zt[32] << 8) | zt[33]) << 7);
+                    if (dFix >= zbFix) {
+                        stRow[x] = curGen;
+                        if (x < hitMin) hitMin = x;
+                        hitMax = x + 1;
+                    }
+                    x++;
+                    dFix += dStepFix;
                 }
-                px = BIT(26) | (a << 18) | (b << 12) | (g << 6) | r;
-                g_gx3dDbg[1]++;
+                const uint32_t *zTile = (const uint32_t*)(zrow4 + ((x >> 2) << 6));
+                for (; x + 4 <= x1; x += 4, zTile += 16) {
+                    const uint32_t hi01 = zTile[0], lo01 = zTile[8];
+                    const int32_t zb0 = (int32_t)(((hi01 & 0x00FF0000u) | (lo01 >> 16)) << 7);
+                    if (dFix >= zb0) { stRow[x] = curGen; if (x < hitMin) hitMin = x; hitMax = x + 1; }
+                    dFix += dStepFix;
+                    const int32_t zb1 = (int32_t)((((hi01 & 0x000000FFu) << 16) | (lo01 & 0xFFFFu)) << 7);
+                    if (dFix >= zb1) { stRow[x + 1] = curGen; if (x + 1 < hitMin) hitMin = x + 1; hitMax = x + 2; }
+                    dFix += dStepFix;
+                    const uint32_t hi23 = zTile[1], lo23 = zTile[9];
+                    const int32_t zb2 = (int32_t)(((hi23 & 0x00FF0000u) | (lo23 >> 16)) << 7);
+                    if (dFix >= zb2) { stRow[x + 2] = curGen; if (x + 2 < hitMin) hitMin = x + 2; hitMax = x + 3; }
+                    dFix += dStepFix;
+                    const int32_t zb3 = (int32_t)((((hi23 & 0x000000FFu) << 16) | (lo23 & 0xFFFFu)) << 7);
+                    if (dFix >= zb3) { stRow[x + 3] = curGen; if (x + 3 < hitMin) hitMin = x + 3; hitMax = x + 4; }
+                    dFix += dStepFix;
+                }
+                for (; x < x1; x++, dFix += dStepFix) {
+                    const uint8_t *zt = zrow4 + ((x >> 2) << 6) + ((x & 3) << 1);
+                    const int32_t zbFix = (int32_t)((((uint32_t)zt[1] << 16) | ((uint32_t)zt[32] << 8) | zt[33]) << 7);
+                    if (dFix >= zbFix) {
+                        stRow[x] = curGen;
+                        if (x < hitMin) hitMin = x;
+                        hitMax = x + 1;
+                    }
+                }
+                if (hitMin < hitMax) {
+                    if (hitMin < stencilX0) stencilX0 = hitMin;
+                    if (hitMax > stencilX1) stencilX1 = hitMax;
+                    if (y < stencilY0) stencilY0 = y;
+                    if (y + 1 > stencilY1) stencilY1 = y + 1;
+                }
+            } else {
+                const uint8_t *stRow = s_stencil + rowBase;
+                uint8_t *shRow = s_shadowId + rowBase;
+                const uint8_t *irow8 = s_idBuf + ((y >> 2) * 32) * 32 + (y & 3) * 8;
+                uint32_t *fbRow = fb + y * 512;
+                const uint8_t pid = p->id;
+                int32_t dFix = (int32_t)(d * 128.0f);
+                const int32_t dStepFix = (int32_t)(dStep * 128.0f);
+                bool wroteRow = false;
+                for (int x = x0; x < x1; x++, dFix += dStepFix) {
+                    if (stRow[x] != curGen) continue;
+                    const uint8_t *zt = zrow4 + ((x >> 2) << 6) + ((x & 3) << 1);
+                    const int32_t zbFix = (int32_t)((((uint32_t)zt[1] << 16) | ((uint32_t)zt[32] << 8) | zt[33]) << 7);
+                    if (dFix >= zbFix) continue;
+                    if (shRow[x] == pid) continue;
+                    const uint32_t dstId = irow8[((x >> 3) << 5) + (x & 7)] >> 2;
+                    if (dstId == pid) continue;
+                    shRow[x] = pid;
+                    uint32_t &px = fbRow[x];
+                    const uint32_t c = px;
+                    uint32_t r = c & 0x3F, g = (c >> 6) & 0x3F, b = (c >> 12) & 0x3F, a = (c >> 18) & 0x3F;
+                    if (blendOn && a) {
+                        r = (sr * (sa + 1) + r * (63 - sa)) >> 6;
+                        g = (sg * (sa + 1) + g * (63 - sa)) >> 6;
+                        b = (sb * (sa + 1) + b * (63 - sa)) >> 6;
+                        if (sa > a) a = sa;
+                    } else {
+                        r = sr; g = sg; b = sb; a = sa;
+                    }
+                    px = BIT(26) | (a << 18) | (b << 12) | (g << 6) | r;
+                    wroteRow = true;
+                    g_gx3dDbg[1]++;
+                }
+                if (wroteRow) dirtyRows[y >> 5] |= 1u << (y & 31);
             }
         }
         g_gx3dDbg[0]++;
     };
     for (int i = 0; i < polyCount && i < 2048; i++)
         one(&g3.polygonsOut[i], &g3.verticesOut[g3.polygonsOut[i].vertices]);
+    for (int w = 0; w < 6; w++) {
+        uint32_t m = dirtyRows[w];
+        while (m) {
+            const int bit = __builtin_ctz(m);
+            const int y = (w << 5) + bit;
+            memset(s_shadowId + y * 256, 0xFF, 256);
+            hwLineAlphaClass[y] = 2;
+            m &= m - 1u;
+        }
+    }
 #ifdef GX3D_FORCE_SHADOW
     {   // self-test: a mask far behind the scene and a half-black shadow in front, ID 5
         _Polygon q; q.mode = 3; q.size = 4; q.alpha = 0x20;
@@ -1154,7 +1301,7 @@ void Gpu3DRenderer::drawFrameGx() {
     // Fused pre-pass computes wBuf/wMin, indexed vertex offsets, and shadow polygon count together.
     bool wBuf = false;
     float wMin = 1.0f;
-    int shadowCount = 0;
+    int shadowMaskCount = 0, shadowDrawCount = 0;
 #if NOODS_V130_GX
     uint32_t vertexCount = 0;
 #endif
@@ -1169,11 +1316,16 @@ void Gpu3DRenderer::drawFrameGx() {
                 if (p->mode != 3 && p->size >= 3 && p->alpha != 0)
                     vertexCount += p->size;
 #endif
-                if (p->mode == 3 && p->size >= 3) shadowCount++;
+                if (p->mode == 3 && p->size >= 3) {
+                    if (p->id == 0) shadowMaskCount++;
+                    else if (p->alpha != 0) shadowDrawCount++;
+                }
             }
-            for (int j = 0; j < p->size; j++) {
-                const uint32_t w = (uint32_t)g3.verticesOut[p->vertices + j].w;
-                if (w && w < m) m = w;
+            if (p->wBuffer) {
+                for (int j = 0; j < p->size; j++) {
+                    const uint32_t w = (uint32_t)g3.verticesOut[p->vertices + j].w;
+                    if (w && w < m) m = w;
+                }
             }
         }
         if (m != 0xFFFFFFFFu) wMin = (float)m;
@@ -1194,31 +1346,86 @@ void Gpu3DRenderer::drawFrameGx() {
             _Polygon *p = &g3.polygonsOut[i];
             const int n = p->size, ti = texIdx[i];
             if (p->mode == 3 || n < 3 || p->alpha == 0) continue;
-            Vertex *vs[10];
-            for (int j = 0; j < n; ++j) vs[j] = &g3.verticesOut[p->vertices + j];
-            if (p->crossed && n >= 4) { Vertex *t = vs[2]; vs[2] = vs[3]; vs[3] = t; }
+            const Vertex *const baseV = &g3.verticesOut[p->vertices];
+            const bool crossed = p->crossed && n >= 4;
             const bool hasTex = ti >= 0;
             uint32_t wMax = 1;
             float fwMax = 1.0f, sScale = 0.0f, tScale = 0.0f;
             if (hasTex) {
                 for (int j = 0; j < n; ++j)
-                    if ((uint32_t)vs[j]->w > wMax) wMax = (uint32_t)vs[j]->w;
+                    if ((uint32_t)baseV[j].w > wMax) wMax = (uint32_t)baseV[j].w;
                 fwMax = (float)wMax;
                 sScale = inv16Size(p->sizeS);
                 tScale = inv16Size(p->sizeT);
             }
-            const uint8_t a8 = c6to8(p->alpha);
+            const uint32_t a8 = c6to8(p->alpha);
             const bool useWBuf = p->wBuffer;
             const bool isToon = (p->mode == 2);
 #if NOODS_GX_EDGE_EXPERIMENT
             // EXPERIMENT ONLY: outward bias of opaque polygon coverage. Not DS accurate.
             int sx = 0, sy = 0;
             const bool expCoverage = (disp3DCnt & (BIT(4) | BIT(5))) && p->alpha == 63 && p->textureFmt != 1 && p->textureFmt != 6 && !p->crossed;
-            if (expCoverage) for (int k = 0; k < n; ++k) { sx += vs[k]->x; sy += vs[k]->y; }
+            if (expCoverage) for (int k = 0; k < n; ++k) { sx += baseV[k].x; sy += baseV[k].y; }
 #endif
             GxVertex *outBase = &s_vertices[s_vertexBase[i]];
+            constexpr float kInv24 = 1.0f / 16777216.0f;
+            if (!useWBuf && !isToon && !crossed
+#if NOODS_GX_EDGE_EXPERIMENT
+                && !expCoverage
+#endif
+            ) {
+                if (hasTex) {
+                    for (int j = 0; j < n; ++j) {
+                        const Vertex *v = &baseV[j];
+                        float d = (float)(uint32_t)v->z * kInv24;
+                        if (d < 0.0f) d = 0.0f;
+                        if (d > 0.99998f) d = 0.99998f;
+                        const uint32_t vw = (uint32_t)v->w;
+                        const float q = (vw == wMax) ? 1.0f : (fwMax / (vw ? (float)vw : 1.0f));
+                        GxVertex &out = outBase[j];
+                        out.pos[0] = (float)v->x + GX3D_OFS_X;
+                        out.pos[1] = (float)v->y + GX3D_OFS_Y;
+                        out.pos[2] = -d;
+                        out.tex[0] = (float)v->s * sScale * q;
+                        out.tex[1] = (float)v->t * tScale * q;
+                        out.tex[2] = q;
+                        const uint32_t col = v->color;
+                        const uint32_t r8 = c6to8(col & 0x3Fu);
+                        const uint32_t g8 = c6to8((col >> 6) & 0x3Fu);
+                        const uint32_t b8 = c6to8((col >> 12) & 0x3Fu);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+                        *(uint32_t*)out.color = (r8 << 24) | (g8 << 16) | (b8 << 8) | a8;
+#else
+                        out.color[0] = (uint8_t)r8; out.color[1] = (uint8_t)g8; out.color[2] = (uint8_t)b8; out.color[3] = (uint8_t)a8;
+#endif
+                    }
+                } else {
+                    for (int j = 0; j < n; ++j) {
+                        const Vertex *v = &baseV[j];
+                        float d = (float)(uint32_t)v->z * kInv24;
+                        if (d < 0.0f) d = 0.0f;
+                        if (d > 0.99998f) d = 0.99998f;
+                        GxVertex &out = outBase[j];
+                        out.pos[0] = (float)v->x + GX3D_OFS_X;
+                        out.pos[1] = (float)v->y + GX3D_OFS_Y;
+                        out.pos[2] = -d;
+                        out.tex[0] = 0.0f; out.tex[1] = 0.0f; out.tex[2] = 1.0f;
+                        const uint32_t col = v->color;
+                        const uint32_t r8 = c6to8(col & 0x3Fu);
+                        const uint32_t g8 = c6to8((col >> 6) & 0x3Fu);
+                        const uint32_t b8 = c6to8((col >> 12) & 0x3Fu);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+                        *(uint32_t*)out.color = (r8 << 24) | (g8 << 16) | (b8 << 8) | a8;
+#else
+                        out.color[0] = (uint8_t)r8; out.color[1] = (uint8_t)g8; out.color[2] = (uint8_t)b8; out.color[3] = (uint8_t)a8;
+#endif
+                    }
+                }
+                continue;
+            }
             for (int j = 0; j < n; ++j) {
-                const Vertex *v = vs[j];
+                const int vj = (crossed && (j == 2 || j == 3)) ? (j ^ 1) : j;
+                const Vertex *v = &baseV[vj];
                 float d, q;
                 if (useWBuf) {
                     const float fw = v->w ? (float)(uint32_t)v->w : 1.0f;
@@ -1226,7 +1433,7 @@ void Gpu3DRenderer::drawFrameGx() {
                     d = 1.0f - wMin * invFw;
                     q = hasTex ? (fwMax * invFw) : 1.0f;
                 } else {
-                    d = (float)(uint32_t)v->z * (1.0f / 16777216.0f);
+                    d = (float)(uint32_t)v->z * kInv24;
                     if (hasTex) {
                         const uint32_t vw = (uint32_t)v->w;
                         q = (vw == wMax) ? 1.0f : (fwMax / (vw ? (float)vw : 1.0f));
@@ -1237,7 +1444,7 @@ void Gpu3DRenderer::drawFrameGx() {
                 if (d < 0.0f) d = 0.0f;
                 if (d > 0.99998f) d = 0.99998f;
                 uint32_t col = v->color;
-                if (isToon) col = rgba5ToRgba6(toonTable[(col & 0x3F) / 2]);
+                if (__builtin_expect(isToon, 0)) col = rgba5ToRgba6(toonTable[(col & 0x3F) / 2]);
                 GxVertex &out = outBase[j];
                 out.pos[0] = (float)v->x + GX3D_OFS_X;
                 out.pos[1] = (float)v->y + GX3D_OFS_Y;
@@ -1257,18 +1464,26 @@ void Gpu3DRenderer::drawFrameGx() {
                 } else {
                     out.tex[0] = 0.0f; out.tex[1] = 0.0f; out.tex[2] = 1.0f;
                 }
-                out.color[0] = c6to8(col & 0x3F);
-                out.color[1] = c6to8((col >> 6) & 0x3F);
-                out.color[2] = c6to8((col >> 12) & 0x3F);
-                out.color[3] = a8;
+                const uint32_t r8 = c6to8(col & 0x3Fu);
+                const uint32_t g8 = c6to8((col >> 6) & 0x3Fu);
+                const uint32_t b8 = c6to8((col >> 12) & 0x3Fu);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+                *(uint32_t*)out.color = (r8 << 24) | (g8 << 16) | (b8 << 8) | a8;
+#else
+                out.color[0] = (uint8_t)r8;
+                out.color[1] = (uint8_t)g8;
+                out.color[2] = (uint8_t)b8;
+                out.color[3] = (uint8_t)a8;
+#endif
             }
         }
         DCFlushRange(s_vertices, (vertexCount * sizeof(GxVertex) + 31u) & ~31u);
     }
 #endif
 #ifdef GX3D_FORCE_SHADOW
-    shadowCount++;
+    shadowMaskCount++; shadowDrawCount++;
 #endif
+    const int shadowCount = (shadowMaskCount && shadowDrawCount) ? (shadowMaskCount + shadowDrawCount) : 0;
     if (shadowCount) {
         if (!s_idBuf) s_idBuf = (uint8_t*)memalign(32, 256 * 192);
         if (!s_zBuf) s_zBuf = (uint8_t*)memalign(32, 256 * 192 * 4);
@@ -1954,7 +2169,6 @@ void Gpu3DRenderer::drawFrameGx() {
 
     if (doShadows) {
         gxDrawShadows();
-        memset(hwLineAlphaClass, 2, sizeof(hwLineAlphaClass));
     }
 
     PPCIrqState st = PPCIrqLockByMsr();

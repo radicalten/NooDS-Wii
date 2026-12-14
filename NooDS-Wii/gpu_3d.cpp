@@ -32,7 +32,7 @@ uint32_t g_gxNormalMathStats[4]; // eligible, fallback, checked, mismatches
 
 Matrix Matrix::operator*(Matrix &mtx) {
     // Multiply 2 matrices
-    Matrix result;
+    Matrix result(G3dNoInit{});
     for (int y = 0; y < 4; y++) {
         const int64_t d0 = data[y * 4 + 0];
         const int64_t d1 = data[y * 4 + 1];
@@ -47,7 +47,7 @@ Matrix Matrix::operator*(Matrix &mtx) {
 }
 
 static inline Matrix multScale(const uint32_t *params, const Matrix &m) {
-    Matrix r;
+    Matrix r(G3dNoInit{});
     const int64_t sx = (int32_t)params[0];
     const int64_t sy = (int32_t)params[1];
     const int64_t sz = (int32_t)params[2];
@@ -61,7 +61,7 @@ static inline Matrix multScale(const uint32_t *params, const Matrix &m) {
 }
 
 static inline Matrix multTrans(const uint32_t *params, const Matrix &m) {
-    Matrix r;
+    Matrix r(G3dNoInit{});
     const int64_t tx = (int32_t)params[0];
     const int64_t ty = (int32_t)params[1];
     const int64_t tz = (int32_t)params[2];
@@ -75,7 +75,7 @@ static inline Matrix multTrans(const uint32_t *params, const Matrix &m) {
 }
 
 static inline Matrix mult33(const uint32_t *params, const Matrix &m) {
-    Matrix r;
+    Matrix r(G3dNoInit{});
     for (int y = 0; y < 3; y++) {
         const int64_t p0 = (int32_t)params[y * 3 + 0];
         const int64_t p1 = (int32_t)params[y * 3 + 1];
@@ -91,7 +91,7 @@ static inline Matrix mult33(const uint32_t *params, const Matrix &m) {
 }
 
 static inline Matrix mult43(const uint32_t *params, const Matrix &m) {
-    Matrix r;
+    Matrix r(G3dNoInit{});
     for (int y = 0; y < 3; y++) {
         const int64_t p0 = (int32_t)params[y * 3 + 0];
         const int64_t p1 = (int32_t)params[y * 3 + 1];
@@ -256,6 +256,7 @@ void Gpu3D::loadState(FILE *file) {
     fread(lightVector, sizeof(Vector), sizeof(lightVector) / sizeof(Vector), file);
     fread(halfVector, sizeof(Vector), sizeof(halfVector) / sizeof(Vector), file);
     fread(lightColor, 4, sizeof(lightColor) / 4, file);
+    lightCacheDirty = true;
     fread(shininess, 1, sizeof(shininess), file);
     fread(viewport, 2, sizeof(viewport) / 2, file);
     fread(viewportNext, 2, sizeof(viewportNext) / 2, file);
@@ -298,7 +299,7 @@ Vertex Gpu3D::intersection(Vertex *vtx1, Vertex *vtx2, int32_t val1, int32_t val
     if (denom == 0) return *vtx1;
 
     // Interpolate the vertex coordinates (skip divisions when endpoints match)
-    Vertex vertex;
+    Vertex vertex(G3dNoInit{});
     vertex.x = (vtx1->x == vtx2->x) ? vtx1->x : (int32_t)(((d2 * vtx1->x) - (d1 * vtx2->x)) / denom);
     vertex.y = (vtx1->y == vtx2->y) ? vtx1->y : (int32_t)(((d2 * vtx1->y) - (d1 * vtx2->y)) / denom);
     vertex.z = (vtx1->z == vtx2->z) ? vtx1->z : (int32_t)(((d2 * vtx1->z) - (d1 * vtx2->z)) / denom);
@@ -370,7 +371,8 @@ bool Gpu3D::clipPolygon(Vertex *unclipped, Vertex *clipped, uint8_t *size) {
 
     // Ping-pong buffers without per-plane memcpy, skipping planes with no out-of-bounds vertices
     bool clip = false;
-    Vertex scratch[10];
+    struct VSlot { Vertex v; VSlot(): v(G3dNoInit{}) {} } scratchSlots[10];
+    Vertex *const scratch = &scratchSlots[0].v;
     Vertex *src = unclipped;
     Vertex *dst = clipped;
     int curSize = *size;
@@ -429,10 +431,9 @@ void Gpu3D::runCommands() {
     uint32_t fCount = fifo.count;
     uint32_t pSize = pipeSize;
 
+    Entry entry = fBuf[fHead];
+    int count = paramCounts[entry.command];
     while (cycles < GPU3D_BATCH) {
-        // Fetch the next geometry command
-        const Entry entry = fBuf[fHead];
-        int count = paramCounts[entry.command];
 
         // If the command has multiple parameters, fetch them all
         if (count <= 1) {
@@ -455,7 +456,7 @@ void Gpu3D::runCommands() {
 
         // Execute the geometry command
         switch (entry.command) {
-            case 0x10: mtxModeCmd(entry.param); break; // MTX_MODE
+            case 0x10: matrixMode = entry.param & 3u; break; // MTX_MODE
             case 0x11: mtxPushCmd(); break; // MTX_PUSH
             case 0x12: mtxPopCmd(entry.param); break; // MTX_POP
             case 0x13: mtxStoreCmd(entry.param); break; // MTX_STORE
@@ -477,9 +478,9 @@ void Gpu3D::runCommands() {
             case 0x26: vtxXZCmd(entry.param); break; // VTX_XZ
             case 0x27: vtxYZCmd(entry.param); break; // VTX_YZ
             case 0x28: vtxDiffCmd(entry.param); break; // VTX_DIFF
-            case 0x29: polygonAttrCmd(entry.param); break; // POLYGON_ATTR
+            case 0x29: polygonAttr = entry.param; break; // POLYGON_ATTR
             case 0x2A: texImageParamCmd(entry.param); break; // TEXIMAGE_PARAM
-            case 0x2B: plttBaseCmd(entry.param); break; // PLTT_BASE
+            case 0x2B: savedPolygon.paletteAddr = entry.param & 0x00001FFFu; break; // PLTT_BASE
             case 0x30: difAmbCmd(entry.param); break; // DIF_AMB
             case 0x31: speEmiCmd(entry.param); break; // SPE_EMI
             case 0x32: lightVectorCmd(entry.param); break; // LIGHT_VECTOR
@@ -506,7 +507,11 @@ void Gpu3D::runCommands() {
 
         // End a batch early if there aren't enough parameters
         cycles += 2;
-        if (fCount == 0 || fCount < paramCounts[fBuf[fHead].command])
+        if (fCount == 0)
+            break;
+        entry = fBuf[fHead];
+        count = paramCounts[entry.command];
+        if (fCount < (uint32_t)count)
             break;
     }
     fifo.head = fHead;
@@ -554,17 +559,29 @@ void Gpu3D::processVertices() {
     // Normalize and scale new vertices to the viewport
     // X coordinates are 9-bit and Y coordinates are 8-bit; invalid viewports can cause wraparound
     // Z coordinates (and depth values in general) are 24-bit
+    const int32_t wi = (int32_t)w, hi = (int32_t)h;
+    const double dwScale = (double)w, dhScale = (double)h;
     for (int i = processCount; i < vertexCountIn; i++) {
-        // v1.110: the three 64-bit divisions per vertex are done in double precision when
-        // every input is small enough for that to be exact (numerator below 2^53, result
-        // truncated toward zero exactly as the integer division does).
+        const int32_t vx = verticesIn[i].x, vy = verticesIn[i].y, vz = verticesIn[i].z, vw = verticesIn[i].w;
+        // Exact 32-bit integer fast path (zero int<->FP stack transfers on PowerPC):
+        // |vx|,|vy|,|vw| < 2^20 => |vx+vw|*w < 2^30 < INT32_MAX, |vw*2| < 2^21;
+        // |vz| < 2^17 => |vz*16384| < 2^31.
+        if (__builtin_expect(vw != 0 &&
+            (((uint32_t)(vx + 0xFFFFF) | (uint32_t)(vy + 0xFFFFF) | (uint32_t)(vw + 0xFFFFF)) < 0x1FFFFFu) &&
+            ((uint32_t)(vz + 0x1FFFF) < 0x3FFFFu), 1)) {
+            const int32_t vw2 = vw * 2;
+            verticesIn[i].x = (((vx + vw) * wi) / vw2 + x) & xMask;
+            verticesIn[i].y = (((vw - vy) * hi) / vw2 + y) & yMask;
+            verticesIn[i].z = (int32_t)(((uint32_t)(((int32_t)((uint32_t)vz << 14) / vw) + 0x3FFF)) << 9);
+            continue;
+        }
+        // v1.110: double precision exact path when every input fits within 2^28
         {
-            const int32_t vx = verticesIn[i].x, vy = verticesIn[i].y, vz = verticesIn[i].z, vw = verticesIn[i].w;
             const int32_t lim = 1 << 28;
             if (vw != 0 && vw > -lim && vw < lim && vx > -lim && vx < lim && vy > -lim && vy < lim && vz > -lim && vz < lim) {
                 const double den = (double)(vw * 2), dw = (double)vw;
-                const double rx = (double)(vx + vw) * (double)w / den;
-                const double ry = (double)(vw - vy) * (double)h / den;
+                const double rx = (double)(vx + vw) * dwScale / den;
+                const double ry = (double)(vw - vy) * dhScale / den;
                 const double rz = (double)vz * 16384.0 / dw;
                 if (rx > -2.0e9 && rx < 2.0e9 && ry > -2.0e9 && ry < 2.0e9 && rz > -4.0e6 && rz < 4.0e6) {
                     verticesIn[i].x = ((int32_t)rx + x) & xMask;
@@ -700,10 +717,10 @@ void Gpu3D::addVertex() {
 
     // Move to the next polygon if one has been completed
     switch (polygonType) {
-        case 0: if (vertexCount % 3 == 0) addPolygon(); break; // Separate triangles
-        case 1: if (vertexCount % 4 == 0) addPolygon(); break; // Separate quads
+        case 0: if (vertexCount == 3) { addPolygon(); vertexCount = 0; } break; // Separate triangles
+        case 1: if (vertexCount == 4) { addPolygon(); vertexCount = 0; } break; // Separate quads
         case 2: if (vertexCount >= 3) addPolygon(); break; // Triangle strips
-        case 3: if (vertexCount >= 4 && vertexCount % 2 == 0) addPolygon(); break; // Quad strips
+        case 3: if (vertexCount >= 4 && (vertexCount & 1) == 0) addPolygon(); break; // Quad strips
     }
 }
 
@@ -714,10 +731,11 @@ void Gpu3D::addPolygon() {
     savedPolygon.size = size;
     savedPolygon.vertices = vertexCountIn - size;
 
-    // Avoid copying unclipped vertices unless quad-strip reordering or clipping needs them
-    Vertex unclippedBuf[4];
+    // Avoid zero-initializing or copying unclipped vertices unless quad-strip reordering needs them
+    struct VSlot { Vertex v; VSlot(): v(G3dNoInit{}) {} } unclippedSlots[4];
     Vertex *unclipped;
     if (polygonType == 3) {
+        Vertex *unclippedBuf = &unclippedSlots[0].v;
         unclippedBuf[0] = verticesIn[savedPolygon.vertices + 0];
         unclippedBuf[1] = verticesIn[savedPolygon.vertices + 1];
         unclippedBuf[2] = verticesIn[savedPolygon.vertices + 3];
@@ -749,12 +767,16 @@ void Gpu3D::addPolygon() {
         int64_t xc = y1 * w2 - w1 * y2;
         int64_t yc = w1 * x2 - x1 * w2;
         int64_t wc = x1 * y2 - y1 * x2;
-        while (xc != (int32_t)xc || yc != (int32_t)yc || wc != (int32_t)wc) {
-            xc >>= 4;
-            yc >>= 4;
-            wc >>= 4;
+        // Single-step exact 4-bit alignment to int32_t (identical to while-loop >> 4)
+        const uint64_t hi = (uint64_t)(xc ^ (xc >> 63)) | (uint64_t)(yc ^ (yc >> 63)) | (uint64_t)(wc ^ (wc >> 63));
+        const uint32_t top = (uint32_t)(hi >> 31);
+        if (top) {
+            const int shift = ((32 - __builtin_clz(top)) + 3) & ~3;
+            xc >>= shift;
+            yc >>= shift;
+            wc >>= shift;
         }
-        dot = xc * unclipped[0].x + yc * unclipped[0].y + wc * unclipped[0].w;
+        dot = (int64_t)(int32_t)xc * unclipped[0].x + (int64_t)(int32_t)yc * unclipped[0].y + (int64_t)(int32_t)wc * unclipped[0].w;
     }
 
     // Separate from vertex store order, the renderer needs to know the raw polygon orientation to calculate edges
@@ -767,10 +789,30 @@ void Gpu3D::addPolygon() {
         clockwise = !clockwise;
     }
 
-    // Check if the polygon should be culled, and clip it if not
-    Vertex clipped[10];
+    // Check if the polygon should be culled, and inline the 6-plane outcode check
+    // before invoking clipPolygon() (skips ~88.6% of clipPolygon calls and stack work)
+    VSlot clippedSlots[10];
+    Vertex *const clipped = &clippedSlots[0].v;
     bool cull = (!renderFront && dot > 0) || (!renderBack && dot < 0);
-    bool clip = cull ? false : clipPolygon(unclipped, clipped, &savedPolygon.size);
+    bool clip = false;
+    if (!cull) {
+        bool allInside = true;
+        for (int j = 0; j < size; j++) {
+            const Vertex &v = unclipped[j];
+            const int32_t w = v.w;
+            const uint32_t w2 = (uint32_t)w << 1;
+            if (w < 0 || w >= 0x40000000 ||
+                (uint32_t)(v.x + w) > w2 ||
+                (uint32_t)(v.y + w) > w2 ||
+                (uint32_t)(v.z + w) > w2) {
+                allInside = false;
+                break;
+            }
+        }
+        if (__builtin_expect(!allInside, 0)) {
+            clip = clipPolygon(unclipped, clipped, &savedPolygon.size);
+        }
+    }
 
     // Discard polygons that should be culled or are outside of the view area
     if (cull || savedPolygon.size == 0) {
@@ -1275,30 +1317,38 @@ void Gpu3D::colorCmd(uint32_t param) {
     savedVertex.color = rgb5ToRgb6(param);
 }
 
+void Gpu3D::rebuildLightCache() {
+    emiR = (emissionColor >> 0) & 0x3F;
+    emiG = (emissionColor >> 6) & 0x3F;
+    emiB = (emissionColor >> 12) & 0x3F;
+    const int32_t specR = (specularColor >> 0) & 0x3F, specG = (specularColor >> 6) & 0x3F, specB = (specularColor >> 12) & 0x3F;
+    const int32_t diffR = (diffuseColor >> 0) & 0x3F,  diffG = (diffuseColor >> 6) & 0x3F,  diffB = (diffuseColor >> 12) & 0x3F;
+    const int32_t ambR  = (ambientColor >> 0) & 0x3F,  ambG  = (ambientColor >> 6) & 0x3F,  ambB  = (ambientColor >> 12) & 0x3F;
+    for (int i = 0; i < 4; i++) {
+        const uint32_t lc = lightColor[i];
+        const int32_t lr = (lc >> 0) & 0x3F;
+        const int32_t lg = (lc >> 6) & 0x3F;
+        const int32_t lb = (lc >> 12) & 0x3F;
+        specLR[i] = specR * lr; specLG[i] = specG * lg; specLB[i] = specB * lb;
+        diffLR[i] = diffR * lr; diffLG[i] = diffG * lg; diffLB[i] = diffB * lb;
+        ambLR[i]  = (ambR * lr) >> 6; ambLG[i] = (ambG * lg) >> 6; ambLB[i] = (ambB * lb) >> 6;
+    }
+    lightCacheDirty = false;
+}
+
 void Gpu3D::normalCmd(uint32_t param) {
-    // Get the normal vector
-    Vertex normalVector;
-    normalVector.x = ((int16_t)((param & 0x000003FF) << 6)) >> 3;
-    normalVector.y = ((int16_t)((param & 0x000FFC00) >> 4)) >> 3;
-    normalVector.z = ((int16_t)((param & 0x3FF00000) >> 14)) >> 3;
+    // Get the normal vector directly into registers
+    int32_t ix = ((int16_t)((param & 0x000003FFu) << 6)) >> 3;
+    int32_t iy = ((int16_t)((param & 0x000FFC00u) >> 4)) >> 3;
+    int32_t iz = ((int16_t)((param & 0x3FF00000u) >> 14)) >> 3;
 
     // Transform the texture coordinates
-    if (textureCoordMode == 2) {
-        // Get the normal vector as a vertex
-        Vertex vertex = normalVector;
-        vertex.w = 1 << 12;
-
-        // Get the texture matrix with the texture coordinates
-        Matrix matrix = texture;
-        matrix.data[12] = s << 12;
-        matrix.data[13] = t << 12;
-
-        // Multiply the vertex with the matrix
-        vertex = vertex * matrix;
-
-        // Save the transformed coordinates
-        savedVertex.s = vertex.x >> 12;
-        savedVertex.t = vertex.y >> 12;
+    if (__builtin_expect(textureCoordMode == 2, 0)) {
+        const int32_t *tm = texture.data;
+        const int32_t rx = (int32_t)((((int64_t)ix * tm[0] + (int64_t)iy * tm[4] + (int64_t)iz * tm[8]) >> 12) + ((int32_t)s << 12));
+        const int32_t ry = (int32_t)((((int64_t)ix * tm[1] + (int64_t)iy * tm[5] + (int64_t)iz * tm[9]) >> 12) + ((int32_t)t << 12));
+        savedVertex.s = rx >> 12;
+        savedVertex.t = ry >> 12;
     }
 
     // Set the base vertex color; if no lights are enabled, skip the normal transform and lighting loop
@@ -1307,64 +1357,41 @@ void Gpu3D::normalCmd(uint32_t param) {
         return;
     }
 
-    // Input components are in [-4096, 4088], w=0. If all nine used
-    // coefficients have magnitude < 131072, every three-product sum fits in
-    // signed 32 bits (3*4096*131071 < INT32_MAX). The reference's fourth
-    // component is unused by all subsequent lighting calculations.
+    // Transform normal by directional matrix (32-bit exact when directionSmall)
+    int32_t nx, ny, nz;
+    const int32_t *m = direction.data;
 #if NOODS_GX_NORMAL_MATH
-    if (directionSmall == 2) {
+    if (__builtin_expect(directionSmall == 2, 0)) {
         directionSmall = 1;
         for (int row = 0; row < 3; ++row)
             for (int col = 0; col < 3; ++col) {
-                const int32_t v = direction.data[row * 4 + col];
+                const int32_t v = m[row * 4 + col];
                 if (v <= -131072 || v >= 131072) directionSmall = 0;
             }
     }
-    if (directionSmall) {
-#if NOODS_GX_NORMAL_VERIFY
-        const Vertex reference = normalVector * direction;
-        ++g_gxNormalMathStats[0];
+    if (__builtin_expect(directionSmall != 0, 1)) {
+        nx = (ix * m[0] + iy * m[4] + iz * m[8]) >> 12;
+        ny = (ix * m[1] + iy * m[5] + iz * m[9]) >> 12;
+        nz = (ix * m[2] + iy * m[6] + iz * m[10]) >> 12;
+    } else
 #endif
-        const int32_t x = normalVector.x, y = normalVector.y, z = normalVector.z;
-        const int32_t *m = direction.data;
-        normalVector.x = (x * m[0] + y * m[4] + z * m[8]) >> 12;
-        normalVector.y = (x * m[1] + y * m[5] + z * m[9]) >> 12;
-        normalVector.z = (x * m[2] + y * m[6] + z * m[10]) >> 12;
-#if NOODS_GX_NORMAL_VERIFY
-        ++g_gxNormalMathStats[2];
-        if (normalVector.x != reference.x || normalVector.y != reference.y || normalVector.z != reference.z) ++g_gxNormalMathStats[3];
-#endif
-    } else {
-#if NOODS_GX_NORMAL_VERIFY
-        ++g_gxNormalMathStats[1];
-#endif
-        normalVector = normalVector * direction;
+    {
+        nx = (int32_t)(((int64_t)ix * m[0] + (int64_t)iy * m[4] + (int64_t)iz * m[8]) >> 12);
+        ny = (int32_t)(((int64_t)ix * m[1] + (int64_t)iy * m[5] + (int64_t)iz * m[9]) >> 12);
+        nz = (int32_t)(((int64_t)ix * m[2] + (int64_t)iy * m[6] + (int64_t)iz * m[10]) >> 12);
     }
-#else
-    normalVector = normalVector * direction;
-#endif
 
-    // Calculate the vertex color, keeping RGB in registers across lights
-    int r = (emissionColor >> 0) & 0x3F;
-    int g = (emissionColor >> 6) & 0x3F;
-    int b = (emissionColor >> 12) & 0x3F;
+    if (__builtin_expect(lightCacheDirty, 0))
+        rebuildLightCache();
 
+    int32_t r = emiR, g = emiG, b = emiB;
     const bool hasSpec = (specularColor != 0);
     const bool hasDiff = (diffuseColor != 0);
     const bool hasAmb  = (ambientColor != 0);
-    const int specR = (specularColor >> 0) & 0x3F, specG = (specularColor >> 6) & 0x3F, specB = (specularColor >> 12) & 0x3F;
-    const int diffR = (diffuseColor >> 0) & 0x3F,  diffG = (diffuseColor >> 6) & 0x3F,  diffB = (diffuseColor >> 12) & 0x3F;
-    const int ambR  = (ambientColor >> 0) & 0x3F,  ambG  = (ambientColor >> 6) & 0x3F,  ambB  = (ambientColor >> 12) & 0x3F;
-
-    const int32_t nx = normalVector.x, ny = normalVector.y, nz = normalVector.z;
     const bool normSmall = (((uint32_t)(nx + 0x20000) | (uint32_t)(ny + 0x20000) | (uint32_t)(nz + 0x20000)) < 0x40000u);
 
     for (uint8_t lmask = enabledLights; lmask; lmask &= (uint8_t)(lmask - 1)) {
         const int i = __builtin_ctz((unsigned)lmask);
-        const uint32_t lc = lightColor[i];
-        const int lr = (lc >> 0) & 0x3F;
-        const int lg = (lc >> 6) & 0x3F;
-        const int lb = (lc >> 12) & 0x3F;
 
         if (hasSpec) {
             const Vector &hv = halfVector[i];
@@ -1376,15 +1403,15 @@ void Gpu3D::normalCmd(uint32_t param) {
                 shininessLevel = (shininessLevel * shininessLevel) >> 12;
                 if (shininessEnabled) shininessLevel = shininess[shininessLevel >> 5] << 4;
                 if (shininessLevel) {
-                    r += (specR * lr * shininessLevel) >> 18;
-                    g += (specG * lg * shininessLevel) >> 18;
-                    b += (specB * lb * shininessLevel) >> 18;
+                    r += (specLR[i] * shininessLevel) >> 18;
+                    g += (specLG[i] * shininessLevel) >> 18;
+                    b += (specLB[i] * shininessLevel) >> 18;
                 }
             } else if (shininessEnabled && shininess[0]) {
                 const int s0 = shininess[0] << 4;
-                r += (specR * lr * s0) >> 18;
-                g += (specG * lg * s0) >> 18;
-                b += (specB * lb * s0) >> 18;
+                r += (specLR[i] * s0) >> 18;
+                g += (specLG[i] * s0) >> 18;
+                b += (specLB[i] * s0) >> 18;
             }
         }
 
@@ -1395,16 +1422,16 @@ void Gpu3D::normalCmd(uint32_t param) {
                 : -(int)(((int64_t)lv.x * nx + (int64_t)lv.y * ny + (int64_t)lv.z * nz) >> 12);
             if (diffuseLevel > 0) {
                 if (diffuseLevel > (1 << 12)) diffuseLevel = (1 << 12);
-                r += (diffR * lr * diffuseLevel) >> 18;
-                g += (diffG * lg * diffuseLevel) >> 18;
-                b += (diffB * lb * diffuseLevel) >> 18;
+                r += (diffLR[i] * diffuseLevel) >> 18;
+                g += (diffLG[i] * diffuseLevel) >> 18;
+                b += (diffLB[i] * diffuseLevel) >> 18;
             }
         }
 
         if (hasAmb) {
-            r += (ambR * lr) >> 6;
-            g += (ambG * lg) >> 6;
-            b += (ambB * lb) >> 6;
+            r += ambLR[i];
+            g += ambLG[i];
+            b += ambLB[i];
         }
 
         if (r > 0x3F) r = 0x3F;
@@ -1512,6 +1539,7 @@ void Gpu3D::difAmbCmd(uint32_t param) {
     // Set the diffuse and ambient reflection colors
     diffuseColor = rgb5ToRgb6(param >> 0);
     ambientColor = rgb5ToRgb6(param >> 16);
+    lightCacheDirty = true;
 
     // Directly set the vertex color
     if (param & BIT(15))
@@ -1522,6 +1550,7 @@ void Gpu3D::speEmiCmd(uint32_t param) {
     // Set the specular reflection and emission colors
     specularColor = rgb5ToRgb6(param >> 0);
     emissionColor = rgb5ToRgb6(param >> 16);
+    lightCacheDirty = true;
 
     // Set the shininess table toggle
     shininessEnabled = param & BIT(15);
@@ -1545,6 +1574,7 @@ void Gpu3D::lightVectorCmd(uint32_t param) {
 void Gpu3D::lightColorCmd(uint32_t param) {
     // Set one of the light colors
     lightColor[param >> 30] = rgb5ToRgb6(param);
+    lightCacheDirty = true;
 }
 
 void Gpu3D::shininessCmd(const uint32_t *params) {
