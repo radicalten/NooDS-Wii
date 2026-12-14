@@ -42,28 +42,39 @@ struct Entry {
     Entry(uint8_t command, uint32_t param): command(command), param(param) {}
 };
 
+struct G3dNoInit {};
+
 struct Matrix {
-    int32_t data[4 * 4] = {
-        1 << 12, 0 << 12, 0 << 12, 0 << 12,
-        0 << 12, 1 << 12, 0 << 12, 0 << 12,
-        0 << 12, 0 << 12, 1 << 12, 0 << 12,
-        0 << 12, 0 << 12, 0 << 12, 1 << 12
-    };
+    int32_t data[4 * 4];
+
+    Matrix() {
+        data[0] = 1 << 12; data[1] = 0; data[2] = 0; data[3] = 0;
+        data[4] = 0; data[5] = 1 << 12; data[6] = 0; data[7] = 0;
+        data[8] = 0; data[9] = 0; data[10] = 1 << 12; data[11] = 0;
+        data[12] = 0; data[13] = 0; data[14] = 0; data[15] = 1 << 12;
+    }
+    explicit Matrix(G3dNoInit) {}
 
     Matrix operator*(Matrix &mtx);
 };
 
 struct Vector {
-    int32_t x = 0, y = 0, z = 0;
+    int32_t x, y, z;
+
+    Vector(): x(0), y(0), z(0) {}
+    explicit Vector(G3dNoInit) {}
 
     int32_t operator*(Vector &vtr);
     Vector operator*(Matrix &mtx);
 };
 
 struct Vertex: Vector {
-    int32_t w = 0;
-    int16_t s = 0, t = 0;
-    uint32_t color = 0;
+    int32_t w;
+    int16_t s, t;
+    uint32_t color;
+
+    Vertex(): Vector(), w(0), s(0), t(0), color(0) {}
+    explicit Vertex(G3dNoInit): Vector(G3dNoInit{}) {}
 
     Vertex operator*(Matrix &mtx);
 };
@@ -243,6 +254,12 @@ private:
     Vector lightVector[4], halfVector[4];
     uint32_t lightColor[4] = {};
     uint8_t shininess[128] = {};
+    bool lightCacheDirty = true;
+    int32_t emiR = 0, emiG = 0, emiB = 0;
+    int32_t specLR[4] = {}, specLG[4] = {}, specLB[4] = {};
+    int32_t diffLR[4] = {}, diffLG[4] = {}, diffLB[4] = {};
+    int32_t ambLR[4] = {}, ambLG[4] = {}, ambLB[4] = {};
+    void rebuildLightCache();
 
     uint16_t viewport[4] = { 0, 0, 256, 192 };
     uint16_t viewportNext[4] = { 0, 0, 256, 192 };
