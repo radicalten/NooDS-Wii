@@ -1359,18 +1359,40 @@ static sptr EmulatorThreadMain(void* /*arg*/) {
             uint32_t *const frameTarget = directFrame ? emuBuffer : tempBuffer;
             bool gotFrame;
             if (texFrame) {
+                struct TexSlotGen { void *buf; uint32_t topGen; uint32_t botGen; };
+                static TexSlotGen s_texSlots[3] = {};
+                static Core *s_texLastCore = nullptr;
+                if (s_texLastCore != ndsCore) {
+                    memset(s_texSlots, 0, sizeof(s_texSlots));
+                    s_texLastCore = ndsCore;
+                }
+                TexSlotGen *slot = nullptr;
+                for (int si = 0; si < 3; si++) {
+                    if (s_texSlots[si].buf == emuBuffer) { slot = &s_texSlots[si]; break; }
+                }
+                if (!slot) {
+                    for (int si = 0; si < 3; si++) {
+                        if (!s_texSlots[si].buf) { slot = &s_texSlots[si]; slot->buf = emuBuffer; break; }
+                    }
+                    if (!slot) { slot = &s_texSlots[0]; slot->buf = emuBuffer; slot->topGen = 0; slot->botGen = 0; }
+                }
                 uint8_t *const tTop = (uint8_t*)emuBuffer;
                 uint8_t *const tBot = (uint8_t*)(emuBuffer + NDS_SCREEN_WIDTH * NDS_SCREEN_HEIGHT);
-                gotFrame = ndsCore->gpu.getFrameTex565(tTop, tBot);
+                bool topDirty = true, botDirty = true;
+                gotFrame = ndsCore->gpu.getFrameTex565(tTop, tBot, &slot->topGen, &slot->botGen, &topDirty, &botDirty);
                 if (gotFrame) {
-                    // one bit that changes every frame, so a texture cache keyed on content
-                    // (Dolphin) never mistakes a new frame for the old one
+                    // one bit that changes when a screen updates, so a texture cache keyed on
+                    // content (Dolphin) never mistakes a new frame for the old one
                     static uint8_t gen = 0;
                     gen++;
-                    tTop[1] = (tTop[1] & ~1) | (gen & 1);
-                    tBot[1] = (tBot[1] & ~1) | (gen & 1);
-                    DCFlushRange(tTop, NDS_SCREEN_WIDTH * NDS_SCREEN_HEIGHT * 2);
-                    DCFlushRange(tBot, NDS_SCREEN_WIDTH * NDS_SCREEN_HEIGHT * 2);
+                    if (topDirty) {
+                        tTop[1] = (tTop[1] & ~1) | (gen & 1);
+                        DCFlushRange(tTop, NDS_SCREEN_WIDTH * NDS_SCREEN_HEIGHT * 2);
+                    }
+                    if (botDirty) {
+                        tBot[1] = (tBot[1] & ~1) | (gen & 1);
+                        DCFlushRange(tBot, NDS_SCREEN_WIDTH * NDS_SCREEN_HEIGHT * 2);
+                    }
                 }
             } else {
                 gotFrame = ndsCore->gpu.getFrame(frameTarget, ndsCore->gbaMode);

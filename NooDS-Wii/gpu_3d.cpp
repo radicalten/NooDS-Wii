@@ -384,23 +384,30 @@ bool Gpu3D::clipPolygon(Vertex *unclipped, Vertex *clipped, uint8_t *size) {
 void Gpu3D::runCommands() {
     // Run a batch of geometry commands
     uint32_t cycles = 0;
+    uint32_t params[32];
+    Entry *const fBuf = fifo.buf;
+    const uint32_t fMask = fifo.cap - 1u;
+    uint32_t fHead = fifo.head;
+    uint32_t fCount = fifo.count;
+    uint32_t pSize = pipeSize;
+
     while (cycles < GPU3D_BATCH) {
         // Fetch the next geometry command
-        Entry entry = fifo.front();
+        const Entry entry = fBuf[fHead];
         int count = paramCounts[entry.command];
-        // v1.117: parameters go into a small array on the stack (no command has more than 32)
-        uint32_t params[32];
 
         // If the command has multiple parameters, fetch them all
         if (count > 1) {
             for (int i = 0; i < count; i++) {
-                params[i] = fifo[i].param;
+                params[i] = fBuf[(fHead + (uint32_t)i) & fMask].param;
             }
-            fifo.pop_front_n(count);
+            fHead = (fHead + (uint32_t)count) & fMask;
+            fCount -= (uint32_t)count;
         }
         else {
             count = 1;
-            fifo.pop_front();
+            fHead = (fHead + 1u) & fMask;
+            fCount--;
         }
 
         // Execute the geometry command
@@ -451,14 +458,17 @@ void Gpu3D::runCommands() {
         // On hardware, FIFO entries are moved into a pipe before being executed
         // The pipe can hold 4 entries, and is refilled when it runs half empty (2 entries)
         // As long as there are enough entries, set the pipe size to 3 or 4 depending on when it would refill
-        pipeSize = 4 - ((pipeSize + count) & 1);
-        if (pipeSize > fifo.size()) pipeSize = fifo.size();
+        pSize = 4u - ((pSize + (uint32_t)count) & 1u);
+        if (pSize > fCount) pSize = fCount;
 
         // End a batch early if there aren't enough parameters
         cycles += 2;
-        if (fifo.empty() || fifo.size() < paramCounts[fifo.front().command])
+        if (fCount == 0 || fCount < paramCounts[fBuf[fHead].command])
             break;
     }
+    fifo.head = fHead;
+    fifo.count = fCount;
+    pipeSize = pSize;
 
     // Update the FIFO status
     gxStat = (gxStat & ~0x01FF0000) | ((fifo.size() - pipeSize) << 16); // FIFO entries
@@ -658,36 +668,48 @@ void Gpu3D::addPolygon() {
     savedPolygon.size = size;
     savedPolygon.vertices = vertexCountIn - size;
 
-    // Save a copy of the unclipped vertices
-    Vertex unclipped[4];
-    memcpy(unclipped, &verticesIn[savedPolygon.vertices], size * sizeof(Vertex));
-
-    // Rearrange quad strip vertices to be counter-clockwise
-    if (polygonType == 3)
-        SWAP(unclipped[2], unclipped[3]);
-
-    // Get the components of the second and third vertices, relative to the first
-    int64_t x1 = unclipped[1].x - unclipped[0].x;
-    int64_t y1 = unclipped[1].y - unclipped[0].y;
-    int64_t w1 = unclipped[1].w - unclipped[0].w;
-    int64_t x2 = unclipped[2].x - unclipped[0].x;
-    int64_t y2 = unclipped[2].y - unclipped[0].y;
-    int64_t w2 = unclipped[2].w - unclipped[0].w;
-
-    // Calculate the 3D cross product of the vertices
-    int64_t xc = y1 * w2 - w1 * y2;
-    int64_t yc = w1 * x2 - x1 * w2;
-    int64_t wc = x1 * y2 - y1 * x2;
-
-    // Reduce the result to 32 bits to avoid overflow
-    while (xc != (int32_t)xc || yc != (int32_t)yc || wc != (int32_t)wc) {
-        xc >>= 4;
-        yc >>= 4;
-        wc >>= 4;
+    // Avoid copying unclipped vertices unless quad-strip reordering or clipping needs them
+    Vertex unclippedBuf[4];
+    Vertex *unclipped;
+    if (polygonType == 3) {
+        unclippedBuf[0] = verticesIn[savedPolygon.vertices + 0];
+        unclippedBuf[1] = verticesIn[savedPolygon.vertices + 1];
+        unclippedBuf[2] = verticesIn[savedPolygon.vertices + 3];
+        unclippedBuf[3] = verticesIn[savedPolygon.vertices + 2];
+        unclipped = unclippedBuf;
+    } else {
+        unclipped = &verticesIn[savedPolygon.vertices];
     }
 
-    // Calculate the dot product of the cross product and the first vertex to determine 2D orientation
-    int64_t dot = xc * unclipped[0].x + yc * unclipped[0].y + wc * unclipped[0].w;
+    // Get the components of the second and third vertices, relative to the first
+    const int32_t x1i = unclipped[1].x - unclipped[0].x;
+    const int32_t y1i = unclipped[1].y - unclipped[0].y;
+    const int32_t w1i = unclipped[1].w - unclipped[0].w;
+    const int32_t x2i = unclipped[2].x - unclipped[0].x;
+    const int32_t y2i = unclipped[2].y - unclipped[0].y;
+    const int32_t w2i = unclipped[2].w - unclipped[0].w;
+
+    int64_t dot;
+    if ((((uint32_t)(x1i + 0x4000) | (uint32_t)(y1i + 0x4000) | (uint32_t)(w1i + 0x4000) |
+          (uint32_t)(x2i + 0x4000) | (uint32_t)(y2i + 0x4000) | (uint32_t)(w2i + 0x4000)) < 0x8000u)) {
+        // All deltas fit in signed 15-bit: each 32-bit cross component fits in signed 30-bit (exact, no shift)
+        const int32_t xc = y1i * w2i - w1i * y2i;
+        const int32_t yc = w1i * x2i - x1i * w2i;
+        const int32_t wc = x1i * y2i - y1i * x2i;
+        dot = (int64_t)xc * unclipped[0].x + (int64_t)yc * unclipped[0].y + (int64_t)wc * unclipped[0].w;
+    } else {
+        const int64_t x1 = x1i, y1 = y1i, w1 = w1i;
+        const int64_t x2 = x2i, y2 = y2i, w2 = w2i;
+        int64_t xc = y1 * w2 - w1 * y2;
+        int64_t yc = w1 * x2 - x1 * w2;
+        int64_t wc = x1 * y2 - y1 * x2;
+        while (xc != (int32_t)xc || yc != (int32_t)yc || wc != (int32_t)wc) {
+            xc >>= 4;
+            yc >>= 4;
+            wc >>= 4;
+        }
+        dot = xc * unclipped[0].x + yc * unclipped[0].y + wc * unclipped[0].w;
+    }
 
     // Separate from vertex store order, the renderer needs to know the raw polygon orientation to calculate edges
     savedPolygon.clockwise = (dot < 0);
@@ -760,7 +782,11 @@ void Gpu3D::addPolygon() {
             }
             break;
 
-        case 2: // Triangle strips
+        case 2: { // Triangle strips
+            // Save the last 2 unclipped vertices before overwriting verticesIn
+            const Vertex keep1 = unclipped[1];
+            const Vertex keep2 = unclipped[2];
+
             // Remove the unclipped vertices
             vertexCountIn -= (vertexCount == 3) ? 3 : 1;
             savedPolygon.vertices = vertexCountIn;
@@ -773,13 +799,11 @@ void Gpu3D::addPolygon() {
             }
 
             // End the previous strip, and start a new one with the last 2 vertices
-            for (int i = 0; i < 2; i++) {
-                if (vertexCountIn >= 6144) return;
-                verticesIn[vertexCountIn] = unclipped[1 + i];
-                vertexCountIn++;
-            }
+            if (vertexCountIn < 6144) verticesIn[vertexCountIn++] = keep1;
+            if (vertexCountIn < 6144) verticesIn[vertexCountIn++] = keep2;
             vertexCount = 2;
             break;
+        }
 
         case 3: // Quad strips
             // Remove the unclipped vertices

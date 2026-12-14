@@ -144,6 +144,9 @@ static void tile565(const uint32_t *__restrict__ src, uint8_t *__restrict__ dst8
     for (int ty = 0; ty < 192; ty += 4) {
         const uint32_t *r0 = src + ty * 256, *r1 = r0 + 256, *r2 = r1 + 256, *r3 = r2 + 256;
         for (int tx = 0; tx < 256; tx += 4, dst += 8) {
+#ifdef GEKKO
+            __asm__ __volatile__("dcbz 0, %0" : : "r"(dst) : "memory");
+#endif
             dst[0] = pack565(r0[tx], r0[tx + 1]);
             dst[1] = pack565(r0[tx + 2], r0[tx + 3]);
             dst[2] = pack565(r1[tx], r1[tx + 1]);
@@ -156,18 +159,37 @@ static void tile565(const uint32_t *__restrict__ src, uint8_t *__restrict__ dst8
     }
 }
 
-bool Gpu::getFrameTex565(uint8_t *top, uint8_t *bottom) {
+bool Gpu::getFrameTex565(uint8_t *top, uint8_t *bottom, uint32_t *slotTopGen, uint32_t *slotBotGen, bool *topDirty, bool *botDirty) {
     if (!ready)
         return false;
     Buffers &buffers = framebuffers.front();
+    bool td = true, bd = true;
     if (buffers.direct) {
-        tile565(core->gpu2D[buffers.topIsA ? 0 : 1].getFramebuffer(), top);
-        tile565(core->gpu2D[buffers.topIsA ? 1 : 0].getFramebuffer(), bottom);
+        const int topIdx = buffers.topIsA ? 0 : 1;
+        const int botIdx = buffers.topIsA ? 1 : 0;
+        const uint32_t curTopGen = (core->gpu2D[topIdx].getFbGen() << 1) | (buffers.topIsA ? 1u : 0u);
+        const uint32_t curBotGen = (core->gpu2D[botIdx].getFbGen() << 1) | (buffers.topIsA ? 0u : 1u);
+        if (!slotTopGen || *slotTopGen != curTopGen) {
+            tile565(core->gpu2D[topIdx].getFramebuffer(), top);
+            if (slotTopGen) *slotTopGen = curTopGen;
+        } else {
+            td = false;
+        }
+        if (!slotBotGen || *slotBotGen != curBotGen) {
+            tile565(core->gpu2D[botIdx].getFramebuffer(), bottom);
+            if (slotBotGen) *slotBotGen = curBotGen;
+        } else {
+            bd = false;
+        }
     }
     else {
         tile565(&buffers.framebuffer[0], top);
         tile565(&buffers.framebuffer[256 * 192], bottom);
+        if (slotTopGen) *slotTopGen = 0;
+        if (slotBotGen) *slotBotGen = 0;
     }
+    if (topDirty) *topDirty = td;
+    if (botDirty) *botDirty = bd;
     delete[] buffers.hiRes3D;
     PPCIrqState st = PPCIrqLockByMsr();
     framebuffers.pop();
