@@ -292,34 +292,66 @@ uint32_t Gpu3D::rgb5ToRgb6(uint16_t color) {
 
 Vertex Gpu3D::intersection(Vertex *vtx1, Vertex *vtx2, int32_t val1, int32_t val2) {
     // Calculate the interpolation coefficients
-    int64_t d1 = val1 + vtx1->w;
-    int64_t d2 = val2 + vtx2->w;
-    if (d2 == d1) return *vtx1;
+    const int64_t d1 = (int64_t)val1 + vtx1->w;
+    const int64_t d2 = (int64_t)val2 + vtx2->w;
+    const int64_t denom = d2 - d1;
+    if (denom == 0) return *vtx1;
 
-    // Interpolate the vertex coordinates
+    // Interpolate the vertex coordinates (skip divisions when endpoints match)
     Vertex vertex;
-    vertex.x = ((d2 * vtx1->x) - (d1 * vtx2->x)) / (d2 - d1);
-    vertex.y = ((d2 * vtx1->y) - (d1 * vtx2->y)) / (d2 - d1);
-    vertex.z = ((d2 * vtx1->z) - (d1 * vtx2->z)) / (d2 - d1);
-    vertex.w = ((d2 * vtx1->w) - (d1 * vtx2->w)) / (d2 - d1);
-    vertex.s = ((d2 * vtx1->s) - (d1 * vtx2->s)) / (d2 - d1);
-    vertex.t = ((d2 * vtx1->t) - (d1 * vtx2->t)) / (d2 - d1);
+    vertex.x = (vtx1->x == vtx2->x) ? vtx1->x : (int32_t)(((d2 * vtx1->x) - (d1 * vtx2->x)) / denom);
+    vertex.y = (vtx1->y == vtx2->y) ? vtx1->y : (int32_t)(((d2 * vtx1->y) - (d1 * vtx2->y)) / denom);
+    vertex.z = (vtx1->z == vtx2->z) ? vtx1->z : (int32_t)(((d2 * vtx1->z) - (d1 * vtx2->z)) / denom);
+    vertex.w = (vtx1->w == vtx2->w) ? vtx1->w : (int32_t)(((d2 * vtx1->w) - (d1 * vtx2->w)) / denom);
 
-    // Interpolate the vertex color
-    uint8_t r = ((d2 * ((vtx1->color >> 0) & 0x3F)) - (d1 * ((vtx2->color >> 0) & 0x3F))) / (d2 - d1);
-    uint8_t g = ((d2 * ((vtx1->color >> 6) & 0x3F)) - (d1 * ((vtx2->color >> 6) & 0x3F))) / (d2 - d1);
-    uint8_t b = ((d2 * ((vtx1->color >> 12) & 0x3F)) - (d1 * ((vtx2->color >> 12) & 0x3F))) / (d2 - d1);
-    vertex.color = (vtx1->color & 0xFC0000) | (b << 12) | (g << 6) | r;
+    const bool smallD = (d1 > -0x1000000LL && d1 < 0x1000000LL && d2 > -0x1000000LL && d2 < 0x1000000LL);
+    if (vtx1->s == vtx2->s) {
+        vertex.s = vtx1->s;
+    } else if (smallD && (uint32_t)(vtx1->s + 0x40) < 0x80u && (uint32_t)(vtx2->s + 0x40) < 0x80u) {
+        vertex.s = (int16_t)(((int32_t)d2 * vtx1->s - (int32_t)d1 * vtx2->s) / (int32_t)denom);
+    } else {
+        vertex.s = (int16_t)(((d2 * vtx1->s) - (d1 * vtx2->s)) / denom);
+    }
+    if (vtx1->t == vtx2->t) {
+        vertex.t = vtx1->t;
+    } else if (smallD && (uint32_t)(vtx1->t + 0x40) < 0x80u && (uint32_t)(vtx2->t + 0x40) < 0x80u) {
+        vertex.t = (int16_t)(((int32_t)d2 * vtx1->t - (int32_t)d1 * vtx2->t) / (int32_t)denom);
+    } else {
+        vertex.t = (int16_t)(((d2 * vtx1->t) - (d1 * vtx2->t)) / denom);
+    }
+
+    // Interpolate the vertex color (skip when identical, use 32-bit div when safe)
+    const uint32_t c1 = vtx1->color, c2 = vtx2->color;
+    if ((c1 & 0x3FFFFu) == (c2 & 0x3FFFFu)) {
+        vertex.color = c1;
+    } else if (smallD) {
+        const int32_t d1s = (int32_t)d1, d2s = (int32_t)d2, dens = (int32_t)denom;
+        const uint32_t r1 = (c1 >> 0) & 0x3Fu, r2 = (c2 >> 0) & 0x3Fu;
+        const uint32_t g1 = (c1 >> 6) & 0x3Fu, g2 = (c2 >> 6) & 0x3Fu;
+        const uint32_t b1 = (c1 >> 12) & 0x3Fu, b2 = (c2 >> 12) & 0x3Fu;
+        const uint8_t r = (r1 == r2) ? (uint8_t)r1 : (uint8_t)((d2s * (int32_t)r1 - d1s * (int32_t)r2) / dens);
+        const uint8_t g = (g1 == g2) ? (uint8_t)g1 : (uint8_t)((d2s * (int32_t)g1 - d1s * (int32_t)g2) / dens);
+        const uint8_t b = (b1 == b2) ? (uint8_t)b1 : (uint8_t)((d2s * (int32_t)b1 - d1s * (int32_t)b2) / dens);
+        vertex.color = (c1 & 0xFC0000u) | ((uint32_t)b << 12) | ((uint32_t)g << 6) | r;
+    } else {
+        const uint32_t r1 = (c1 >> 0) & 0x3Fu, r2 = (c2 >> 0) & 0x3Fu;
+        const uint32_t g1 = (c1 >> 6) & 0x3Fu, g2 = (c2 >> 6) & 0x3Fu;
+        const uint32_t b1 = (c1 >> 12) & 0x3Fu, b2 = (c2 >> 12) & 0x3Fu;
+        const uint8_t r = (r1 == r2) ? (uint8_t)r1 : (uint8_t)(((d2 * r1) - (d1 * r2)) / denom);
+        const uint8_t g = (g1 == g2) ? (uint8_t)g1 : (uint8_t)(((d2 * g1) - (d1 * g2)) / denom);
+        const uint8_t b = (b1 == b2) ? (uint8_t)b1 : (uint8_t)(((d2 * b1) - (d1 * b2)) / denom);
+        vertex.color = (c1 & 0xFC0000u) | ((uint32_t)b << 12) | ((uint32_t)g << 6) | r;
+    }
     return vertex;
 }
 
 bool Gpu3D::clipPolygon(Vertex *unclipped, Vertex *clipped, uint8_t *size) {
-    // v1.112: most polygons are entirely inside the view volume, and many of the rest are
-    // entirely beyond one of its planes. Both cases are decided here without running the
-    // six clipping passes; the outcome is the same as the full algorithm's.
+    // Fast accept/reject and plane bitmask via outcodes
+    uint32_t anyOut = 0;
     {
-        uint32_t allOut = 0x3F, anyOut = 0;
-        for (int j = 0; j < *size; j++) {
+        uint32_t allOut = 0x3F;
+        const int n = *size;
+        for (int j = 0; j < n; j++) {
             const Vertex &v = unclipped[j];
             const int32_t nw = -v.w;
             uint32_t out = 0;
@@ -336,21 +368,20 @@ bool Gpu3D::clipPolygon(Vertex *unclipped, Vertex *clipped, uint8_t *size) {
         if (allOut) { *size = 0; return false; }
     }
 
-    // Start with the original unclipped vertices
+    // Ping-pong buffers without per-plane memcpy, skipping planes with no out-of-bounds vertices
     bool clip = false;
-    Vertex vertices[10];
-    memcpy(vertices, unclipped, *size * sizeof(Vertex));
+    Vertex scratch[10];
+    Vertex *src = unclipped;
+    Vertex *dst = clipped;
+    int curSize = *size;
 
-    // Clip a polygon using the Sutherland-Hodgman algorithm
     for (int i = 0; i < 6; i++) {
-        int oldSize = *size;
-        *size = 0;
-        for (int j = 0; j < oldSize; j++) {
-            // Get the unclipped vertices 
-            Vertex *current = &vertices[j];
-            Vertex *previous = &vertices[(j - 1 + oldSize) % oldSize];
-
-            // Choose which coordinates to check based on the current side being clipped against
+        if (!(anyOut & (1u << i))) continue;
+        if (curSize == 0) break;
+        int outSize = 0;
+        Vertex *previous = &src[curSize - 1];
+        for (int j = 0; j < curSize; j++) {
+            Vertex *current = &src[j];
             int32_t currentVal, previousVal;
             switch (i) {
                 case 0: currentVal = current->x; previousVal = previous->x; break;
@@ -358,26 +389,33 @@ bool Gpu3D::clipPolygon(Vertex *unclipped, Vertex *clipped, uint8_t *size) {
                 case 2: currentVal = current->y; previousVal = previous->y; break;
                 case 3: currentVal = -current->y; previousVal = -previous->y; break;
                 case 4: currentVal = current->z; previousVal = previous->z; break;
-                case 5: currentVal = -current->z; previousVal = -previous->z; break;
+                default: currentVal = -current->z; previousVal = -previous->z; break;
             }
-
-            // Add the clipped vertices
-            if (currentVal >= -current->w) { // Current vertex in bounds
-                if (previousVal < -previous->w) { // Previous vertex not in bounds
-                    clipped[(*size)++] = intersection(current, previous, currentVal, previousVal);
+            if (currentVal >= -current->w) {
+                if (previousVal < -previous->w) {
+                    dst[outSize++] = intersection(current, previous, currentVal, previousVal);
                     clip = true;
                 }
-                clipped[(*size)++] = *current;
+                dst[outSize++] = *current;
             }
-            else if (previousVal >= -previous->w) { // Previous vertex in bounds
-                clipped[(*size)++] = intersection(current, previous, currentVal, previousVal);
+            else if (previousVal >= -previous->w) {
+                dst[outSize++] = intersection(current, previous, currentVal, previousVal);
                 clip = true;
             }
+            previous = current;
         }
-
-        // Update the current vertices
-        memcpy(vertices, clipped, *size * sizeof(Vertex));
+        curSize = outSize;
+        if (dst == clipped) {
+            src = clipped;
+            dst = scratch;
+        } else {
+            src = scratch;
+            dst = clipped;
+        }
     }
+    *size = (uint8_t)curSize;
+    if (curSize > 0 && src != clipped)
+        memcpy(clipped, src, curSize * sizeof(Vertex));
     return clip;
 }
 
@@ -397,17 +435,22 @@ void Gpu3D::runCommands() {
         int count = paramCounts[entry.command];
 
         // If the command has multiple parameters, fetch them all
-        if (count > 1) {
-            for (int i = 0; i < count; i++) {
+        if (count <= 1) {
+            count = 1;
+            fHead = (fHead + 1u) & fMask;
+            fCount--;
+        } else if (count == 2) {
+            params[0] = entry.param;
+            params[1] = fBuf[(fHead + 1u) & fMask].param;
+            fHead = (fHead + 2u) & fMask;
+            fCount -= 2u;
+        } else {
+            params[0] = entry.param;
+            for (int i = 1; i < count; i++) {
                 params[i] = fBuf[(fHead + (uint32_t)i) & fMask].param;
             }
             fHead = (fHead + (uint32_t)count) & fMask;
             fCount -= (uint32_t)count;
-        }
-        else {
-            count = 1;
-            fHead = (fHead + 1u) & fMask;
-            fCount--;
         }
 
         // Execute the geometry command
@@ -595,53 +638,59 @@ void Gpu3D::swapBuffers() {
 void Gpu3D::addVertex() {
     // Set the new vertex
     if (vertexCountIn >= 6144) return;
-    verticesIn[vertexCountIn] = savedVertex;
-    verticesIn[vertexCountIn].w = 1 << 12;
+    Vertex &v = verticesIn[vertexCountIn];
+    const int32_t x = savedVertex.x, y = savedVertex.y, z = savedVertex.z;
+    v.color = savedVertex.color;
 
     // Transform the texture coordinates
-    if (textureCoordMode == 3) {
-        // Get the texture matrix with the texture coordinates
-        Matrix matrix = texture;
-        matrix.data[12] = (int32_t)s << 12;
-        matrix.data[13] = (int32_t)t << 12;
-
-        // Multiply the vertex with the texture matrix
-        Vertex vertex = verticesIn[vertexCountIn] * matrix;
-
-        // Save the transformed coordinates
-        verticesIn[vertexCountIn].s = vertex.x >> 12;
-        verticesIn[vertexCountIn].t = vertex.y >> 12;
+    if (__builtin_expect(textureCoordMode == 3, 0)) {
+        const int32_t *tm = texture.data;
+        const int32_t rx = (int32_t)((((int64_t)x * tm[0] + (int64_t)y * tm[4] + (int64_t)z * tm[8]) >> 12) + ((int32_t)s << 12));
+        const int32_t ry = (int32_t)((((int64_t)x * tm[1] + (int64_t)y * tm[5] + (int64_t)z * tm[9]) >> 12) + ((int32_t)t << 12));
+        v.s = rx >> 12;
+        v.t = ry >> 12;
+    } else {
+        v.s = savedVertex.s;
+        v.t = savedVertex.t;
     }
 
     // Update the clip matrix if necessary
-    if (clipDirty) {
+    if (__builtin_expect(clipDirty, 0)) {
         clip = coordinate * projection;
         clipDirty = false;
         clipSmall = 2;
     }
 
-    // Transform the vertex
-    // v1.117: w is always 1.0 here and x/y/z nearly always fit in 16 bits. When the upper
-    // three rows of the clip matrix are below 4.0 in magnitude, the three products of a row
-    // add up within 32 bits, and (sum + m[12 + i] * 4096) >> 12 is m[12 + i] + (sum >> 12):
-    // twelve 32-bit multiplies instead of sixteen 64-bit ones, same result bit for bit.
+    // Transform the vertex: w is always 1<<12. Compute exact column L1-norm bound once per clip matrix:
+    //   clipSmall == 1: maxColSum <= 0xFFFE  -> 32-bit exact for all 16-bit x,y,z in [-0x8000, 0x7FFF]
+    //   clipSmall == 3: maxColSum <= 0x3FFFC -> 32-bit exact for 14-bit x,y,z in [-0x2000, 0x1FFF]
+    //   otherwise: inline 3-term 64-bit transform (skips w*m[12..15] and Vertex struct copies).
     {
-        Vertex &v = verticesIn[vertexCountIn];
         const int32_t *m = clip.data;
-        if (clipSmall == 2) {
-            clipSmall = 1;
-            for (int i = 0; i < 12; i++)
-                if (m[i] <= -0x4000 || m[i] >= 0x4000) clipSmall = 0;
+        if (__builtin_expect(clipSmall == 2, 0)) {
+            uint64_t maxSum = 0;
+            for (int c = 0; c < 4; c++) {
+                const uint64_t a0 = (uint64_t)(m[c] < 0 ? -(int64_t)m[c] : (int64_t)m[c]);
+                const uint64_t a1 = (uint64_t)(m[4 + c] < 0 ? -(int64_t)m[4 + c] : (int64_t)m[4 + c]);
+                const uint64_t a2 = (uint64_t)(m[8 + c] < 0 ? -(int64_t)m[8 + c] : (int64_t)m[8 + c]);
+                const uint64_t colSum = a0 + a1 + a2;
+                if (colSum > maxSum) maxSum = colSum;
+            }
+            clipSmall = (maxSum <= 0xFFFEULL) ? 1 : ((maxSum <= 0x3FFFCULL) ? 3 : 0);
         }
-        const int32_t x = v.x, y = v.y, z = v.z;
-        if (clipSmall && (((uint32_t)(x + 0x8000) | (uint32_t)(y + 0x8000) | (uint32_t)(z + 0x8000)) < 0x10000u)) {
+        if ((clipSmall == 1 && (((uint32_t)(x + 0x8000) | (uint32_t)(y + 0x8000) | (uint32_t)(z + 0x8000)) < 0x10000u)) ||
+            (clipSmall == 3 && (((uint32_t)(x + 0x2000) | (uint32_t)(y + 0x2000) | (uint32_t)(z + 0x2000)) < 0x4000u))) {
             v.x = (int32_t)((uint32_t)m[12] + (uint32_t)((x * m[0] + y * m[4] + z * m[8]) >> 12));
             v.y = (int32_t)((uint32_t)m[13] + (uint32_t)((x * m[1] + y * m[5] + z * m[9]) >> 12));
             v.z = (int32_t)((uint32_t)m[14] + (uint32_t)((x * m[2] + y * m[6] + z * m[10]) >> 12));
             v.w = (int32_t)((uint32_t)m[15] + (uint32_t)((x * m[3] + y * m[7] + z * m[11]) >> 12));
         }
         else {
-            v = v * clip;
+            const int64_t lx = x, ly = y, lz = z;
+            v.x = (int32_t)((uint32_t)m[12] + (uint32_t)((lx * m[0] + ly * m[4] + lz * m[8]) >> 12));
+            v.y = (int32_t)((uint32_t)m[13] + (uint32_t)((lx * m[1] + ly * m[5] + lz * m[9]) >> 12));
+            v.z = (int32_t)((uint32_t)m[14] + (uint32_t)((lx * m[2] + ly * m[6] + lz * m[10]) >> 12));
+            v.w = (int32_t)((uint32_t)m[15] + (uint32_t)((lx * m[3] + ly * m[7] + lz * m[11]) >> 12));
         }
     }
 
@@ -687,8 +736,8 @@ void Gpu3D::addPolygon() {
     const int32_t w2i = unclipped[2].w - unclipped[0].w;
 
     int64_t dot;
-    if ((((uint32_t)(x1i + 0x4000) | (uint32_t)(y1i + 0x4000) | (uint32_t)(w1i + 0x4000) |
-          (uint32_t)(x2i + 0x4000) | (uint32_t)(y2i + 0x4000) | (uint32_t)(w2i + 0x4000)) < 0x8000u)) {
+    if ((((uint32_t)(x1i + 0x7FFF) | (uint32_t)(y1i + 0x7FFF) | (uint32_t)(w1i + 0x7FFF) |
+          (uint32_t)(x2i + 0x7FFF) | (uint32_t)(y2i + 0x7FFF) | (uint32_t)(w2i + 0x7FFF)) < 0xFFFFu)) {
         // All deltas fit in signed 15-bit: each 32-bit cross component fits in signed 30-bit (exact, no shift)
         const int32_t xc = y1i * w2i - w1i * y2i;
         const int32_t yc = w1i * x2i - x1i * w2i;
@@ -1307,52 +1356,60 @@ void Gpu3D::normalCmd(uint32_t param) {
     const int diffR = (diffuseColor >> 0) & 0x3F,  diffG = (diffuseColor >> 6) & 0x3F,  diffB = (diffuseColor >> 12) & 0x3F;
     const int ambR  = (ambientColor >> 0) & 0x3F,  ambG  = (ambientColor >> 6) & 0x3F,  ambB  = (ambientColor >> 12) & 0x3F;
 
-    for (int i = 0; i < 4; i++) {
-        if (enabledLights & BIT(i)) {
-            const uint32_t lc = lightColor[i];
-            const int lr = (lc >> 0) & 0x3F;
-            const int lg = (lc >> 6) & 0x3F;
-            const int lb = (lc >> 12) & 0x3F;
+    const int32_t nx = normalVector.x, ny = normalVector.y, nz = normalVector.z;
+    const bool normSmall = (((uint32_t)(nx + 0x20000) | (uint32_t)(ny + 0x20000) | (uint32_t)(nz + 0x20000)) < 0x40000u);
 
-            if (hasSpec) {
-                int shininessLevel = -(halfVector[i] * normalVector);
-                if (shininessLevel > 0) {
-                    if (shininessLevel > (1 << 12)) shininessLevel = (1 << 12);
-                    shininessLevel = (shininessLevel * shininessLevel) >> 12;
-                    if (shininessEnabled) shininessLevel = shininess[shininessLevel >> 5] << 4;
-                    if (shininessLevel) {
-                        r += (specR * lr * shininessLevel) >> 18;
-                        g += (specG * lg * shininessLevel) >> 18;
-                        b += (specB * lb * shininessLevel) >> 18;
-                    }
-                } else if (shininessEnabled && shininess[0]) {
-                    const int s0 = shininess[0] << 4;
-                    r += (specR * lr * s0) >> 18;
-                    g += (specG * lg * s0) >> 18;
-                    b += (specB * lb * s0) >> 18;
+    for (uint8_t lmask = enabledLights; lmask; lmask &= (uint8_t)(lmask - 1)) {
+        const int i = __builtin_ctz((unsigned)lmask);
+        const uint32_t lc = lightColor[i];
+        const int lr = (lc >> 0) & 0x3F;
+        const int lg = (lc >> 6) & 0x3F;
+        const int lb = (lc >> 12) & 0x3F;
+
+        if (hasSpec) {
+            const Vector &hv = halfVector[i];
+            int shininessLevel = normSmall
+                ? -((hv.x * nx + hv.y * ny + hv.z * nz) >> 12)
+                : -(int)(((int64_t)hv.x * nx + (int64_t)hv.y * ny + (int64_t)hv.z * nz) >> 12);
+            if (shininessLevel > 0) {
+                if (shininessLevel > (1 << 12)) shininessLevel = (1 << 12);
+                shininessLevel = (shininessLevel * shininessLevel) >> 12;
+                if (shininessEnabled) shininessLevel = shininess[shininessLevel >> 5] << 4;
+                if (shininessLevel) {
+                    r += (specR * lr * shininessLevel) >> 18;
+                    g += (specG * lg * shininessLevel) >> 18;
+                    b += (specB * lb * shininessLevel) >> 18;
                 }
+            } else if (shininessEnabled && shininess[0]) {
+                const int s0 = shininess[0] << 4;
+                r += (specR * lr * s0) >> 18;
+                g += (specG * lg * s0) >> 18;
+                b += (specB * lb * s0) >> 18;
             }
-
-            if (hasDiff) {
-                int diffuseLevel = -(lightVector[i] * normalVector);
-                if (diffuseLevel > 0) {
-                    if (diffuseLevel > (1 << 12)) diffuseLevel = (1 << 12);
-                    r += (diffR * lr * diffuseLevel) >> 18;
-                    g += (diffG * lg * diffuseLevel) >> 18;
-                    b += (diffB * lb * diffuseLevel) >> 18;
-                }
-            }
-
-            if (hasAmb) {
-                r += (ambR * lr) >> 6;
-                g += (ambG * lg) >> 6;
-                b += (ambB * lb) >> 6;
-            }
-
-            if (r > 0x3F) r = 0x3F;
-            if (g > 0x3F) g = 0x3F;
-            if (b > 0x3F) b = 0x3F;
         }
+
+        if (hasDiff) {
+            const Vector &lv = lightVector[i];
+            int diffuseLevel = normSmall
+                ? -((lv.x * nx + lv.y * ny + lv.z * nz) >> 12)
+                : -(int)(((int64_t)lv.x * nx + (int64_t)lv.y * ny + (int64_t)lv.z * nz) >> 12);
+            if (diffuseLevel > 0) {
+                if (diffuseLevel > (1 << 12)) diffuseLevel = (1 << 12);
+                r += (diffR * lr * diffuseLevel) >> 18;
+                g += (diffG * lg * diffuseLevel) >> 18;
+                b += (diffB * lb * diffuseLevel) >> 18;
+            }
+        }
+
+        if (hasAmb) {
+            r += (ambR * lr) >> 6;
+            g += (ambG * lg) >> 6;
+            b += (ambB * lb) >> 6;
+        }
+
+        if (r > 0x3F) r = 0x3F;
+        if (g > 0x3F) g = 0x3F;
+        if (b > 0x3F) b = 0x3F;
     }
     savedVertex.color = (b << 12) | (g << 6) | r;
 }
