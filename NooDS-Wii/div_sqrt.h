@@ -87,6 +87,7 @@ private:
     uint64_t sqrtParam = 0;
     uint32_t sqrtReadyCycle = 0;
     bool divDirty = false;
+    bool sqrtDirty = false;
 
     inline void flushDiv() { if (divDirty) divide(); }
     void divide();
