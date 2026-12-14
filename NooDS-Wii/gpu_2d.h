@@ -41,6 +41,7 @@ public:
     void finishGx2D();
 
     uint32_t *getFramebuffer() { return framebuffer; }
+    uint32_t getFbGen() const { return fbGen; }
     uint32_t *getRawLine() { return layers[0]; }
 
     uint32_t readDispCnt() { return dispCnt; }
@@ -166,6 +167,7 @@ private:
     };
     LineCacheKey lineCacheKey[192] = {};
     bool lineCacheValid[192] = {};
+    uint32_t fbGen = 1;
 
     struct Pre3DCacheKey {
         uint32_t dispCnt;

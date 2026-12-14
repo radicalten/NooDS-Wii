@@ -133,6 +133,7 @@ void Gpu2D::loadState(FILE *file) {
     fread(&bldY, sizeof(bldY), 1, file);
     fread(&masterBright, sizeof(masterBright), 1, file);
     memset(lineCacheValid, 0, sizeof(lineCacheValid));
+    fbGen++;
     memset(pre3dValid, 0, sizeof(pre3dValid));
 }
 
@@ -774,6 +775,7 @@ void Gpu2D::drawScanline(int line) {
         saveLineCache = true;
     }
     lineCacheValid[line] = false;
+    fbGen++;
 
     // Tier 2: Pre-3D 2D layer cache for Engine A Mode 0 3D+2D lines without windows.
     bool canPre3DCache = false;
