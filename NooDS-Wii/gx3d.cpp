@@ -272,26 +272,41 @@ inline float inv16Size(uint16_t sz) {
 
 // Unpack GX RGBA8 4x4 tiles (AR pairs, then GB pairs) into the 3D line buffers.
 // Uses paired 32-bit loads on big-endian host to halve memory loads per tile row.
-inline void unpackEfbRgba8(const uint8_t *copyBuf, uint32_t *fb) {
+inline void unpackEfbRgba8(const uint8_t *copyBuf, uint32_t *fb, uint8_t *alphaClass) {
     const uint8_t *tile = copyBuf;
     for (int ty = 0; ty < 192; ty += 4) {
+        uint32_t and0 = 0xFC00FC00u, and1 = 0xFC00FC00u, and2 = 0xFC00FC00u, and3 = 0xFC00FC00u;
+        uint32_t or0 = 0u, or1 = 0u, or2 = 0u, or3 = 0u;
         for (int tx = 0; tx < 256; tx += 4) {
-            for (int y = 0; y < 4; y++) {
-                uint32_t *row = &fb[(ty + y) * 512 + tx];
-                const uint32_t *ar32 = (const uint32_t*)(tile + y * 8);
-                const uint32_t *gb32 = (const uint32_t*)(tile + 32 + y * 8);
-                const uint32_t ar01 = ar32[0], gb01 = gb32[0];
-                const uint32_t ar23 = ar32[1], gb23 = gb32[1];
-                row[0] = BIT(26) | ((ar01 & 0xFC000000u) >> 8) | ((ar01 & 0x00FC0000u) >> 18) |
-                         ((gb01 & 0xFC000000u) >> 20) | ((gb01 & 0x00FC0000u) >> 6);
-                row[1] = BIT(26) | ((ar01 & 0x0000FC00u) << 8) | ((ar01 & 0x000000FCu) >> 2) |
-                         ((gb01 & 0x0000FC00u) >> 4) | ((gb01 & 0x000000FCu) << 10);
-                row[2] = BIT(26) | ((ar23 & 0xFC000000u) >> 8) | ((ar23 & 0x00FC0000u) >> 18) |
-                         ((gb23 & 0xFC000000u) >> 20) | ((gb23 & 0x00FC0000u) >> 6);
-                row[3] = BIT(26) | ((ar23 & 0x0000FC00u) << 8) | ((ar23 & 0x000000FCu) >> 2) |
-                         ((gb23 & 0x0000FC00u) >> 4) | ((gb23 & 0x000000FCu) << 10);
-            }
+            #define UNPACK_ROW(Y, ANDV, ORV) do { \
+                uint32_t *row = &fb[(ty + (Y)) * 512 + tx]; \
+                const uint32_t *ar32 = (const uint32_t*)(tile + (Y) * 8); \
+                const uint32_t *gb32 = (const uint32_t*)(tile + 32 + (Y) * 8); \
+                const uint32_t ar01 = ar32[0], gb01 = gb32[0]; \
+                const uint32_t ar23 = ar32[1], gb23 = gb32[1]; \
+                ANDV &= (ar01 & ar23); \
+                ORV  |= (ar01 | ar23); \
+                row[0] = BIT(26) | ((ar01 & 0xFC000000u) >> 8) | ((ar01 & 0x00FC0000u) >> 18) | \
+                         ((gb01 & 0xFC000000u) >> 20) | ((gb01 & 0x00FC0000u) >> 6); \
+                row[1] = BIT(26) | ((ar01 & 0x0000FC00u) << 8) | ((ar01 & 0x000000FCu) >> 2) | \
+                         ((gb01 & 0x0000FC00u) >> 4) | ((gb01 & 0x000000FCu) << 10); \
+                row[2] = BIT(26) | ((ar23 & 0xFC000000u) >> 8) | ((ar23 & 0x00FC0000u) >> 18) | \
+                         ((gb23 & 0xFC000000u) >> 20) | ((gb23 & 0x00FC0000u) >> 6); \
+                row[3] = BIT(26) | ((ar23 & 0x0000FC00u) << 8) | ((ar23 & 0x000000FCu) >> 2) | \
+                         ((gb23 & 0x0000FC00u) >> 4) | ((gb23 & 0x000000FCu) << 10); \
+            } while (0)
+            UNPACK_ROW(0, and0, or0);
+            UNPACK_ROW(1, and1, or1);
+            UNPACK_ROW(2, and2, or2);
+            UNPACK_ROW(3, and3, or3);
+            #undef UNPACK_ROW
             tile += 64;
+        }
+        if (alphaClass) {
+            alphaClass[ty + 0] = ((or0 & 0xFC00FC00u) == 0u) ? 0u : (((and0 & 0xFC00FC00u) == 0xFC00FC00u) ? 1u : 2u);
+            alphaClass[ty + 1] = ((or1 & 0xFC00FC00u) == 0u) ? 0u : (((and1 & 0xFC00FC00u) == 0xFC00FC00u) ? 1u : 2u);
+            alphaClass[ty + 2] = ((or2 & 0xFC00FC00u) == 0u) ? 0u : (((and2 & 0xFC00FC00u) == 0xFC00FC00u) ? 1u : 2u);
+            alphaClass[ty + 3] = ((or3 & 0xFC00FC00u) == 0u) ? 0u : (((and3 & 0xFC00FC00u) == 0xFC00FC00u) ? 1u : 2u);
         }
     }
 }
@@ -1037,7 +1052,7 @@ void Gpu3DRenderer::drawFrameGx() {
         GX_DrawDone();
         Wii_GxUnlock();
 #endif
-        unpackEfbRgba8(s_copyBuf, framebuffer[0]);
+        unpackEfbRgba8(s_copyBuf, framebuffer[0], hwLineAlphaClass);
         PPCIrqState st = PPCIrqLockByMsr();
         for (int i = 0; i < 192 * 2; i++)
             ready[i] = 3;
@@ -1091,9 +1106,12 @@ void Gpu3DRenderer::drawFrameGx() {
         const uint32_t a5 = (clearColor >> 16) & 31u;
         const uint32_t color = BIT(26) | rgba5ToRgba6(clearColor & 0x7FFFu) |
                                ((a5 ? a5 * 2u + 1u : 0u) << 18);
-        for (int y = 0; y < 192; ++y)
+        const uint8_t cls = ((color & 0xFC0000u) == 0u) ? 0u : (((color & 0xFC0000u) == 0xFC0000u) ? 1u : 2u);
+        for (int y = 0; y < 192; ++y) {
             for (int x = 0; x < 256; ++x)
                 framebuffer[0][y * 512 + x] = color;
+            hwLineAlphaClass[y] = cls;
+        }
         PPCIrqState irq = PPCIrqLockByMsr();
         for (int i = 0; i < 192 * 2; ++i) ready[i] = 3;
         PPCIrqUnlockByMsr(irq);
@@ -1932,10 +1950,12 @@ void Gpu3DRenderer::drawFrameGx() {
     Wii_GxUnlock();
 #endif
 
-    unpackEfbRgba8(s_copyBuf, framebuffer[0]);
+    unpackEfbRgba8(s_copyBuf, framebuffer[0], hwLineAlphaClass);
 
-    if (doShadows)
+    if (doShadows) {
         gxDrawShadows();
+        memset(hwLineAlphaClass, 2, sizeof(hwLineAlphaClass));
+    }
 
     PPCIrqState st = PPCIrqLockByMsr();
     for (int i = 0; i < 192 * 2; i++)

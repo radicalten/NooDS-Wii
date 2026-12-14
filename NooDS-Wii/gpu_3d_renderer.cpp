@@ -148,6 +148,7 @@ Gpu3DRenderer::Gpu3DRenderer(Core *core): core(core) {
     // Mark the scanlines as ready to start
     for (int i = 0; i < 192 * 2; i++)
         ready[i] = 3;
+    memset(hwLineAlphaClass, 2, sizeof(hwLineAlphaClass));
 }
 
 Gpu3DRenderer::~Gpu3DRenderer() {
@@ -263,6 +264,8 @@ uint32_t Gpu3DRenderer::rgba5ToRgba6(uint32_t color) {
 }
 
 uint32_t *Gpu3DRenderer::getLine(int line) {
+    if (hwFrame && activeThreads == 0 && !resShift)
+        return &framebuffer[0][line * 512];
     if (resShift) {
         uint32_t *data = getLine1(line * 2);
         getLine1(line * 2 + 1);

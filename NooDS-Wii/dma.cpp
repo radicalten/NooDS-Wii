@@ -277,6 +277,11 @@ void Dma::transfer(int channel) {
         goto ndsDmaTransferred;
     }
 #endif
+    if (!core->gbaMode && !cpu && mode != 7 && wordCounts[channel] > 0 &&
+        (dstAddrs[channel] & 0xFF000000u) == 0x06000000u) {
+        core->memory.vramBgGen[0]++; core->memory.vramBgGen[1]++;
+        core->memory.vramObjGen[0]++; core->memory.vramObjGen[1]++;
+    }
     // Perform the transfer
     if (core->gbaMode && mode == 6 && (channel == 1 || channel == 2)) { // GBA sound DMA
         LOG_INFO("ARM%d DMA channel %d transferring 4 words from 0x%X to 0x%X in mode %d\n",

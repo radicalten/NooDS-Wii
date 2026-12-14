@@ -49,6 +49,7 @@ public:
 
     void drawScanline(int line);
     uint32_t *getLine(int line);
+    uint8_t getLineAlphaClass(int line) const { return hwFrame ? hwLineAlphaClass[line] : 2; }
 #if NOODS_V161_GX_OVERLAY
     void prepareGxOverlay();
 #endif
@@ -134,6 +135,7 @@ private:
 
     // v1.108: hardware (GX) rendering, gx3d.cpp
     bool hwFrame = false;
+    uint8_t hwLineAlphaClass[192] = {};
     // Temporary output of reference coverage calculation for GX flat spans.
     bool gxSpanCapture = false;
     uint32_t gxSpanBegin = 0, gxSpanEnd = 0;

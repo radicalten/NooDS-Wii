@@ -72,6 +72,7 @@ Gpu2D::Gpu2D(Core *core, bool engine): core(core), engine(engine) {
     bgVramAddr = 0x6000000 + engine * 0x200000;
     objVramAddr = 0x6400000 + engine * 0x200000;
     palette = core->memory.palette + engine * 0x400;
+    if (engine == 0) { pre3dCache = new uint32_t[192 * 256](); pre3dFlags = new uint8_t[192 * 256](); }
     oam = core->memory.oam + engine * 0x400;
     extPalettes = engine ? core->memory.engBExtPal : core->memory.engAExtPal;
 }
@@ -131,6 +132,8 @@ void Gpu2D::loadState(FILE *file) {
     fread(&bldAlpha, sizeof(bldAlpha), 1, file);
     fread(&bldY, sizeof(bldY), 1, file);
     fread(&masterBright, sizeof(masterBright), 1, file);
+    memset(lineCacheValid, 0, sizeof(lineCacheValid));
+    memset(pre3dValid, 0, sizeof(pre3dValid));
 }
 
 
@@ -743,6 +746,142 @@ void Gpu2D::drawScanline(int line) {
     // and only from engine A. The one-pass paths below skip that second store otherwise.
     const bool rawNeeded = engine == 0 && core->gpu.captureMayRead();
 
+    // Tier 1: Full-scanline dirty cache for static Mode 0 non-3D lines without windows.
+    bool saveLineCache = false;
+    LineCacheKey curLineKey;
+    if (dispMode == 1 && bgMode == 0 && !rawNeeded && !(dispCnt & 0xE000) &&
+        !(engine == 0 && (dispCnt & BIT(3)) && (dispCnt & BIT(8)))) {
+        curLineKey.dispCnt = dispCnt;
+        curLineKey.vramBgGen = core->memory.vramBgGen[engine];
+        curLineKey.vramObjGen = (dispCnt & BIT(12)) ? core->memory.vramObjGen[engine] : 0u;
+        curLineKey.palGen = core->memory.palGen[engine];
+        curLineKey.oamGen = (dispCnt & BIT(12)) ? core->memory.oamEngGen[engine] : 0u;
+        curLineKey.bgCnt01 = (uint32_t)bgCnt[0] | ((uint32_t)bgCnt[1] << 16);
+        curLineKey.bgCnt23 = (uint32_t)bgCnt[2] | ((uint32_t)bgCnt[3] << 16);
+        curLineKey.bgHOfs01 = (uint32_t)bgHOfs[0] | ((uint32_t)bgHOfs[1] << 16);
+        curLineKey.bgHOfs23 = (uint32_t)bgHOfs[2] | ((uint32_t)bgHOfs[3] << 16);
+        curLineKey.bgVOfs01 = (uint32_t)bgVOfs[0] | ((uint32_t)bgVOfs[1] << 16);
+        curLineKey.bgVOfs23 = (uint32_t)bgVOfs[2] | ((uint32_t)bgVOfs[3] << 16);
+        curLineKey.bldMisc = (uint32_t)bldCnt | ((uint32_t)bldAlpha << 16);
+        curLineKey.brightMisc = (uint32_t)masterBright | ((uint32_t)mosaic << 16);
+        curLineKey.bldY = bldY;
+        if (lineCacheValid[line] && lineCacheKey[line] == curLineKey) {
+            winMaskValid = false;
+            objectLineCount = 0;
+            l1Needed = false;
+            return;
+        }
+        saveLineCache = true;
+    }
+    lineCacheValid[line] = false;
+
+    // Tier 2: Pre-3D 2D layer cache for Engine A Mode 0 3D+2D lines without windows.
+    bool canPre3DCache = false;
+    Pre3DCacheKey curPre3DKey;
+    if (engine == 0 && pre3dCache && dispMode == 1 && bgMode == 0 && !rawNeeded &&
+        !Settings::highRes3D && !(dispCnt & 0xE000) &&
+        (dispCnt & (BIT(3) | BIT(8))) == (BIT(3) | BIT(8)) &&
+        (bldCnt & 0x3E) == 0) {
+        const uint8_t rbm = (bldCnt >> 6) & 0x3;
+        const bool nt2 = (bldCnt & 0x3F00) == 0;
+        const uint8_t bm = ((rbm >= 2 && bldY == 0) || (rbm == 1 && nt2)) ? 0 : rbm;
+        if (bm <= 1) {
+            curPre3DKey.dispCnt = dispCnt;
+            curPre3DKey.vramBgGen = core->memory.vramBgGen[0];
+            curPre3DKey.vramObjGen = (dispCnt & BIT(12)) ? core->memory.vramObjGen[0] : 0u;
+            curPre3DKey.palGen = core->memory.palGen[0];
+            curPre3DKey.oamGen = (dispCnt & BIT(12)) ? core->memory.oamEngGen[0] : 0u;
+            curPre3DKey.bgCnt01 = (uint32_t)bgCnt[0] | ((uint32_t)bgCnt[1] << 16);
+            curPre3DKey.bgCnt23 = (uint32_t)bgCnt[2] | ((uint32_t)bgCnt[3] << 16);
+            curPre3DKey.bgHOfs23 = (uint32_t)bgHOfs[2] | ((uint32_t)bgHOfs[3] << 16);
+            curPre3DKey.bgVOfs23 = (uint32_t)bgVOfs[2] | ((uint32_t)bgVOfs[3] << 16);
+            curPre3DKey.bgOfs1 = (uint32_t)bgHOfs[1] | ((uint32_t)bgVOfs[1] << 16);
+            curPre3DKey.bldMosaic = (uint32_t)bldCnt | ((uint32_t)mosaic << 16);
+            if (pre3dValid[line] && pre3dKey[line] == curPre3DKey) {
+                const uint32_t *const line3D = core->gpu3DRenderer.getLine(line);
+                const uint32_t *const c2d = &pre3dCache[line * 256];
+                const uint8_t *const f2d = &pre3dFlags[line * 256];
+                uint32_t *const dst = &framebuffer[line * 256];
+                const uint8_t alphaCls = core->gpu3DRenderer.getLineAlphaClass(line);
+                if (!pre3dHasFront[line]) {
+                    if (alphaCls == 1u) {
+                        memcpy(dst, line3D, 256 * sizeof(uint32_t));
+                    } else if (alphaCls == 0u) {
+                        memcpy(dst, c2d, 256 * sizeof(uint32_t));
+                    } else {
+                        for (int i = 0; i < 256; i++) {
+                            const uint32_t p3 = line3D[i];
+                            const uint32_t a3 = p3 & 0xFC0000u;
+                            if (__builtin_expect(a3 == 0xFC0000u, 1)) {
+                                dst[i] = p3;
+                            } else if (!a3) {
+                                dst[i] = c2d[i];
+                            } else if (f2d[i] & 2u) {
+                                const uint32_t c = c2d[i];
+                                const uint32_t eva = ((p3 >> 18) & 0x3Fu) + 1u;
+                                const uint32_t evb = 64u - eva;
+                                const uint32_t rb = ((p3 & 0x3F03Fu) * eva + (c & 0x3F03Fu) * evb) >> 6;
+                                const uint32_t g  = ((p3 & 0xFC0u)   * eva + (c & 0xFC0u)   * evb) >> 6;
+                                dst[i] = (rb & 0x3F03Fu) | (g & 0xFC0u);
+                            } else {
+                                dst[i] = p3;
+                            }
+                        }
+                    }
+                } else {
+                    for (int i = 0; i < 256; i++) {
+                        const uint8_t fl = f2d[i];
+                        if (fl & 1u) {
+                            dst[i] = c2d[i];
+                        } else {
+                            const uint32_t p3 = line3D[i];
+                            const uint32_t a3 = p3 & 0xFC0000u;
+                            if (a3 == 0xFC0000u) {
+                                dst[i] = p3;
+                            } else if (!a3) {
+                                dst[i] = c2d[i];
+                            } else if (fl & 2u) {
+                                const uint32_t c = c2d[i];
+                                const uint32_t eva = ((p3 >> 18) & 0x3Fu) + 1u;
+                                const uint32_t evb = 64u - eva;
+                                const uint32_t rb = ((p3 & 0x3F03Fu) * eva + (c & 0x3F03Fu) * evb) >> 6;
+                                const uint32_t g  = ((p3 & 0xFC0u)   * eva + (c & 0xFC0u)   * evb) >> 6;
+                                dst[i] = (rb & 0x3F03Fu) | (g & 0xFC0u);
+                            } else {
+                                dst[i] = p3;
+                            }
+                        }
+                    }
+                }
+                winMaskValid = false;
+                objectLineCount = 0;
+                l1Needed = false;
+                goto apply_master_bright;
+            }
+            // Even on a cache miss, if 3D BG0 is 100% opaque on this line and no 2D BG
+            // has strictly higher priority (prio < p3d) and no OBJ can draw on this line,
+            // 3D completely occludes all 2D layers regardless of VRAM changes!
+            if (core->gpu3DRenderer.getLineAlphaClass(line) == 1u) {
+                const int p3d = bgCnt[0] & 3;
+                const bool anyBgFront =
+                    ((dispCnt & BIT(9))  && (bgCnt[1] & 3) < p3d) ||
+                    ((dispCnt & BIT(10)) && (bgCnt[2] & 3) < p3d) ||
+                    ((dispCnt & BIT(11)) && (bgCnt[3] & 3) < p3d);
+                if (!anyBgFront) {
+                    const bool anyObj = (dispCnt & BIT(12)) && (buildObjectLine(line) != 0);
+                    if (!anyObj) {
+                        memcpy(&framebuffer[line * 256], core->gpu3DRenderer.getLine(line), 256 * sizeof(uint32_t));
+                        winMaskValid = false;
+                        objectLineCount = 0;
+                        l1Needed = false;
+                        goto apply_master_bright;
+                    }
+                }
+            }
+            canPre3DCache = true;
+        }
+    }
+
     // Full-strength master brightness (factor >= 16) turns every output pixel white (1)
     // or black (2) regardless of dispMode, BG/OBJ layers, windows, or blending.
     // Bypass all layer rendering when display capture does not need layers[0], keeping
@@ -1007,6 +1146,67 @@ void Gpu2D::drawScanline(int line) {
         if (dispCnt & BIT(11)) drawText<0>(3, line);
         if (dispCnt & BIT(10)) drawText<0>(2, line);
         if (dispCnt & BIT(9)) drawText<0>(1, line);
+        if (canPre3DCache) {
+            bool hasSemiObj = false;
+            if (objectLineCount > 0) {
+                uint32_t orBits = 0;
+                for (int i = 0; i < 256; i++) orBits |= layers[0][i];
+                hasSemiObj = (orBits & BIT(25)) != 0;
+            }
+            if (!hasSemiObj) {
+                bool hasFront = false;
+                const int8_t p3d = bgCnt[0] & 3;
+                uint32_t *const c2d = &pre3dCache[line * 256];
+                uint8_t *const f2d = &pre3dFlags[line * 256];
+                const uint32_t *const l0 = layers[0];
+                const int8_t *const p0 = priorities[0];
+                const int8_t *const b0 = blendBits[0];
+                const int bc = bldCnt;
+                for (int i = 0; i < 256; i++) {
+                    c2d[i] = rgb5ToRgb6(l0[i]);
+                    uint8_t fl = 0u;
+                    if (p0[i] < p3d) { fl |= 1u; hasFront = true; }
+                    if (bc & BIT(8 + b0[i])) fl |= 2u;
+                    f2d[i] = fl;
+                }
+                pre3dHasFront[line] = hasFront;
+                pre3dKey[line] = curPre3DKey;
+                pre3dValid[line] = true;
+                const uint32_t *const line3D = core->gpu3DRenderer.getLine(line);
+                uint32_t *const dst = &framebuffer[line * 256];
+                const uint8_t alphaCls = core->gpu3DRenderer.getLineAlphaClass(line);
+                if (!hasFront && alphaCls == 1u) {
+                    memcpy(dst, line3D, 256 * sizeof(uint32_t));
+                } else if (!hasFront && alphaCls == 0u) {
+                    memcpy(dst, c2d, 256 * sizeof(uint32_t));
+                } else {
+                    for (int i = 0; i < 256; i++) {
+                        const uint8_t fl = f2d[i];
+                        if (fl & 1u) {
+                            dst[i] = c2d[i];
+                        } else {
+                            const uint32_t p3 = line3D[i];
+                            const uint32_t a3 = p3 & 0xFC0000u;
+                            if (a3 == 0xFC0000u) {
+                                dst[i] = p3;
+                            } else if (!a3) {
+                                dst[i] = c2d[i];
+                            } else if (fl & 2u) {
+                                const uint32_t c = c2d[i];
+                                const uint32_t eva = ((p3 >> 18) & 0x3Fu) + 1u;
+                                const uint32_t evb = 64u - eva;
+                                const uint32_t rb = ((p3 & 0x3F03Fu) * eva + (c & 0x3F03Fu) * evb) >> 6;
+                                const uint32_t g  = ((p3 & 0xFC0u)   * eva + (c & 0xFC0u)   * evb) >> 6;
+                                dst[i] = (rb & 0x3F03Fu) | (g & 0xFC0u);
+                            } else {
+                                dst[i] = p3;
+                            }
+                        }
+                    }
+                }
+                goto apply_master_bright;
+            }
+        }
         if (dispCnt & BIT(8)) drawText<0>(0, line);
         break;
 
@@ -1350,6 +1550,10 @@ apply_master_bright:
         }
         break;
     }
+    }
+    if (saveLineCache) {
+        lineCacheKey[line] = curLineKey;
+        lineCacheValid[line] = true;
     }
 }
 

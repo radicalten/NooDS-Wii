@@ -49,6 +49,10 @@ public:
     uint8_t palette[0x800] = {}; // 2KB palette
     uint8_t oam[0x800] = {}; // 2KB OAM
     uint32_t oamGen = 1; // v1.123: bumped on every DS-side write to OAM (see Gpu2D::buildObjectLineDs)
+    uint32_t vramBgGen[2] = { 1, 1 };
+        uint32_t vramObjGen[2] = { 1, 1 }; // bumped on 2D BG/OBJ VRAM writes or VRAM bank remaps
+    uint32_t palGen[2] = { 1, 1 };    // bumped on engine A/B palette writes
+    uint32_t oamEngGen[2] = { 1, 1 }; // bumped on engine A/B OAM writes
     uint8_t *engAExtPal[5] = {};
     uint8_t *engBExtPal[5] = {};
     uint8_t *tex3D[4] = {};
