@@ -199,7 +199,7 @@ void Memory::loadState(FILE *file) {
     fread(vramI, 1, sizeof(vramI), file);
     fread(oam, 1, sizeof(oam), file);
     oamGen++;
-    vramBgGen[0]++; vramBgGen[1]++; vramObjGen[0]++; vramObjGen[1]++; palGen[0]++; palGen[1]++; oamEngGen[0]++; oamEngGen[1]++;
+    vramBgGen[0]++; vramBgGen[1]++; vramBgOtherGen[0]++; vramObjGen[0]++; vramObjGen[1]++; palGen[0]++; palGen[1]++; oamEngGen[0]++; oamEngGen[1]++;
     fread(&gbaBiosAddr, sizeof(gbaBiosAddr), 1, file);
     fread(&gbaBiosOpenBus, sizeof(gbaBiosOpenBus), 1, file);
     fread(&gbaDmaOpenBus, sizeof(gbaDmaOpenBus), 1, file);
@@ -510,10 +510,17 @@ uint32_t g_vramTex3DGen[4] = { 1, 1, 1, 1 };
 uint32_t g_vramPal3DGen[6] = { 1, 1, 1, 1, 1, 1 };
 
 void Memory::updateVram() {
-    vramBgGen[0]++; vramBgGen[1]++; vramObjGen[0]++; vramObjGen[1]++;
     g_vramGen++;
+    VramMapping prevEngABg[32], prevEngBBg[8], prevEngAObj[16], prevEngBObj[8];
+    uint8_t *prevEngAExtPal[5], *prevEngBExtPal[5];
     uint8_t *prevTex3D[4];
     uint8_t *prevPal3D[6];
+    memcpy(prevEngABg, engABg, sizeof(engABg));
+    memcpy(prevEngBBg, engBBg, sizeof(engBBg));
+    memcpy(prevEngAObj, engAObj, sizeof(engAObj));
+    memcpy(prevEngBObj, engBObj, sizeof(engBObj));
+    memcpy(prevEngAExtPal, engAExtPal, sizeof(engAExtPal));
+    memcpy(prevEngBExtPal, engBExtPal, sizeof(engBExtPal));
     memcpy(prevTex3D, tex3D, sizeof(tex3D));
     memcpy(prevPal3D, pal3D, sizeof(pal3D));
     // Clear the previous VRAM mappings
@@ -789,6 +796,18 @@ void Memory::updateVram() {
     for (int i = 0; i < 6; i++) {
         if (pal3D[i] != prevPal3D[i]) g_vramPal3DGen[i]++;
     }
+    if (memcmp(engABg, prevEngABg, sizeof(engABg)) != 0 ||
+        memcmp(engAExtPal, prevEngAExtPal, 4 * sizeof(uint8_t *)) != 0)
+        vramBgGen[0]++; vramBgOtherGen[0]++;
+    if (memcmp(engBBg, prevEngBBg, sizeof(engBBg)) != 0 ||
+        memcmp(engBExtPal, prevEngBExtPal, 4 * sizeof(uint8_t *)) != 0)
+        vramBgGen[1]++;
+    if (memcmp(engAObj, prevEngAObj, sizeof(engAObj)) != 0 ||
+        engAExtPal[4] != prevEngAExtPal[4])
+        vramObjGen[0]++;
+    if (memcmp(engBObj, prevEngBObj, sizeof(engBObj)) != 0 ||
+        engBExtPal[4] != prevEngBExtPal[4])
+        vramObjGen[1]++;
 
     // Update the memory maps at the VRAM locations
     g_evCnt[3]++;
@@ -1158,7 +1177,7 @@ template <typename T> void Memory::writeFallback(bool arm7, uint32_t address, T 
                 mapping->write<T>(address & 0x3FFF, value);
                 if (changed) {
                     if (address & 0x400000u) vramObjGen[(address >> 21) & 1u]++;
-                    else                     vramBgGen[(address >> 21) & 1u]++;
+                    else { if (address & 0x200000u) vramBgGen[1]++; else markEngABgDirty(address, sizeof(T)); }
                 }
             } else {
                 mapping->write<T>(address & 0x3FFF, value);

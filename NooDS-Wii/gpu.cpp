@@ -139,47 +139,84 @@ static inline __attribute__((always_inline)) uint32_t pack565(uint32_t a, uint32
 #endif
 }
 
-static void tile565(const uint32_t *__restrict__ src, uint8_t *__restrict__ dst8) {
+static inline void tile565Strip(const uint32_t *__restrict__ r0, uint8_t *__restrict__ dst8) {
     uint32_t *dst = (uint32_t*)dst8;
-    for (int ty = 0; ty < 192; ty += 4) {
-        const uint32_t *r0 = src + ty * 256, *r1 = r0 + 256, *r2 = r1 + 256, *r3 = r2 + 256;
-        for (int tx = 0; tx < 256; tx += 4, dst += 8) {
+    const uint32_t *r1 = r0 + 256, *r2 = r1 + 256, *r3 = r2 + 256;
+    for (int tx = 0; tx < 256; tx += 4, dst += 8) {
 #ifdef GEKKO
-            __asm__ __volatile__("dcbz 0, %0" : : "r"(dst) : "memory");
+        __asm__ __volatile__("dcbz 0, %0" : : "r"(dst) : "memory");
 #endif
-            dst[0] = pack565(r0[tx], r0[tx + 1]);
-            dst[1] = pack565(r0[tx + 2], r0[tx + 3]);
-            dst[2] = pack565(r1[tx], r1[tx + 1]);
-            dst[3] = pack565(r1[tx + 2], r1[tx + 3]);
-            dst[4] = pack565(r2[tx], r2[tx + 1]);
-            dst[5] = pack565(r2[tx + 2], r2[tx + 3]);
-            dst[6] = pack565(r3[tx], r3[tx + 1]);
-            dst[7] = pack565(r3[tx + 2], r3[tx + 3]);
-        }
+        dst[0] = pack565(r0[tx], r0[tx + 1]);
+        dst[1] = pack565(r0[tx + 2], r0[tx + 3]);
+        dst[2] = pack565(r1[tx], r1[tx + 1]);
+        dst[3] = pack565(r1[tx + 2], r1[tx + 3]);
+        dst[4] = pack565(r2[tx], r2[tx + 1]);
+        dst[5] = pack565(r2[tx + 2], r2[tx + 3]);
+        dst[6] = pack565(r3[tx], r3[tx + 1]);
+        dst[7] = pack565(r3[tx + 2], r3[tx + 3]);
     }
 }
 
-bool Gpu::getFrameTex565(uint8_t *top, uint8_t *bottom, uint32_t *slotTopGen, uint32_t *slotBotGen, bool *topDirty, bool *botDirty) {
+static void tile565(const uint32_t *__restrict__ src, uint8_t *__restrict__ dst8) {
+    for (int s = 0; s < 48; s++)
+        tile565Strip(src + s * 4 * 256, dst8 + s * 2048);
+}
+
+static bool tile565Dirty(const uint32_t *__restrict__ src, uint8_t *__restrict__ dst8,
+                         const uint32_t *curStrips, uint32_t *slotStrips, bool forceAll,
+                         uint32_t *dirtyRange) {
+    int first = 48, last = -1;
+    for (int s = 0; s < 48; s++) {
+        const uint32_t g = curStrips[s];
+        if (forceAll || slotStrips[s] != g) {
+            tile565Strip(src + s * 4 * 256, dst8 + s * 2048);
+            slotStrips[s] = g;
+            if (s < first) first = s;
+            last = s;
+        }
+    }
+    if (dirtyRange) *dirtyRange = (last >= first) ? (((uint32_t)first << 16) | (uint32_t)(last + 1)) : 0u;
+    return last >= first;
+}
+
+bool Gpu::getFrameTex565(uint8_t *top, uint8_t *bottom, uint32_t *slotTopGen, uint32_t *slotBotGen, bool *topDirty, bool *botDirty,
+                         uint32_t *slotTopStrips, uint32_t *slotBotStrips, uint32_t *topDirtyRange, uint32_t *botDirtyRange) {
     if (!ready)
         return false;
     Buffers &buffers = framebuffers.front();
     bool td = true, bd = true;
+    if (topDirtyRange) *topDirtyRange = 48u;
+    if (botDirtyRange) *botDirtyRange = 48u;
     if (buffers.direct) {
         const int topIdx = buffers.topIsA ? 0 : 1;
         const int botIdx = buffers.topIsA ? 1 : 0;
         const uint32_t curTopGen = (core->gpu2D[topIdx].getFbGen() << 1) | (buffers.topIsA ? 1u : 0u);
         const uint32_t curBotGen = (core->gpu2D[botIdx].getFbGen() << 1) | (buffers.topIsA ? 0u : 1u);
         if (!slotTopGen || *slotTopGen != curTopGen) {
-            tile565(core->gpu2D[topIdx].getFramebuffer(), top);
+            if (slotTopStrips && slotTopGen) {
+                const bool forceAll = (*slotTopGen == 0) || ((*slotTopGen & 1u) != (curTopGen & 1u));
+                td = tile565Dirty(core->gpu2D[topIdx].getFramebuffer(), top,
+                                  core->gpu2D[topIdx].getFbStripGen(), slotTopStrips, forceAll, topDirtyRange);
+            } else {
+                tile565(core->gpu2D[topIdx].getFramebuffer(), top);
+            }
             if (slotTopGen) *slotTopGen = curTopGen;
         } else {
             td = false;
+            if (topDirtyRange) *topDirtyRange = 0u;
         }
         if (!slotBotGen || *slotBotGen != curBotGen) {
-            tile565(core->gpu2D[botIdx].getFramebuffer(), bottom);
+            if (slotBotStrips && slotBotGen) {
+                const bool forceAll = (*slotBotGen == 0) || ((*slotBotGen & 1u) != (curBotGen & 1u));
+                bd = tile565Dirty(core->gpu2D[botIdx].getFramebuffer(), bottom,
+                                  core->gpu2D[botIdx].getFbStripGen(), slotBotStrips, forceAll, botDirtyRange);
+            } else {
+                tile565(core->gpu2D[botIdx].getFramebuffer(), bottom);
+            }
             if (slotBotGen) *slotBotGen = curBotGen;
         } else {
             bd = false;
+            if (botDirtyRange) *botDirtyRange = 0u;
         }
     }
     else {
@@ -549,9 +586,11 @@ void Gpu::scanline256() {
 #ifdef GX3D_ALWAYS
     dirty3D |= BIT(0); // test builds: redraw 3D every frame, like a 60 fps game
 #endif
-    if (frames == 0 && dirty3D && (core->gpu2D[0].readDispCnt() & BIT(3)) && ((vCount + 48) % 263) < 192) {
+    const int line3d = (vCount + 48) % 263;
+    if (frames == 0 && dirty3D && (core->gpu2D[0].readDispCnt() & BIT(3)) && line3d < 192) {
         if (vCount == 215) dirty3D = BIT(1);
-        core->gpu3DRenderer.drawScanline((vCount + 48) % 263);
+        if (line3d == 0 || !core->gpu3DRenderer.isHwFrame())
+            core->gpu3DRenderer.drawScanline(line3d);
         if (vCount == 143) dirty3D &= ~BIT(1);
     }
 

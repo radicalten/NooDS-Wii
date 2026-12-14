@@ -279,7 +279,7 @@ void Dma::transfer(int channel) {
 #endif
     if (!core->gbaMode && !cpu && mode != 7 && wordCounts[channel] > 0 &&
         (dstAddrs[channel] & 0xFF000000u) == 0x06000000u) {
-        core->memory.vramBgGen[0]++; core->memory.vramBgGen[1]++;
+        core->memory.vramBgGen[0]++; core->memory.vramBgOtherGen[0]++; core->memory.vramBgGen[1]++;
         core->memory.vramObjGen[0]++; core->memory.vramObjGen[1]++;
     }
     // Perform the transfer

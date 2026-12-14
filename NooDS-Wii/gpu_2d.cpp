@@ -134,7 +134,9 @@ void Gpu2D::loadState(FILE *file) {
     fread(&masterBright, sizeof(masterBright), 1, file);
     memset(lineCacheValid, 0, sizeof(lineCacheValid));
     fbGen++;
+    for (int _s = 0; _s < 48; _s++) fbStripGen[_s]++;
     memset(pre3dValid, 0, sizeof(pre3dValid));
+    memset(pre3dOutPure2D, 0, sizeof(pre3dOutPure2D));
 }
 
 
@@ -775,7 +777,6 @@ void Gpu2D::drawScanline(int line) {
         saveLineCache = true;
     }
     lineCacheValid[line] = false;
-    fbGen++;
 
     // Tier 2: Pre-3D 2D layer cache for Engine A Mode 0 3D+2D lines without windows.
     bool canPre3DCache = false;
@@ -789,7 +790,17 @@ void Gpu2D::drawScanline(int line) {
         const uint8_t bm = ((rbm >= 2 && bldY == 0) || (rbm == 1 && nt2)) ? 0 : rbm;
         if (bm <= 1) {
             curPre3DKey.dispCnt = dispCnt;
-            curPre3DKey.vramBgGen = core->memory.vramBgGen[0];
+            if (lastSeenSlot0Gen != core->memory.vramBgSlot0Gen) {
+                const uint64_t dirty = core->memory.engABgSlot0Dirty;
+                core->memory.engABgSlot0Dirty = 0;
+                lastSeenSlot0Gen = core->memory.vramBgSlot0Gen;
+                if (dirty) {
+                    for (int y = 0; y < 192; y++)
+                        if (pre3dValid[y] && (pre3dSlot0Mask[y] & dirty))
+                            pre3dValid[y] = false;
+                }
+            }
+            curPre3DKey.vramBgGen = core->memory.vramBgOtherGen[0];
             curPre3DKey.vramObjGen = (dispCnt & BIT(12)) ? core->memory.vramObjGen[0] : 0u;
             curPre3DKey.palGen = core->memory.palGen[0];
             curPre3DKey.oamGen = (dispCnt & BIT(12)) ? core->memory.oamEngGen[0] : 0u;
@@ -800,16 +811,33 @@ void Gpu2D::drawScanline(int line) {
             curPre3DKey.bgOfs1 = (uint32_t)bgHOfs[1] | ((uint32_t)bgVOfs[1] << 16);
             curPre3DKey.bldMosaic = (uint32_t)bldCnt | ((uint32_t)mosaic << 16);
             if (pre3dValid[line] && pre3dKey[line] == curPre3DKey) {
+                const uint8_t alphaCls = core->gpu3DRenderer.getLineAlphaClass(line);
+                if (alphaCls == 0u) {
+                    // 3D layer is 100% transparent on this line: output is pure 2D (c2d) + masterBright.
+                    if (pre3dOutPure2D[line] && pre3dOutBright[line] == masterBright) {
+                        winMaskValid = false;
+                        objectLineCount = 0;
+                        l1Needed = false;
+                        return;
+                    }
+                    fbGen++; fbStripGen[line >> 2]++;
+                    memcpy(&framebuffer[line * 256], &pre3dCache[line * 256], 256 * sizeof(uint32_t));
+                    pre3dOutPure2D[line] = true;
+                    pre3dOutBright[line] = masterBright;
+                    winMaskValid = false;
+                    objectLineCount = 0;
+                    l1Needed = false;
+                    goto apply_master_bright;
+                }
+                fbGen++; fbStripGen[line >> 2]++;
+                pre3dOutPure2D[line] = false;
                 const uint32_t *const line3D = core->gpu3DRenderer.getLine(line);
                 const uint32_t *const c2d = &pre3dCache[line * 256];
                 const uint8_t *const f2d = &pre3dFlags[line * 256];
                 uint32_t *const dst = &framebuffer[line * 256];
-                const uint8_t alphaCls = core->gpu3DRenderer.getLineAlphaClass(line);
                 if (!pre3dHasFront[line]) {
                     if (alphaCls == 1u) {
                         memcpy(dst, line3D, 256 * sizeof(uint32_t));
-                    } else if (alphaCls == 0u) {
-                        memcpy(dst, c2d, 256 * sizeof(uint32_t));
                     } else {
                         for (int i = 0; i < 256; i++) {
                             const uint32_t p3 = line3D[i];
@@ -872,6 +900,8 @@ void Gpu2D::drawScanline(int line) {
                 if (!anyBgFront) {
                     const bool anyObj = (dispCnt & BIT(12)) && (buildObjectLine(line) != 0);
                     if (!anyObj) {
+                        fbGen++; fbStripGen[line >> 2]++;
+                        pre3dOutPure2D[line] = false;
                         memcpy(&framebuffer[line * 256], core->gpu3DRenderer.getLine(line), 256 * sizeof(uint32_t));
                         winMaskValid = false;
                         objectLineCount = 0;
@@ -883,6 +913,8 @@ void Gpu2D::drawScanline(int line) {
             canPre3DCache = true;
         }
     }
+    fbGen++; fbStripGen[line >> 2]++;
+    pre3dOutPure2D[line] = false;
 
     // Full-strength master brightness (factor >= 16) turns every output pixel white (1)
     // or black (2) regardless of dispMode, BG/OBJ layers, windows, or blending.
@@ -1145,9 +1177,11 @@ void Gpu2D::drawScanline(int line) {
     // Draw the background layers depending on the BG mode
     switch (uint8_t mode = bgMode) {
     case 0:
+        if (canPre3DCache) { recordingSlot0Mask = true; curSlot0Mask = 0; }
         if (dispCnt & BIT(11)) drawText<0>(3, line);
         if (dispCnt & BIT(10)) drawText<0>(2, line);
         if (dispCnt & BIT(9)) drawText<0>(1, line);
+        recordingSlot0Mask = false;
         if (canPre3DCache) {
             bool hasSemiObj = false;
             if (objectLineCount > 0) {
@@ -1173,6 +1207,7 @@ void Gpu2D::drawScanline(int line) {
                 }
                 pre3dHasFront[line] = hasFront;
                 pre3dKey[line] = curPre3DKey;
+                pre3dSlot0Mask[line] = curSlot0Mask;
                 pre3dValid[line] = true;
                 const uint32_t *const line3D = core->gpu3DRenderer.getLine(line);
                 uint32_t *const dst = &framebuffer[line * 256];
@@ -1716,6 +1751,7 @@ template <bool gbaMode> void Gpu2D::drawText(int bg, int line) {
     // reads are needed. A period of 1 is a visual no-op, so those layers
     // keep the fast tile path below.
     if ((bgCnt[bg] & BIT(6)) && (mosaic & 0xF)) {
+        if constexpr (!gbaMode) { if (recordingSlot0Mask) curSlot0Mask = ~0ULL; }
         int periodH = (mosaic & 0xF) + 1;
         int width = gbaMode ? 240 : 256;
         uint8_t *extPal = (bgCnt[bg] & BIT(7)) ?
@@ -1814,6 +1850,12 @@ template <bool gbaMode> void Gpu2D::drawText(int bg, int line) {
             tilePage1 = readMap[(tileBase + 0x800u) >> 12];
             tileOff1 = (tileBase + 0x800u) & 0xFFFu;
         }
+        if (recordingSlot0Mask) {
+            if (tileBase >= 0x06000000u && tileBase < 0x06004000u)
+                curSlot0Mask |= 1ULL << ((tileBase & 0x3FFFu) >> 8);
+            if (wide && (tileBase + 0x800u) >= 0x06000000u && (tileBase + 0x800u) < 0x06004000u)
+                curSlot0Mask |= 1ULL << (((tileBase + 0x800u) & 0x3FFFu) >> 8);
+        }
     }
     bool wroteAny = false;
     if (bgCnt[bg] & BIT(7)) { // 8-bit
@@ -1849,6 +1891,13 @@ template <bool gbaMode> void Gpu2D::drawText(int bg, int line) {
                 tile = fastRead16T<true>(tileAddr);
             }
             const uint32_t relOff = (uint32_t)(tile & 0x3FF) * 64u + (uint32_t)((tile & BIT(11)) ? (7 - ySub) : ySub) * 8u;
+            if constexpr (!gbaMode) {
+                if (recordingSlot0Mask) {
+                    const uint32_t a = indexBase + relOff;
+                    if (a >= 0x06000000u && a < 0x06004000u)
+                        curSlot0Mask |= 1ULL << ((a & 0x3FFFu) >> 8);
+                }
+            }
             uint32_t lo, hi;
             if constexpr (!gbaMode) {
                 if (idxContig) {
@@ -1967,6 +2016,13 @@ template <bool gbaMode> void Gpu2D::drawText(int bg, int line) {
                 tile = fastRead16T<true>(tileAddr);
             }
             const uint32_t relOff = (uint32_t)(tile & 0x3FF) * 32u + (uint32_t)((tile & BIT(11)) ? (7 - ySub) : ySub) * 4u;
+            if constexpr (!gbaMode) {
+                if (recordingSlot0Mask) {
+                    const uint32_t a = indexBase + relOff;
+                    if (a >= 0x06000000u && a < 0x06004000u)
+                        curSlot0Mask |= 1ULL << ((a & 0x3FFFu) >> 8);
+                }
+            }
             uint32_t indices;
             if constexpr (!gbaMode) {
                 if (idxContig) {
