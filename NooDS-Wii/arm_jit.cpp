@@ -330,6 +330,188 @@ void *Noods_MEM2_Alloc(size_t size);
 
 // R15 value (guest address of the instruction + 2*step) of the instruction being emitted; used by helper slow paths.
 static uint32_t s_emitInstrR15 = 0;
+
+static inline void emitLoadTablePtr(uint32_t *&p, uint8_t dst, uint8_t idx, uint32_t baseAddr, uint8_t tmp = JitPpc::R4) {
+    int16_t lo = (int16_t)(baseAddr & 0xFFFFu);
+    uint16_t hi = (uint16_t)((baseAddr - (uint32_t)(int32_t)lo) >> 16);
+    *p++ = JitPpc::addis(tmp, idx, (int16_t)hi);
+    *p++ = JitPpc::lwz(dst, tmp, lo);
+}
+
+// Same-base-register page-table & alignment hoisting state (uses volatile R10, zero stmw/lmw cost)
+static bool    s_hoistActive   = false;
+static int8_t  s_hoistBaseReg  = -1;
+static int32_t s_hoistSpanLo   = 0;
+static int32_t s_hoistSpanHi   = 0;
+static bool    s_hoistForRead  = false;
+static bool    s_hoistForWrite = false;
+static bool    s_hoistAligned4 = false;
+static bool    s_hoistAligned2 = false;
+
+static bool decodeHoistMemOp(bool thumb, bool arm7, uint32_t op,
+                             uint8_t &baseReg, int32_t &off, uint8_t &sizeBytes,
+                             bool &isStore, uint8_t &rd) {
+    if (thumb) {
+        uint16_t o = (uint16_t)op;
+        uint16_t top5 = o & 0xF800u;
+        if (top5 == 0x9800u || top5 == 0x9000u) { // LDR/STR Rd, [SP, #imm8<<2]
+            baseReg = 13; off = (int32_t)((o & 0xFFu) << 2); sizeBytes = 4;
+            isStore = (top5 == 0x9000u); rd = (uint8_t)((o >> 8) & 7u);
+            return true;
+        }
+        if (top5 == 0x6800u || top5 == 0x6000u) { // LDR/STR Rd, [Rb, #imm5<<2]
+            baseReg = (uint8_t)((o >> 3) & 7u); off = (int32_t)(((o >> 6) & 0x1Fu) << 2); sizeBytes = 4;
+            isStore = (top5 == 0x6000u); rd = (uint8_t)(o & 7u);
+            return true;
+        }
+        if (top5 == 0x7800u || top5 == 0x7000u) { // LDRB/STRB Rd, [Rb, #imm5]
+            baseReg = (uint8_t)((o >> 3) & 7u); off = (int32_t)((o >> 6) & 0x1Fu); sizeBytes = 1;
+            isStore = (top5 == 0x7000u); rd = (uint8_t)(o & 7u);
+            return true;
+        }
+        if (top5 == 0x8800u || top5 == 0x8000u) { // LDRH/STRH Rd, [Rb, #imm5<<1]
+            baseReg = (uint8_t)((o >> 3) & 7u); off = (int32_t)(((o >> 6) & 0x1Fu) << 1); sizeBytes = 2;
+            isStore = (top5 == 0x8000u); rd = (uint8_t)(o & 7u);
+            return true;
+        }
+        return false;
+    } else {
+        if ((op >> 28) != 0xEu) return false;
+        bool isLd = false, isSt = false;
+        const bool single = (op & 0x0C000000u) == 0x04000000u;
+        if (single) {
+            if ((op & (1u << 25)) != 0) return false; // register offset
+            bool pre = (op & (1u << 24)) != 0;
+            bool wb  = ((op & (1u << 21)) != 0) || !pre;
+            if (!pre || wb) return false;
+            isLd = (op & (1u << 20)) != 0;
+            isSt = !isLd;
+            sizeBytes = (op & (1u << 22)) ? 1 : 4;
+            uint32_t rawOff = op & 0xFFFu;
+            off = (op & (1u << 23)) ? (int32_t)rawOff : -(int32_t)rawOff;
+        } else if ((op & 0x0E000090u) == 0x00000090u && ((op >> 5) & 3u) != 0u) {
+            if ((op & (1u << 22)) == 0) return false; // register offset
+            bool pre = (op & (1u << 24)) != 0;
+            bool wb  = ((op & (1u << 21)) != 0) || !pre;
+            if (!pre || wb) return false;
+            uint8_t sh = (uint8_t)((op >> 5) & 3u);
+            bool lBit = (op & (1u << 20)) != 0;
+            if (lBit) { isLd = true; sizeBytes = (sh == 2u) ? 1 : 2; }
+            else if (sh == 1u) { isSt = true; sizeBytes = 2; }
+            else return false; // LDRD/STRD
+            uint32_t rawOff = ((op >> 4) & 0xF0u) | (op & 0xFu);
+            off = (op & (1u << 23)) ? (int32_t)rawOff : -(int32_t)rawOff;
+        } else {
+            return false;
+        }
+        (void)arm7;
+        baseReg = (uint8_t)((op >> 16) & 0xFu);
+        rd      = (uint8_t)((op >> 12) & 0xFu);
+        if (baseReg >= 15 || rd >= 15) return false;
+        if (sizeBytes == 4 && (off & 3) != 0) return false;
+        if (sizeBytes == 2 && (off & 1) != 0) return false;
+        isStore = isSt;
+        return isLd || isSt;
+    }
+}
+
+static bool instrPreservesHoist(bool thumb, bool arm7, uint32_t op, bool emitFlags, uint8_t baseReg) {
+    if (thumb) {
+        uint16_t o = (uint16_t)op;
+        uint8_t top3 = (uint8_t)(o >> 13);
+        if (top3 == 0) { // Shift imm / ADD/SUB reg/imm3
+            return ((uint8_t)(o & 7u)) != baseReg;
+        }
+        if (top3 == 1) { // MOV/CMP/ADD/SUB imm8
+            uint8_t sub = (uint8_t)((o >> 11) & 3u);
+            uint8_t rd = (uint8_t)((o >> 8) & 7u);
+            return (sub == 1) || (rd != baseReg);
+        }
+        if ((o & 0xFC00u) == 0x4000u) { // Thumb ALU
+            uint8_t alu = (uint8_t)((o >> 6) & 0xFu);
+            // Thumb reg-shifts (LSL=2, LSR=3, ASR=4, ROR=7) clobber R10 when emitFlags is true
+            if (emitFlags && (alu == 2 || alu == 3 || alu == 4 || alu == 7)) return false;
+            uint8_t rd = (uint8_t)(o & 7u);
+            return (alu == 8 || alu == 10 || alu == 11) || (rd != baseReg);
+        }
+        if ((o & 0xFC00u) == 0x4400u) { // Hi-reg ADD/CMP/MOV
+            uint8_t sub = (uint8_t)((o >> 8) & 3u);
+            if (sub == 3) return false; // BX
+            uint8_t rd = (uint8_t)((o & 7u) | ((o & 0x80u) >> 4));
+            return (sub == 1) || (rd != baseReg);
+        }
+        if ((o & 0xF800u) == 0x4800u) { // PC-rel LDR
+            return ((uint8_t)((o >> 8) & 7u)) != baseReg;
+        }
+        if ((o & 0xF000u) == 0x5000u) { // Reg-offset LDR/STR
+            bool isLoad = (o & 0x0800u) != 0;
+            return !isLoad || ((uint8_t)(o & 7u)) != baseReg;
+        }
+        if ((o & 0xE000u) == 0x6000u || (o & 0xF000u) == 0x8000u) { // Imm-offset LDR/STR
+            bool isLoad = (o & 0x0800u) != 0;
+            return !isLoad || ((uint8_t)(o & 7u)) != baseReg;
+        }
+        if ((o & 0xF000u) == 0x9000u) { // SP-rel LDR/STR
+            bool isLoad = (o & 0x0800u) != 0;
+            return !isLoad || ((uint8_t)((o >> 8) & 7u)) != baseReg;
+        }
+        if ((o & 0xF000u) == 0xA000u) { // ADD Rd, PC/SP, #imm8
+            return ((uint8_t)((o >> 8) & 7u)) != baseReg;
+        }
+        if ((o & 0xFF00u) == 0xB000u) { // ADD/SUB SP, #imm7
+            return baseReg != 13;
+        }
+        return false; // PUSH/POP/LDM/STM/etc.
+    } else {
+        if ((op >> 28) != 0xEu) return false;
+        uint32_t bits27_25 = (op >> 25) & 7u;
+        if (bits27_25 == 0 || bits27_25 == 1) {
+            if (bits27_25 == 0 && (op & 0x0FC000F0u) == 0x00000090u) { // MUL/MLA
+                return ((uint8_t)((op >> 16) & 0xFu)) != baseReg;
+            }
+            if (bits27_25 == 0 && (op & 0x0F8000F0u) == 0x00800090u) { // UMULL/UMLAL/SMULL/SMLAL
+                return false;
+            }
+            if (bits27_25 == 0 && (op & 0x0FB00FF0u) == 0x01000090u) return false; // SWP
+            if (bits27_25 == 0 && (op & 0x0E000090u) == 0x00000090u) { // Halfword/signed LDR/STR
+                uint8_t rn = (uint8_t)((op >> 16) & 0xFu), rd = (uint8_t)((op >> 12) & 0xFu);
+                bool wb = ((op & (1u << 21)) != 0) || ((op & (1u << 24)) == 0);
+                if (wb && rn == baseReg) return false;
+                if ((op & (1u << 20)) && rd == baseReg) return false;
+                return true;
+            }
+            if (bits27_25 == 0 && (op & 0x0FB00FF0u) == 0x01000000u) return false; // MRS
+            if ((op & 0x0DB0F000u) == 0x0120F000u) return false; // MSR
+            if (!arm7 && bits27_25 == 0 && (op & 0x0F900090u) == 0x01000080u) { // DSP mul
+                return ((uint8_t)((op >> 16) & 0xFu)) != baseReg;
+            }
+            if (!arm7 && (op & 0x0FFF0FF0u) == 0x016F0F10u) { // CLZ
+                return ((uint8_t)((op >> 12) & 0xFu)) != baseReg;
+            }
+            // Standard ARM ALU
+            uint8_t alu = (uint8_t)((op >> 21) & 0xFu);
+            bool setFlags = ((op & (1u << 20)) != 0) && emitFlags;
+            bool logicalOp = (alu == 0 || alu == 1 || alu == 8 || alu == 9 || alu == 12 || alu == 13 || alu == 14 || alu == 15);
+            if (bits27_25 == 0 && setFlags && logicalOp) {
+                bool regShift = (op & (1u << 4)) != 0;
+                uint8_t shType = (uint8_t)((op >> 5) & 3u);
+                uint8_t shImm  = (uint8_t)((op >> 7) & 0x1Fu);
+                if (regShift || !(shType == 0 && shImm == 0)) return false; // clobbers R10
+            }
+            uint8_t rd = (uint8_t)((op >> 12) & 0xFu);
+            if ((alu < 8 || alu >= 12) && rd == baseReg) return false;
+            return true;
+        }
+        if (bits27_25 == 2 || bits27_25 == 3) { // LDR/STR word/byte
+            uint8_t rn = (uint8_t)((op >> 16) & 0xFu), rd = (uint8_t)((op >> 12) & 0xFu);
+            bool wb = ((op & (1u << 21)) != 0) || ((op & (1u << 24)) == 0);
+            if (wb && rn == baseReg) return false;
+            if ((op & (1u << 20)) && rd == baseReg) return false;
+            return true;
+        }
+        return false; // LDM/STM/etc.
+    }
+}
 // Match candidate history to the compiled table: ARM9 dual, ARM7, ARM9 solo.
 // A rejection/hotness record from one ARM9 execution context is not evidence
 // about eligibility in the other table (store/loop policy can differ there).
@@ -1280,6 +1462,7 @@ void ArmPpcJit::flushCodeRange(void *start, size_t byteCount) {
 }
 
 static uint32_t *s_dynStub = nullptr; // v1.119: shared dynamic-link routine of the current pool
+static uint32_t *s_dynStub7 = nullptr;
 static uint32_t *s_linkStub[8];
 static uint32_t *s_slowTramp = nullptr; // v1.121
 static Core *s_activeCore = nullptr;
@@ -1332,7 +1515,7 @@ void ArmPpcJit::init() {
     s_forwardBlocks = s_forwardLoads = 0;
     s_sequentialPC[0] = s_sequentialPC[1] = 0;
     s_sequentialSuppressed = 0;
-    s_activeCore = nullptr; s_dynStub = nullptr; s_slowTramp = nullptr; s_smcCheck = nullptr; s_ioReadWord9 = nullptr; s_ioWriteWord9 = nullptr; s_ioWriteHalf9 = nullptr; s_ioReadWord7 = nullptr; s_ioWriteWord7 = nullptr; std::memset(s_pollHalf, 0, sizeof(s_pollHalf)); std::memset(s_linkStub, 0, sizeof(s_linkStub)); // v1.121: routines live in the pool
+    s_activeCore = nullptr; s_dynStub = nullptr; s_dynStub7 = nullptr; s_slowTramp = nullptr; s_smcCheck = nullptr; s_ioReadWord9 = nullptr; s_ioWriteWord9 = nullptr; s_ioWriteHalf9 = nullptr; s_ioReadWord7 = nullptr; s_ioWriteWord7 = nullptr; std::memset(s_pollHalf, 0, sizeof(s_pollHalf)); std::memset(s_linkStub, 0, sizeof(s_linkStub)); // v1.121: routines live in the pool
     if (poolLimitWords == 0 || poolLimitWords > s_codeCapacityWords)
         poolLimitWords = s_codeCapacityWords;
     currentEpoch = 1;
@@ -1379,9 +1562,10 @@ void ArmPpcJit::setPoolLimitWords(size_t maxWords) {
 
 static bool s_linkOn = false;
 static bool s_dynLinkOn = false;
+static bool s_dynLinkArm7 = false;
 void ArmPpcJit::wrapPool() {
     poolWordsUsed = 0;
-    s_dynStub = nullptr;
+    s_dynStub = nullptr; s_dynStub7 = nullptr;
     std::memset(s_linkStub, 0, sizeof(s_linkStub));
     s_slowTramp = nullptr;
     s_smcCheck = nullptr;
@@ -3366,7 +3550,7 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
     const int16_t offPcDat = (int16_t)offsetof(Interpreter, pcData);
     const int16_t offPipe0 = (int16_t)offsetof(Interpreter, pipeline);
     using namespace JitPpc;
-    ensureSpace(256);
+    ensureSpace(448);
     alignCodePool();
     uint32_t *const start = codePool + poolWordsUsed;
     uint32_t *p = start;
@@ -3522,10 +3706,124 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
     *p++ = lmw(JIT_SAVE_FIRST_REG, R1, JIT_SAVE_OFF);
     *p++ = addi(R1, R1, JIT_FRAME_SIZE);
     *p++ = blr();
+    // ARM7 dynamic link routine (s_dynStub7, DS mode, half-speed shift=1, no MPU)
+    uint32_t *const start7 = p;
+    uint32_t *fails7[32]; int failKind7[32]; int nf7 = 0;
+    auto fail7 = [&](int k) { failKind7[nf7] = k; fails7[nf7++] = p++; };
+    *p++ = lis(R10, hi(&core->globalCycles));
+    *p++ = lwz(R10, R10, lo(&core->globalCycles));
+    *p++ = slwi(R28, R3, 1);
+    *p++ = add(R28, R10, R28);
+    *p++ = lis(R10, hi(&core->events.frontCycles));
+    *p++ = lwz(R29, R10, lo(&core->events.frontCycles));
+    *p++ = cmplw(0, R28, R29); fail7(3);
+    *p++ = lis(R10, hi(&ArmPpcJit::linkMode));
+    *p++ = lwz(R10, R10, lo(&ArmPpcJit::linkMode));
+    *p++ = cmpwi(0, R10, 3);
+    uint32_t *const bSolo7 = p++;
+    *p++ = cmpwi(0, R10, 5); fail7(0);
+    *p++ = lis(R10, hi(&ArmPpcJit::linkEvTarget));
+    *p++ = lwz(R10, R10, lo(&ArmPpcJit::linkEvTarget));
+    *p++ = cmplw(0, R10, R29);
+    uint32_t *const bKeep7 = p++;
+    *p++ = mr(R29, R10);
+    *bKeep7 = bge((int16_t)((p - bKeep7) * 4));
+    *p++ = cmplw(0, R28, R29); fail7(3);
+    *bSolo7 = beq((int16_t)((p - bSolo7) * 4));
+
+    *p++ = lbz(R9, R31, (int16_t)offsetof(Interpreter, halted));
+    *p++ = cmpwi(0, R9, 0); fail7(0);
+    *p++ = lwz(R4, R31, offPcDat);
+    *p++ = cmpwi(0, R4, 0); fail7(1);
+    *p++ = lwz(R5, R31, offR15);
+    *p++ = lwz(R6, R31, offPipe0);
+    *p++ = lwz(R7, R31, (int16_t)(offPipe0 + 4));
+    *p++ = lwz(R9, R31, (int16_t)offsetof(Interpreter, cpsr));
+    *p++ = andi_rc(R10, R9, 0x20);
+    uint32_t *const bArm7 = p++;
+    *p++ = addi(R10, R5, 2);
+    *p++ = andi_rc(R10, R10, 0xFFE); fail7(1);
+    *p++ = addi(R5, R5, -2);
+    *p++ = srwi(R8, R5, 1);
+    *p++ = li(R11, 3);
+    *p++ = li(R12, 2);
+    uint32_t *const bCommon7 = p++;
+    *bArm7 = beq((int16_t)((p - bArm7) * 4));
+    *p++ = addi(R10, R5, 4);
+    *p++ = andi_rc(R10, R10, 0xFFC); fail7(1);
+    *p++ = srwi(R10, R6, 28);
+    *p++ = cmpwi(0, R10, 14);
+    uint32_t *const bAl7 = p++;
+    *p++ = slwi(R10, R10, 4);
+    *p++ = rlwimi(R10, R9, 4, 28, 31);
+    *p++ = addis(R10, R10, hi(&Interpreter::condition[0]));
+    *p++ = lbz(R10, R10, lo(&Interpreter::condition[0]));
+    *p++ = cmpwi(0, R10, 1); fail7(0);
+    *bAl7 = beq((int16_t)((p - bAl7) * 4));
+    *p++ = addi(R5, R5, -4);
+    *p++ = srwi(R8, R5, 2);
+    *p++ = li(R11, 1);
+    *p++ = li(R12, 4);
+    *bCommon7 = b((int32_t)((p - bCommon7) * 4));
+
+    *p++ = srwi(R10, R5, 11);
+    *p++ = xor_(R8, R8, R10);
+    *p++ = rlwinm(R8, R8, 5, 12, 26);
+    emitLoadImm32(p, R10, (uint32_t)(uintptr_t)&blockTable[1][0]);
+    *p++ = add(R8, R8, R10);
+    *p++ = lwz(R10, R8, 0);
+    *p++ = cmpw(0, R10, R5); fail7(0);
+    *p++ = lwz(R10, R8, 4);
+    *p++ = cmpw(0, R10, R6); fail7(0);
+    *p++ = lwz(R10, R8, 8);
+    *p++ = cmpw(0, R10, R7); fail7(0);
+    *p++ = lis(R10, hi(&currentEpoch));
+    *p++ = lwz(R10, R10, lo(&currentEpoch));
+    *p++ = slwi(R10, R10, 2);
+    *p++ = or_(R10, R10, R11);
+    *p++ = lwz(R0, R8, 16);
+    *p++ = cmpw(0, R0, R10); fail7(0);
+    *p++ = rlwinm(R10, R5, 22, 15, 29);
+    *p++ = addis(R10, R10, hi(&ArmPpcJit::pageEpoch[1][0]));
+    *p++ = lwz(R10, R10, lo(&ArmPpcJit::pageEpoch[1][0]));
+    *p++ = lwz(R0, R8, 20);
+    *p++ = cmpw(0, R0, R10); fail7(0);
+    *p++ = lhz(R11, R8, 26);
+    *p++ = cmplwi(0, R11, 255); fail7(2);
+    *p++ = slwi(R11, R11, 1);
+    *p++ = add(R10, R28, R11);
+    *p++ = cmplw(0, R10, R29); fail7(3);
+
+    *p++ = lis(R7, hi(&core->globalCycles));
+    *p++ = stw(R28, R7, lo(&core->globalCycles));
+    *p++ = stw(R28, R31, (int16_t)offsetof(Interpreter, cycles));
+    *p++ = lwz(R5, R31, offR15);
+    *p++ = add(R5, R5, R12);
+    *p++ = stw(R5, R31, offR15);
+    *p++ = add(R4, R4, R12);
+    *p++ = stw(R4, R31, offPcDat);
+    *p++ = lwz(R0, R1, JIT_LR_SAVE_OFF);
+    *p++ = mtlr(R0);
+    *p++ = li(R30, 1);
+    *p++ = lwz(R12, R8, 28);
+    *p++ = mtctr(R12);
+    *p++ = bctr();
+
+    for (int i = 0; i < nf7; i++) {
+        const int16_t d = (int16_t)((p - fails7[i]) * 4);
+        *fails7[i] = failKind7[i] == 0 ? bne(d) : failKind7[i] == 1 ? beq(d) : failKind7[i] == 2 ? bgt(d) : bge(d);
+    }
+    *p++ = lwz(R0, R1, JIT_LR_SAVE_OFF);
+    *p++ = mtlr(R0);
+    *p++ = lmw(JIT_SAVE_FIRST_REG, R1, JIT_SAVE_OFF);
+    *p++ = addi(R1, R1, JIT_FRAME_SIZE);
+    *p++ = blr();
+
     const size_t words = (size_t)(p - start);
     poolWordsUsed += words;
     flushCodeRange(start, words * sizeof(uint32_t));
     s_dynStub = start;
+    s_dynStub7 = start7;
 }
 
 int ArmPpcJit::linkMpuPage(Interpreter *cpu, uint32_t page) {
@@ -3539,8 +3837,9 @@ int ArmPpcJit::linkMpuPage(Interpreter *cpu, uint32_t page) {
 // Ends a block with a jump to the dynamic-link routine (R3 = cycles). False: not available
 // for this block, emit the normal return.
 bool ArmPpcJit::emitDynLink(uint32_t *&p) {
-    if (!NOODS_BLOCK_LINK || !NOODS_LINK_DYN || !s_dynLinkOn || !s_dynStub) return false;
-    *p = JitPpc::b((int32_t)((s_dynStub - p) * 4));
+    uint32_t *target = s_dynLinkArm7 ? s_dynStub7 : s_dynStub;
+    if (!NOODS_BLOCK_LINK || !NOODS_LINK_DYN || !s_dynLinkOn || !target) return false;
+    *p = JitPpc::b((int32_t)((target - p) * 4));
     p++;
     return true;
 }
@@ -4452,14 +4751,96 @@ bool ArmPpcJit::emitPcDestLoadTerminatorArm(uint32_t *&p, Interpreter *cpu, uint
 }
 
 bool ArmPpcJit::emitNativeLoadThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcode, int &outCycles) {
+    const uint32_t offTblOff = (uint32_t)(offsetof(Core, memory) + (cpu->arm7 ? offsetof(Memory, readMap7) : offsetof(Memory, readMap9A)));
+
+    // Opt 2A: PC-relative literal pool LDR Rd, [PC, #imm8<<2] (compile-time constant page slot)
+    if ((opcode & 0xF800u) == 0x4800u) {
+        uint8_t rd = (uint8_t)((opcode >> 8) & 7u);
+        uint32_t addr = (s_emitInstrR15 & ~3u) + ((opcode & 0xFFu) << 2);
+        uint32_t slotAddr = (uint32_t)(uintptr_t)cpu->core + offTblOff + ((addr >> 12) << 2);
+        int16_t sLo = (int16_t)(slotAddr & 0xFFFFu);
+        uint16_t sHi = (uint16_t)((slotAddr - (uint32_t)(int32_t)sLo) >> 16);
+        uint32_t pageOff = addr & 0xFFCu;
+
+        *p++ = JitPpc::lis(JitPpc::R4, (int16_t)sHi);
+        *p++ = JitPpc::lwz(JitPpc::R6, JitPpc::R4, sLo);
+        *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
+        uint32_t *bSlow = p++;
+
+        uint8_t dst = regOrScratch(rd, JitPpc::R8);
+        if (pageOff == 0) {
+            *p++ = JitPpc::lwbrx(dst, 0, JitPpc::R6);
+        } else {
+            *p++ = JitPpc::li(JitPpc::R7, (int16_t)pageOff);
+            *p++ = JitPpc::lwbrx(dst, JitPpc::R6, JitPpc::R7);
+        }
+        commitGuestReg(p, rd, dst);
+        uint32_t *bOver = p++;
+
+        uint32_t *slow = p;
+        uint32_t *fastJumps[2];
+        int fastJumpCnt = 0;
+#if NOODS_V130_JIT
+        emitLoadImm32(p, JitPpc::R3, addr);
+        if (!cpu->arm7) *p++ = JitPpc::li(JitPpc::R11, (int16_t)s_emitTimeShift);
+        uint32_t *ioStub = cpu->arm7 ? s_ioReadWord7 : s_ioReadWord9;
+        *p = JitPpc::bl((int32_t)((ioStub - p) * 4)); ++p;
+        *p++ = JitPpc::cmpwi(0, JitPpc::R0, 0);
+        uint32_t *miss = p++;
+        emitStoreGuestReg(p, JitPpc::R8, rd);
+        fastJumps[fastJumpCnt++] = p++;
+        *miss = JitPpc::beq((int16_t)((p - miss) * 4));
+#endif
+        uintptr_t helper = resolveThumbHandler(opcode);
+        *p++ = JitPpc::mr(JitPpc::R3, JitPpc::R31);
+        emitLoadImm32(p, JitPpc::R4, opcode);
+        emitLoadImm32(p, JitPpc::R12, (uint32_t)helper);
+        emitSlowCall(p);
+        if (s_hoistActive) *p++ = JitPpc::li(JitPpc::R10, 0);
+
+        uint32_t *join = p;
+        *bSlow = JitPpc::beq((int16_t)((slow - bSlow) * 4));
+        *bOver = JitPpc::b((int32_t)((join - bOver) * 4));
+        for (int i = 0; i < fastJumpCnt; i++)
+            *fastJumps[i] = JitPpc::b((int32_t)((join - fastJumps[i]) * 4));
+
+        outCycles = cpu->arm7 ? 3 : 1;
+        return true;
+    }
+
     bool isByte = false, isHalf = false, isSigned = false;
     uint8_t rd = 0;
+    uint32_t *bHoistDone = nullptr;
 
-    if ((opcode & 0xF800u) == 0x4800u) { // LDR Rd, [PC, #imm8<<2]
-        rd = (uint8_t)((opcode >> 8) & 7u);
-        uint32_t addr = (s_emitInstrR15 & ~3u) + ((opcode & 0xFFu) << 2);
-        emitLoadImm32(p, JitPpc::R3, addr);
-    } else if ((opcode & 0xF800u) == 0x9800u) { // LDR Rd, [SP, #imm8<<2]
+    // Opt 2B: Same-base-register hoisted R10 fast path for SP/imm loads
+    if (s_hoistActive && s_hoistForRead && (opcode & 0xF000u) != 0x5000u) {
+        uint8_t hBase = 0, hSz = 0, hRd = 0;
+        int32_t hOff = 0;
+        bool hSt = false;
+        if (decodeHoistMemOp(true, cpu->arm7, opcode, hBase, hOff, hSz, hSt, hRd) &&
+            !hSt && hBase == (uint8_t)s_hoistBaseReg &&
+            hOff >= s_hoistSpanLo && (hOff + hSz - 1) <= s_hoistSpanHi &&
+            (hSz == 1 || (hSz == 2 && (s_hoistAligned2 || s_hoistAligned4)) || (hSz == 4 && s_hoistAligned4))) {
+            *p++ = JitPpc::cmpwi(0, JitPpc::R10, 0);
+            uint32_t *bHoistMiss = p++;
+            uint8_t dst = regOrScratch(hRd, JitPpc::R8);
+            int32_t disp = hOff - s_hoistSpanLo;
+            if (hSz == 1) {
+                *p++ = JitPpc::lbz(dst, JitPpc::R10, (int16_t)disp);
+            } else if (hSz == 2) {
+                if (disp == 0) *p++ = JitPpc::lhbrx(dst, 0, JitPpc::R10);
+                else { *p++ = JitPpc::li(JitPpc::R7, (int16_t)disp); *p++ = JitPpc::lhbrx(dst, JitPpc::R10, JitPpc::R7); }
+            } else {
+                if (disp == 0) *p++ = JitPpc::lwbrx(dst, 0, JitPpc::R10);
+                else { *p++ = JitPpc::li(JitPpc::R7, (int16_t)disp); *p++ = JitPpc::lwbrx(dst, JitPpc::R10, JitPpc::R7); }
+            }
+            commitGuestReg(p, hRd, dst);
+            bHoistDone = p++;
+            *bHoistMiss = JitPpc::beq((int16_t)((p - bHoistMiss) * 4));
+        }
+    }
+
+    if ((opcode & 0xF800u) == 0x9800u) { // LDR Rd, [SP, #imm8<<2]
         rd = (uint8_t)((opcode >> 8) & 7u);
         uint32_t off = (opcode & 0xFFu) << 2;
         uint8_t spR = regOrLoad(p, 13, JitPpc::R3);
@@ -4497,11 +4878,9 @@ bool ArmPpcJit::emitNativeLoadThumb(uint32_t *&p, Interpreter *cpu, uint16_t opc
     }
 #endif
 
-    const uint32_t offTblOff = (uint32_t)(offsetof(Core, memory) + (cpu->arm7 ? offsetof(Memory, readMap7) : offsetof(Memory, readMap9A)));
     *p++ = JitPpc::rlwinm(JitPpc::R5, JitPpc::R3, 22, 10, 29); // (address >> 12) * 4
     // The Core and its inline page tables remain stable until JIT reset.
-    emitLoadImm32(p, JitPpc::R4, (uint32_t)(uintptr_t)cpu->core + offTblOff);
-    *p++ = JitPpc::lwzx(JitPpc::R6, JitPpc::R4, JitPpc::R5);
+    emitLoadTablePtr(p, JitPpc::R6, JitPpc::R5, (uint32_t)(uintptr_t)cpu->core + offTblOff);
     *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
     uint32_t *bSlow = p++;
 
@@ -4526,11 +4905,9 @@ bool ArmPpcJit::emitNativeLoadThumb(uint32_t *&p, Interpreter *cpu, uint16_t opc
         }
     } else {
         *p++ = JitPpc::lwbrx(dst, 0, JitPpc::R7);
-        if ((opcode & 0xF800u) != 0x4800u) {
-            *p++ = JitPpc::rlwinm(JitPpc::R9, JitPpc::R3, 3, 27, 28);
-            *p++ = JitPpc::subfic(JitPpc::R9, JitPpc::R9, 32);
-            *p++ = JitPpc::rlwnm(dst, dst, JitPpc::R9, 0, 31);
-        }
+        *p++ = JitPpc::rlwinm(JitPpc::R9, JitPpc::R3, 3, 27, 28);
+        *p++ = JitPpc::subfic(JitPpc::R9, JitPpc::R9, 32);
+        *p++ = JitPpc::rlwnm(dst, dst, JitPpc::R9, 0, 31);
     }
     commitGuestReg(p, rd, dst);
     uint32_t *bOver = p++;
@@ -4555,8 +4932,10 @@ bool ArmPpcJit::emitNativeLoadThumb(uint32_t *&p, Interpreter *cpu, uint16_t opc
     emitLoadImm32(p, JitPpc::R4, opcode);
     emitLoadImm32(p, JitPpc::R12, (uint32_t)helper);
     emitSlowCall(p); // v1.121: shared trampoline (R12 = helper)
+    if (s_hoistActive) *p++ = JitPpc::li(JitPpc::R10, 0);
 
     uint32_t *join = p;
+    if (bHoistDone) *bHoistDone = JitPpc::b((int32_t)((join - bHoistDone) * 4));
     *bSlow = JitPpc::beq((int16_t)((slow - bSlow) * 4));
     *bOver = JitPpc::b((int32_t)((join - bOver) * 4));
     for (int i = 0; i < fastJumpCnt; i++)
@@ -4569,6 +4948,34 @@ bool ArmPpcJit::emitNativeLoadThumb(uint32_t *&p, Interpreter *cpu, uint16_t opc
 bool ArmPpcJit::emitNativeStoreThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcode, int &outCycles) {
     bool isByte = false, isHalf = false;
     uint8_t rd = 0;
+    uint32_t *bHoistDone = nullptr;
+
+    // Opt 2B: Same-base-register hoisted R10 fast path for SP/imm stores (zero SMC/page lookup!)
+    if (s_hoistActive && s_hoistForWrite && (opcode & 0xF000u) != 0x5000u) {
+        uint8_t hBase = 0, hSz = 0, hRd = 0;
+        int32_t hOff = 0;
+        bool hSt = false;
+        if (decodeHoistMemOp(true, cpu->arm7, opcode, hBase, hOff, hSz, hSt, hRd) &&
+            hSt && hBase == (uint8_t)s_hoistBaseReg &&
+            hOff >= s_hoistSpanLo && (hOff + hSz - 1) <= s_hoistSpanHi &&
+            (hSz == 1 || (hSz == 2 && (s_hoistAligned2 || s_hoistAligned4)) || (hSz == 4 && s_hoistAligned4))) {
+            uint8_t valR = regOrLoad(p, hRd, JitPpc::R8);
+            *p++ = JitPpc::cmpwi(0, JitPpc::R10, 0);
+            uint32_t *bHoistMiss = p++;
+            int32_t disp = hOff - s_hoistSpanLo;
+            if (hSz == 1) {
+                *p++ = JitPpc::stb(valR, JitPpc::R10, (int16_t)disp);
+            } else if (hSz == 2) {
+                if (disp == 0) *p++ = JitPpc::sthbrx(valR, 0, JitPpc::R10);
+                else { *p++ = JitPpc::li(JitPpc::R7, (int16_t)disp); *p++ = JitPpc::sthbrx(valR, JitPpc::R10, JitPpc::R7); }
+            } else {
+                if (disp == 0) *p++ = JitPpc::stwbrx(valR, 0, JitPpc::R10);
+                else { *p++ = JitPpc::li(JitPpc::R7, (int16_t)disp); *p++ = JitPpc::stwbrx(valR, JitPpc::R10, JitPpc::R7); }
+            }
+            bHoistDone = p++;
+            *bHoistMiss = JitPpc::beq((int16_t)((p - bHoistMiss) * 4));
+        }
+    }
 
     if ((opcode & 0xF800u) == 0x9000u) { // STR Rd, [SP, #imm8<<2]
         rd = (uint8_t)((opcode >> 8) & 7u);
@@ -4602,8 +5009,7 @@ bool ArmPpcJit::emitNativeStoreThumb(uint32_t *&p, Interpreter *cpu, uint16_t op
     const uint32_t wmTblOff = (uint32_t)(offsetof(Core, memory) + (cpu->arm7 ? offsetof(Memory, writeMap7) : offsetof(Memory, writeMap9A)));
     *p++ = JitPpc::rlwinm(JitPpc::R5, JitPpc::R3, 22, 10, 29); // (address >> 12) * 4
     // The Core and its inline page tables remain stable until JIT reset.
-    emitLoadImm32(p, JitPpc::R4, (uint32_t)(uintptr_t)cpu->core + wmTblOff);
-    *p++ = JitPpc::lwzx(JitPpc::R6, JitPpc::R4, JitPpc::R5);
+    emitLoadTablePtr(p, JitPpc::R6, JitPpc::R5, (uint32_t)(uintptr_t)cpu->core + wmTblOff);
     *p++ = JitPpc::andi_rc(JitPpc::R0, JitPpc::R6, 1u); // page-tagged zero-cost SMC bit
     uint32_t *bSmcTag = p++;
     *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
@@ -4666,8 +5072,10 @@ bool ArmPpcJit::emitNativeStoreThumb(uint32_t *&p, Interpreter *cpu, uint16_t op
         emitLoadImm32(p, JitPpc::R12, (uint32_t)helper);
     }
     emitSlowCall(p); // v1.121: shared trampoline (R12 = helper)
+    if (s_hoistActive) *p++ = JitPpc::li(JitPpc::R10, 0);
 
     uint32_t *join = p;
+    if (bHoistDone) *bHoistDone = JitPpc::b((int32_t)((join - bHoistDone) * 4));
     *bSmcTag = JitPpc::bne((int16_t)((smcCheck - bSmcTag) * 4));
     *bBusy   = JitPpc::bne((int16_t)((slow - bBusy) * 4));
     *bSlow   = JitPpc::beq((int16_t)((slow - bSlow) * 4));
@@ -4717,8 +5125,7 @@ bool ArmPpcJit::emitNativePushPop(uint32_t *&p, Interpreter *cpu, uint16_t regMa
         ? (cpu->arm7 ? offsetof(Memory, readMap7) : offsetof(Memory, readMap9A))
         : (cpu->arm7 ? offsetof(Memory, writeMap7) : offsetof(Memory, writeMap9A))));
     *p++ = JitPpc::rlwinm(JitPpc::R5, JitPpc::R3, 22, 10, 29); // (address >> 12) * 4
-    emitLoadImm32(p, JitPpc::R4, (uint32_t)(uintptr_t)cpu->core + tblOff);
-    *p++ = JitPpc::lwzx(JitPpc::R6, JitPpc::R4, JitPpc::R5);
+    emitLoadTablePtr(p, JitPpc::R6, JitPpc::R5, (uint32_t)(uintptr_t)cpu->core + tblOff);
     if (!isLoad) {
         *p++ = JitPpc::andi_rc(JitPpc::R0, JitPpc::R6, 1u);
         slowFix[slowCnt++] = p++; // bne slow (rare: STM into code page)
@@ -4859,6 +5266,101 @@ bool ArmPpcJit::emitNativeLoadArm(uint32_t *&p, Interpreter *cpu, uint32_t opcod
     const uint8_t rn = (uint8_t)((opcode >> 16) & 0xF);
     const uint8_t rd = (uint8_t)((opcode >> 12) & 0xF);
     const bool immOff = single ? ((opcode & (1u << 25)) == 0) : ((opcode & (1u << 22)) != 0);
+    const uint32_t offTblOff = (uint32_t)(offsetof(Core, memory) + (cpu->arm7 ? offsetof(Memory, readMap7) : offsetof(Memory, readMap9A)));
+
+    // Opt 2A: PC-relative literal pool LDR/LDRB Rd, [PC, +/-#imm12] (compile-time constant page slot)
+    if (rn == 15 && single && pre && !wb && immOff && rd != 15) {
+        uint32_t off = opcode & 0xFFFu;
+        uint32_t addr = up ? (s_emitInstrR15 + off) : (s_emitInstrR15 - off);
+        uint32_t slotAddr = (uint32_t)(uintptr_t)cpu->core + offTblOff + ((addr >> 12) << 2);
+        int16_t sLo = (int16_t)(slotAddr & 0xFFFFu);
+        uint16_t sHi = (uint16_t)((slotAddr - (uint32_t)(int32_t)sLo) >> 16);
+        uint32_t pageOff = addr & (isByte ? 0xFFFu : 0xFFCu);
+
+        *p++ = JitPpc::lis(JitPpc::R4, (int16_t)sHi);
+        *p++ = JitPpc::lwz(JitPpc::R6, JitPpc::R4, sLo);
+        *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
+        uint32_t *bSlow = p++;
+
+        uint8_t dst = regOrScratch(rd, JitPpc::R8);
+        if (isByte) {
+            *p++ = JitPpc::lbz(dst, JitPpc::R6, (int16_t)pageOff);
+        } else {
+            if (pageOff == 0) {
+                *p++ = JitPpc::lwbrx(dst, 0, JitPpc::R6);
+            } else {
+                *p++ = JitPpc::li(JitPpc::R7, (int16_t)pageOff);
+                *p++ = JitPpc::lwbrx(dst, JitPpc::R6, JitPpc::R7);
+            }
+            if ((addr & 3u) != 0u) {
+                *p++ = JitPpc::rotrwi(dst, dst, (uint8_t)((addr & 3u) * 8u));
+            }
+        }
+        commitGuestReg(p, rd, dst);
+        uint32_t *bOver = p++;
+
+        uint32_t *slow = p;
+        uint32_t *fastJumps[2];
+        int fastJumpCnt = 0;
+#if NOODS_V130_JIT
+        if (!isByte) {
+            emitLoadImm32(p, JitPpc::R3, addr);
+            if (!cpu->arm7) *p++ = JitPpc::li(JitPpc::R11, (int16_t)s_emitTimeShift);
+            uint32_t *ioStub = cpu->arm7 ? s_ioReadWord7 : s_ioReadWord9;
+            *p = JitPpc::bl((int32_t)((ioStub - p) * 4)); ++p;
+            *p++ = JitPpc::cmpwi(0, JitPpc::R0, 0);
+            uint32_t *miss = p++;
+            emitStoreGuestReg(p, JitPpc::R8, rd);
+            fastJumps[fastJumpCnt++] = p++;
+            *miss = JitPpc::beq((int16_t)((p - miss) * 4));
+        }
+#endif
+        uintptr_t helper = resolveArmHandler(opcode);
+        *p++ = JitPpc::mr(JitPpc::R3, JitPpc::R31);
+        emitLoadImm32(p, JitPpc::R4, opcode);
+        emitLoadImm32(p, JitPpc::R12, (uint32_t)helper);
+        emitSlowCall(p);
+        if (s_hoistActive) *p++ = JitPpc::li(JitPpc::R10, 0);
+
+        uint32_t *join = p;
+        *bSlow = JitPpc::beq((int16_t)((slow - bSlow) * 4));
+        *bOver = JitPpc::b((int32_t)((join - bOver) * 4));
+        for (int i = 0; i < fastJumpCnt; i++)
+            *fastJumps[i] = JitPpc::b((int32_t)((join - fastJumps[i]) * 4));
+
+        outCycles = cpu->arm7 ? 3 : 1;
+        return true;
+    }
+
+    uint32_t *bHoistDone = nullptr;
+    // Opt 2B: Same-base-register hoisted R10 fast path for ARM pre-indexed non-wb imm loads
+    if (s_hoistActive && s_hoistForRead && pre && !wb && immOff && rn == (uint8_t)s_hoistBaseReg && rd < 15) {
+        uint32_t rawOff = single ? (opcode & 0xFFFu) : (((opcode >> 4) & 0xF0u) | (opcode & 0xFu));
+        int32_t hOff = up ? (int32_t)rawOff : -(int32_t)rawOff;
+        uint8_t hSz = isByte ? 1 : (isHalf ? 2 : 4);
+        bool offAligned = (hSz == 1) || (hSz == 2 && (hOff & 1) == 0) || (hSz == 4 && (hOff & 3) == 0);
+        bool baseAligned = (hSz == 1) || (hSz == 2 && (s_hoistAligned2 || s_hoistAligned4)) || (hSz == 4 && s_hoistAligned4);
+        if (offAligned && baseAligned && hOff >= s_hoistSpanLo && (hOff + hSz - 1) <= s_hoistSpanHi) {
+            *p++ = JitPpc::cmpwi(0, JitPpc::R10, 0);
+            uint32_t *bHoistMiss = p++;
+            uint8_t dst = regOrScratch(rd, JitPpc::R8);
+            int32_t disp = hOff - s_hoistSpanLo;
+            if (isByte) {
+                *p++ = JitPpc::lbz(dst, JitPpc::R10, (int16_t)disp);
+                if (isSigned) *p++ = JitPpc::extsb(dst, dst);
+            } else if (isHalf) {
+                if (disp == 0) *p++ = JitPpc::lhbrx(dst, 0, JitPpc::R10);
+                else { *p++ = JitPpc::li(JitPpc::R7, (int16_t)disp); *p++ = JitPpc::lhbrx(dst, JitPpc::R10, JitPpc::R7); }
+                if (isSigned) *p++ = JitPpc::extsh(dst, dst);
+            } else {
+                if (disp == 0) *p++ = JitPpc::lwbrx(dst, 0, JitPpc::R10);
+                else { *p++ = JitPpc::li(JitPpc::R7, (int16_t)disp); *p++ = JitPpc::lwbrx(dst, JitPpc::R10, JitPpc::R7); }
+            }
+            commitGuestReg(p, rd, dst);
+            bHoistDone = p++;
+            *bHoistMiss = JitPpc::beq((int16_t)((p - bHoistMiss) * 4));
+        }
+    }
 
     // R3 = guest address (compile-time constant for [PC, +/-#imm]!)
     if (rn == 15) {
@@ -4920,11 +5422,9 @@ bool ArmPpcJit::emitNativeLoadArm(uint32_t *&p, Interpreter *cpu, uint32_t opcod
     }
 #endif
 
-    const uint32_t offTblOff = (uint32_t)(offsetof(Core, memory) + (cpu->arm7 ? offsetof(Memory, readMap7) : offsetof(Memory, readMap9A)));
     *p++ = JitPpc::rlwinm(JitPpc::R5, JitPpc::R3, 22, 10, 29); // (address >> 12) * 4
     // The Core and its inline page tables remain stable until JIT reset.
-    emitLoadImm32(p, JitPpc::R4, (uint32_t)(uintptr_t)cpu->core + offTblOff);
-    *p++ = JitPpc::lwzx(JitPpc::R6, JitPpc::R4, JitPpc::R5);
+    emitLoadTablePtr(p, JitPpc::R6, JitPpc::R5, (uint32_t)(uintptr_t)cpu->core + offTblOff);
     *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
     uint32_t *bSlow = p++;
 
@@ -4984,8 +5484,10 @@ bool ArmPpcJit::emitNativeLoadArm(uint32_t *&p, Interpreter *cpu, uint32_t opcod
     emitLoadImm32(p, JitPpc::R4, opcode);
     emitLoadImm32(p, JitPpc::R12, (uint32_t)helper);
     emitSlowCall(p); // v1.121: shared trampoline (R12 = helper)
+    if (s_hoistActive) *p++ = JitPpc::li(JitPpc::R10, 0);
 
     uint32_t *join = p;
+    if (bHoistDone) *bHoistDone = JitPpc::b((int32_t)((join - bHoistDone) * 4));
     *bSlow = JitPpc::beq((int16_t)((slow - bSlow) * 4));
     *bOver = JitPpc::b((int32_t)((join - bOver) * 4));
     for (int i = 0; i < fastJumpCnt; i++)
@@ -5009,6 +5511,32 @@ bool ArmPpcJit::emitNativeStoreArm(uint32_t *&p, Interpreter *cpu, uint32_t opco
     const uint8_t rm = (uint8_t)(opcode & 0xF);
     const uint8_t shift = single ? (uint8_t)((opcode >> 7) & 0x1F) : 0;
     const uint32_t imm = single ? (opcode & 0xFFFu) : (uint32_t)(((opcode >> 4) & 0xF0u) | (opcode & 0xFu));
+    uint32_t *bHoistDone = nullptr;
+
+    // Opt 2B: Same-base-register hoisted R10 fast path for ARM pre-indexed non-wb imm stores
+    if (s_hoistActive && s_hoistForWrite && pre && !wb && immOff && rn == (uint8_t)s_hoistBaseReg && rd < 15) {
+        int32_t hOff = up ? (int32_t)imm : -(int32_t)imm;
+        uint8_t hSz = isByte ? 1 : (isHalf ? 2 : 4);
+        bool offAligned = (hSz == 1) || (hSz == 2 && (hOff & 1) == 0) || (hSz == 4 && (hOff & 3) == 0);
+        bool baseAligned = (hSz == 1) || (hSz == 2 && (s_hoistAligned2 || s_hoistAligned4)) || (hSz == 4 && s_hoistAligned4);
+        if (offAligned && baseAligned && hOff >= s_hoistSpanLo && (hOff + hSz - 1) <= s_hoistSpanHi) {
+            uint8_t valR = regOrLoad(p, rd, JitPpc::R8);
+            *p++ = JitPpc::cmpwi(0, JitPpc::R10, 0);
+            uint32_t *bHoistMiss = p++;
+            int32_t disp = hOff - s_hoistSpanLo;
+            if (isByte) {
+                *p++ = JitPpc::stb(valR, JitPpc::R10, (int16_t)disp);
+            } else if (isHalf) {
+                if (disp == 0) *p++ = JitPpc::sthbrx(valR, 0, JitPpc::R10);
+                else { *p++ = JitPpc::li(JitPpc::R7, (int16_t)disp); *p++ = JitPpc::sthbrx(valR, JitPpc::R10, JitPpc::R7); }
+            } else {
+                if (disp == 0) *p++ = JitPpc::stwbrx(valR, 0, JitPpc::R10);
+                else { *p++ = JitPpc::li(JitPpc::R7, (int16_t)disp); *p++ = JitPpc::stwbrx(valR, JitPpc::R10, JitPpc::R7); }
+            }
+            bHoistDone = p++;
+            *bHoistMiss = JitPpc::beq((int16_t)((p - bHoistMiss) * 4));
+        }
+    }
 
     uint8_t rnR = regOrLoad(p, rn, JitPpc::R3);
     if (pre) {
@@ -5046,8 +5574,7 @@ bool ArmPpcJit::emitNativeStoreArm(uint32_t *&p, Interpreter *cpu, uint32_t opco
     const uint32_t wmTblOff = (uint32_t)(offsetof(Core, memory) + (cpu->arm7 ? offsetof(Memory, writeMap7) : offsetof(Memory, writeMap9A)));
     *p++ = JitPpc::rlwinm(JitPpc::R5, JitPpc::R3, 22, 10, 29); // (address >> 12) * 4
     // The Core and its inline page tables remain stable until JIT reset.
-    emitLoadImm32(p, JitPpc::R4, (uint32_t)(uintptr_t)cpu->core + wmTblOff);
-    *p++ = JitPpc::lwzx(JitPpc::R6, JitPpc::R4, JitPpc::R5);
+    emitLoadTablePtr(p, JitPpc::R6, JitPpc::R5, (uint32_t)(uintptr_t)cpu->core + wmTblOff);
     *p++ = JitPpc::andi_rc(JitPpc::R0, JitPpc::R6, 1u); // page-tagged zero-cost SMC bit
     uint32_t *bSmcTag = p++;
     *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
@@ -5114,8 +5641,10 @@ bool ArmPpcJit::emitNativeStoreArm(uint32_t *&p, Interpreter *cpu, uint32_t opco
         emitLoadImm32(p, JitPpc::R12, (uint32_t)helper);
     }
     emitSlowCall(p); // v1.121: shared trampoline (R12 = helper)
+    if (s_hoistActive) *p++ = JitPpc::li(JitPpc::R10, 0);
 
     uint32_t *join = p;
+    if (bHoistDone) *bHoistDone = JitPpc::b((int32_t)((join - bHoistDone) * 4));
     *bSmcTag = JitPpc::bne((int16_t)((smcCheck - bSmcTag) * 4));
     *bBusy   = JitPpc::bne((int16_t)((slow - bBusy) * 4));
     *bSlow   = JitPpc::beq((int16_t)((slow - bSlow) * 4));
@@ -5495,8 +6024,7 @@ bool ArmPpcJit::emitNativeSwpArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode
     const uint32_t wmTblOff = (uint32_t)(offsetof(Core, memory) + (cpu->arm7 ? offsetof(Memory, writeMap7) : offsetof(Memory, writeMap9A)));
     const uint32_t rmTblOff = (uint32_t)(offsetof(Core, memory) + (cpu->arm7 ? offsetof(Memory, readMap7)  : offsetof(Memory, readMap9A)));
     *p++ = JitPpc::rlwinm(JitPpc::R5, JitPpc::R3, 22, 10, 29); // (addr >> 12) * 4
-    emitLoadImm32(p, JitPpc::R4, (uint32_t)(uintptr_t)cpu->core + wmTblOff);
-    *p++ = JitPpc::lwzx(JitPpc::R6, JitPpc::R4, JitPpc::R5);
+    emitLoadTablePtr(p, JitPpc::R6, JitPpc::R5, (uint32_t)(uintptr_t)cpu->core + wmTblOff);
     *p++ = JitPpc::andi_rc(JitPpc::R0, JitPpc::R6, 1u);
     uint32_t *bBusy = p++;
     *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
@@ -6659,7 +7187,8 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
     g_evCnt[5]++;
     s_psrCpu = cpu;
     s_linkOn = NOODS_BLOCK_LINK && !cpu->core->dsiMode && (cpu->arm7 || !cpu->core->cp15.mpuRestricted || (cpu->core->cp15.mpuFastPriv && cpu->isPrivileged()));
-    s_dynLinkOn = s_linkOn && !cpu->arm7 && soloBit != 0u;
+    s_dynLinkArm7 = cpu->arm7;
+    s_dynLinkOn = s_linkOn && ((cpu->arm7 && !cpu->core->gbaMode) || (!cpu->arm7 && soloBit != 0u));
     s_linkBudget = s_linkOn ? NOODS_LINK_BUDGET : 0;
     s_linkBlockPC = instrPC;
     int cpuIdx = cpu->arm7 ? 1 : 0;
@@ -7079,7 +7608,7 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
     s_regCache.offRegs   = (int16_t)offsetof(Interpreter, registers);
     s_regCache.offCpsr   = (int16_t)offsetof(Interpreter, cpsr);
     ensureSpace(MAX_BLOCK_WORDS + 1024);
-    if (NOODS_LINK_DYN && s_linkOn && !cpu->arm7 && soloBit != 0u && !s_dynStub) emitDynStub(cpu); // v1.119
+    if (NOODS_LINK_DYN && s_linkOn && !cpu->core->gbaMode && !s_dynStub) emitDynStub(cpu); // v1.119
     ensureSlowTramp(cpu); // v1.121
     if (s_linkOn) emitLinkStub(cpu, thumb); // v1.121
     alignCodePool();
@@ -7204,7 +7733,126 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         s_regCache.emitPreload(p);
     }
 
+    // Opt 2B: Plan non-overlapping same-base-register page-table & alignment hoist segments
+    struct HoistSeg {
+        uint16_t startIdx, endIdx;
+        uint8_t  baseReg;
+        int32_t  spanLo, spanHi;
+        bool     hasRead, hasWrite, needAlign4, needAlign2;
+    };
+    HoistSeg hoistSegs[16];
+    int hoistSegCnt = 0;
+    for (uint16_t i = nativeStart; i < nativeCount && hoistSegCnt < 16; i++) {
+        if (sideExit[i] || inlinedJump[i]) continue;
+        uint8_t rn0 = 0, sz0 = 0, rd0 = 0;
+        int32_t off0 = 0;
+        bool st0 = false;
+        if (!decodeHoistMemOp(thumb, cpu->arm7, opList[i], rn0, off0, sz0, st0, rd0)) continue;
+        if (!st0 && rd0 == rn0) continue; // overwrites base reg immediately
+
+        int32_t minOff = off0, maxEnd = off0 + sz0 - 1;
+        bool hasRead = !st0, hasWrite = st0;
+        bool needA4 = (sz0 == 4), needA2 = (sz0 == 2);
+        int hits = 1;
+        uint16_t lastHit = i;
+
+        for (uint16_t j = (uint16_t)(i + 1u); j < nativeCount; j++) {
+            if (sideExit[j] || inlinedJump[j]) break;
+            uint8_t rnJ = 0, szJ = 0, rdJ = 0;
+            int32_t offJ = 0;
+            bool stJ = false;
+            if (decodeHoistMemOp(thumb, cpu->arm7, opList[j], rnJ, offJ, szJ, stJ, rdJ) && rnJ == rn0) {
+                int32_t nMin = (offJ < minOff) ? offJ : minOff;
+                int32_t nMax = ((offJ + szJ - 1) > maxEnd) ? (offJ + szJ - 1) : maxEnd;
+                if ((nMax - nMin) > 2048) break;
+                minOff = nMin; maxEnd = nMax;
+                if (stJ) hasWrite = true; else hasRead = true;
+                if (szJ == 4) needA4 = true;
+                if (szJ == 2) needA2 = true;
+                hits++;
+                lastHit = j;
+                if (!stJ && rdJ == rn0) break; // overwrites base reg after this load
+            } else {
+                if (!instrPreservesHoist(thumb, cpu->arm7, opList[j], emitFlagsList[j], rn0)) break;
+            }
+        }
+        int minHits = (hasRead && hasWrite) ? 3 : 2;
+        if (hits >= minHits) {
+            hoistSegs[hoistSegCnt++] = {i, lastHit, rn0, minOff, maxEnd, hasRead, hasWrite, needA4, needA2};
+            i = lastHit;
+        }
+    }
+    int nextHoistSeg = 0;
+    struct HoistGuard { ~HoistGuard() { s_hoistActive = false; } } hoistGuard;
+    s_hoistActive = false;
+
     for (uint16_t m = nativeStart; m < nativeCount; m++) {
+        // Start a hoisted R10 base segment if one begins at instruction m
+        if (nextHoistSeg < hoistSegCnt && hoistSegs[nextHoistSeg].startIdx == m) {
+#if NOODS_V181_COND
+            closeGroup();
+#endif
+            const HoistSeg &hs = hoistSegs[nextHoistSeg];
+            uint32_t *hFails[8];
+            int hFailCnt = 0;
+            uint8_t rnR = regOrLoad(p, hs.baseReg, JitPpc::R3);
+            if (hs.needAlign4) {
+                *p++ = JitPpc::andi_rc(JitPpc::R0, rnR, 3u);
+                hFails[hFailCnt++] = p++; // bne fail
+            } else if (hs.needAlign2) {
+                *p++ = JitPpc::andi_rc(JitPpc::R0, rnR, 1u);
+                hFails[hFailCnt++] = p++; // bne fail
+            }
+            uint8_t loR = rnR;
+            if (hs.spanLo != 0) {
+                *p++ = JitPpc::addi(JitPpc::R3, rnR, (int16_t)hs.spanLo);
+                loR = JitPpc::R3;
+            }
+            *p++ = JitPpc::rlwinm(JitPpc::R7, loR, 0, 20, 31); // lo & 0xFFF
+            *p++ = JitPpc::cmplwi(0, JitPpc::R7, (uint16_t)(0xFFFu - (uint32_t)(hs.spanHi - hs.spanLo)));
+            uint32_t *bCross = p++; // bgt fail
+            *p++ = JitPpc::rlwinm(JitPpc::R5, loR, 22, 10, 29); // (lo >> 12) * 4
+
+            const uint32_t rmTblOff = (uint32_t)(offsetof(Core, memory) + (cpu->arm7 ? offsetof(Memory, readMap7) : offsetof(Memory, readMap9A)));
+            const uint32_t wmTblOff = (uint32_t)(offsetof(Core, memory) + (cpu->arm7 ? offsetof(Memory, writeMap7) : offsetof(Memory, writeMap9A)));
+            uint32_t *bNull = nullptr, *bSmc = nullptr, *bDiff = nullptr;
+            if (hs.hasWrite) {
+                emitLoadTablePtr(p, JitPpc::R6, JitPpc::R5, (uint32_t)(uintptr_t)cpu->core + wmTblOff);
+                *p++ = JitPpc::andi_rc(JitPpc::R0, JitPpc::R6, 1u);
+                bSmc = p++; // bne fail (SMC page)
+                *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
+                bNull = p++; // beq fail
+                if (hs.hasRead) {
+                    emitLoadTablePtr(p, JitPpc::R0, JitPpc::R5, (uint32_t)(uintptr_t)cpu->core + rmTblOff);
+                    *p++ = JitPpc::cmplw(0, JitPpc::R0, JitPpc::R6);
+                    bDiff = p++; // bne fail
+                }
+            } else {
+                emitLoadTablePtr(p, JitPpc::R6, JitPpc::R5, (uint32_t)(uintptr_t)cpu->core + rmTblOff);
+                *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
+                bNull = p++; // beq fail
+            }
+            *p++ = JitPpc::add(JitPpc::R10, JitPpc::R6, JitPpc::R7); // R10 = host ptr for [Rn + spanLo]
+            uint32_t *bOk = p++;
+            uint32_t *hFail = p;
+            *p++ = JitPpc::li(JitPpc::R10, 0);
+            uint32_t *hDone = p;
+            for (int f = 0; f < hFailCnt; f++) *hFails[f] = JitPpc::bne((int16_t)((hFail - hFails[f]) * 4));
+            *bCross = JitPpc::bgt((int16_t)((hFail - bCross) * 4));
+            if (bSmc)  *bSmc  = JitPpc::bne((int16_t)((hFail - bSmc) * 4));
+            if (bNull) *bNull = JitPpc::beq((int16_t)((hFail - bNull) * 4));
+            if (bDiff) *bDiff = JitPpc::bne((int16_t)((hFail - bDiff) * 4));
+            *bOk = JitPpc::b((int32_t)((hDone - bOk) * 4));
+
+            s_hoistActive   = true;
+            s_hoistBaseReg  = (int8_t)hs.baseReg;
+            s_hoistSpanLo   = hs.spanLo;
+            s_hoistSpanHi   = hs.spanHi;
+            s_hoistForRead  = hs.hasRead;
+            s_hoistForWrite = hs.hasWrite;
+            s_hoistAligned4 = hs.needAlign4;
+            s_hoistAligned2 = hs.needAlign2;
+        }
         uint32_t opM = opList[m];
 #if NOODS_V181_COND
         const uint8_t mcond = thumb ? 0xEu : (uint8_t)(opM >> 28);
@@ -7335,7 +7983,12 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
             closeGroup();   // a group may not straddle a flag write
         }
 #endif
+        if (s_hoistActive && nextHoistSeg < hoistSegCnt && hoistSegs[nextHoistSeg].endIdx == m) {
+            s_hoistActive = false;
+            nextHoistSeg++;
+        }
     }
+    s_hoistActive = false;
 #if NOODS_V181_COND
     closeGroup();
 #endif
@@ -7373,7 +8026,7 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         *p++ = JitPpc::li(JitPpc::R7, (int16_t)prefixCycles);
         uintptr_t helperAddr = (uintptr_t)(thumb ? (void *)&ArmPpcJit::execBranchThumb
                                                  : (void *)&ArmPpcJit::execBranchArm);
-        if (NOODS_BLOCK_LINK && NOODS_LINK_DYN && s_linkOn && s_dynStub && !cpu->arm7 && soloBit != 0u) {
+        if (NOODS_BLOCK_LINK && NOODS_LINK_DYN && s_dynLinkOn && (cpu->arm7 ? s_dynStub7 : s_dynStub)) {
             // v1.119: call the branch helper, then try to enter the target block directly
             emitLoadImm32(p, JitPpc::R12, (uint32_t)helperAddr);
             *p++ = JitPpc::mtctr(JitPpc::R12);
