@@ -76,6 +76,27 @@ jit_enter:
     stmw    JIT_BRIDGE_FIRST, 16(1)
     mr      31, 4
     mr      30, 5
+#if defined(NOODS_JIT_REGCACHE) && NOODS_JIT_REGCACHE && defined(NOODS_JIT_PINNED) && NOODS_JIT_PINNED
+#if NOODS_JIT_PIN_GPRS >= 1
+    lwz     20, 164(31)
+#endif
+#if NOODS_JIT_PIN_GPRS >= 2
+    lwz     21, 168(31)
+#endif
+#if NOODS_JIT_PIN_GPRS >= 3
+    lwz     22, 172(31)
+#endif
+#if NOODS_JIT_PIN_GPRS >= 4
+    lwz     23, 176(31)
+#endif
+#if NOODS_JIT_PIN_GPRS >= 5
+    lwz     24, 180(31)
+#endif
+#if NOODS_JIT_PIN_GPRS >= 6
+    lwz     25, 184(31)
+#endif
+    lwz     (20 + NOODS_JIT_PIN_GPRS), 288(31)
+#endif
     mtctr   3
     bctr
     .size jit_enter, .-jit_enter
