@@ -969,6 +969,12 @@ struct NoodsTestHarness {
             }
         }
 #endif
+        static uint32_t s_minA2Free = 0xFFFFFFFFu;
+        {
+            const uintptr_t a2l = (uintptr_t)SYS_GetArena2Lo(), a2h = (uintptr_t)SYS_GetArena2Hi();
+            const uint32_t a2f = (a2h > a2l) ? (uint32_t)(a2h - a2l) : 0u;
+            if (a2f < s_minA2Free) s_minA2Free = a2f;
+        }
         if (!isCheckpoint(currentFrame))
             return;
 
@@ -1068,6 +1074,19 @@ struct NoodsTestHarness {
             { extern uint32_t g_gx3dDbg[8]; fprintf(f, "GX3D shadowPolys=%u shadowPx=%u z0=%06X id0=%02X zraw=%08X emptyFast=%u frames=%u\n", g_gx3dDbg[0], g_gx3dDbg[1], g_gx3dDbg[2], g_gx3dDbg[3], g_gx3dDbg[4], g_gx3dDbg[5], g_gx3dDbg[6]); }
             { extern uint32_t g_gxDirect3DStats[4]; fprintf(f, "DIRECT_GX3D frames=%u hwShadows=%u lazyUnpacks=%u presents=%u\n", g_gxDirect3DStats[0], g_gxDirect3DStats[1], g_gxDirect3DStats[2], g_gxDirect3DStats[3]); }
             { const uintptr_t a1l = (uintptr_t)SYS_GetArena1Lo(), a1h = (uintptr_t)SYS_GetArena1Hi(), a2l = (uintptr_t)SYS_GetArena2Lo(), a2h = (uintptr_t)SYS_GetArena2Hi(); fprintf(f, "MEM_HEADROOM a1free=%u a2free=%u\n", (unsigned)(a1h > a1l ? a1h - a1l : 0u), (unsigned)(a2h > a2l ? a2h - a2l : 0u)); }
+            {
+                extern uint32_t g_gx3dTexAllocFail;
+                extern uint32_t g_gxAccuracyRoutes[5];
+                extern uint32_t g_gxDirectM5Stats[5];
+#if NOODS_GX_HW_TNL
+                extern uint32_t g_gxHwTnlStats[8];
+                const uint32_t gxFb = g_gxAccuracyRoutes[1] + g_gxDirectM5Stats[1] + g_gxHwTnlStats[1];
+#else
+                const uint32_t gxFb = g_gxAccuracyRoutes[1] + g_gxDirectM5Stats[1];
+#endif
+                fprintf(f, "DISPLAY_GATE texAllocFail=%u gxFallbacks=%u minA2Free=%u\n",
+                        (unsigned)g_gx3dTexAllocFail, (unsigned)gxFb, (unsigned)s_minA2Free);
+            }
             { extern uint32_t g_gxDirectM5Stats[5]; fprintf(f, "DIRECT_GXM5 frames=%u fallbacks=%u bakes=%u presents=%u prioBackfills=%u\n", g_gxDirectM5Stats[0], g_gxDirectM5Stats[1], g_gxDirectM5Stats[2], g_gxDirectM5Stats[3], g_gxDirectM5Stats[4]); }
 #if NOODS_GX_HW_TNL
             { extern uint32_t g_gxHwTnlStats[8]; fprintf(f, "HW_TNL frames=%u fallbacks=%u batches=%u verts=%u skinned=%u fbMask=%u posMtx=%u projMtx=%u\n", g_gxHwTnlStats[0], g_gxHwTnlStats[1], g_gxHwTnlStats[2], g_gxHwTnlStats[3], g_gxHwTnlStats[4], g_gxHwTnlStats[5], g_gxHwTnlStats[6], g_gxHwTnlStats[7]); }
