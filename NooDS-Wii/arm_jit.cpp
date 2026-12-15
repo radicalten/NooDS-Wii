@@ -2082,7 +2082,81 @@ void ArmPpcJit::commitCpsr(uint32_t *&p, uint8_t writtenPpc) {
     *p++ = JitPpc::stw(writtenPpc, JitPpc::R31, (int16_t)offsetof(Interpreter, cpsr));
 }
 
+enum Cr6FuseMode : uint8_t {
+    CR6_NONE = 0,
+    CR6_ZERO,
+    CR6_SUB_SIGNED,
+    CR6_SUB_UNSIGN,
+};
+static Cr6FuseMode s_cr6Req = CR6_NONE;
+static bool        s_cr6Ready = false;
+static Cr6FuseMode s_cr6ReadyMode = CR6_NONE;
+
+static inline bool emitCr6CondTest(uint32_t *&p, uint8_t cond, Cr6FuseMode mode,
+                                   uint32_t *&slot, uint8_t &bi, bool &trueWhenSet) {
+    switch (mode) {
+    case CR6_ZERO:
+        switch (cond) {
+        case 0x0: bi = 26; trueWhenSet = true;  break;
+        case 0x1: bi = 26; trueWhenSet = false; break;
+        case 0x4: bi = 24; trueWhenSet = true;  break;
+        case 0x5: bi = 24; trueWhenSet = false; break;
+        default: return false;
+        }
+        break;
+    case CR6_SUB_SIGNED:
+        switch (cond) {
+        case 0x0: bi = 26; trueWhenSet = true;  break;
+        case 0x1: bi = 26; trueWhenSet = false; break;
+        case 0xA: bi = 24; trueWhenSet = false; break;
+        case 0xB: bi = 24; trueWhenSet = true;  break;
+        case 0xC: bi = 25; trueWhenSet = true;  break;
+        case 0xD: bi = 25; trueWhenSet = false; break;
+        default: return false;
+        }
+        break;
+    case CR6_SUB_UNSIGN:
+        switch (cond) {
+        case 0x2: bi = 24; trueWhenSet = false; break;
+        case 0x3: bi = 24; trueWhenSet = true;  break;
+        case 0x8: bi = 25; trueWhenSet = true;  break;
+        case 0x9: bi = 25; trueWhenSet = false; break;
+        default: return false;
+        }
+        break;
+    default:
+        return false;
+    }
+    slot = p;
+    *p++ = JitPpc::bc(trueWhenSet ? 4u : 12u, bi, 0);
+    return true;
+}
+
+void ArmPpcJit::emitUpdateCmpZero(uint32_t *&p, uint8_t op1Reg) {
+    if (s_cr6Req == CR6_ZERO || s_cr6Req == CR6_SUB_SIGNED) {
+        *p++ = JitPpc::cmpwi(6, op1Reg, 0);
+        s_cr6Ready = true;
+        s_cr6ReadyMode = s_cr6Req;
+    } else if (s_cr6Req == CR6_SUB_UNSIGN) {
+        *p++ = JitPpc::cmplwi(6, op1Reg, 0);
+        s_cr6Ready = true;
+        s_cr6ReadyMode = CR6_SUB_UNSIGN;
+    }
+    uint8_t cr = cpsrOrLoad(p, JitPpc::R6);
+    *p++ = JitPpc::rlwinm(cr, cr, 0, 4, 31);     // clear N,Z,C,V
+    *p++ = JitPpc::oris(cr, cr, 0x2000u);        // C = 1, V = 0
+    emitInsertBit(p, cr, op1Reg, 31, 31);        // N = op1[31]
+    *p++ = JitPpc::cntlzw(JitPpc::R7, op1Reg);
+    emitInsertBit(p, cr, JitPpc::R7, 30, 5);     // Z = (op1 == 0)
+    commitCpsr(p, cr);
+}
+
 void ArmPpcJit::emitUpdateNZ(uint32_t *&p, uint8_t resReg) {
+    if (s_cr6Req == CR6_ZERO) {
+        *p++ = JitPpc::cmpwi(6, resReg, 0);
+        s_cr6Ready = true;
+        s_cr6ReadyMode = CR6_ZERO;
+    }
     uint8_t cr = cpsrOrLoad(p, JitPpc::R6);
     emitInsertBit(p, cr, resReg, 31, 31);                  // N = res[31]
     *p++ = JitPpc::cntlzw(JitPpc::R7, resReg);             // R7 = 32 (bit 5) iff res == 0
@@ -2092,6 +2166,11 @@ void ArmPpcJit::emitUpdateNZ(uint32_t *&p, uint8_t resReg) {
 
 // Requires: resReg = op1Reg + op2Reg (from addc), XER.CA holds carry out
 void ArmPpcJit::emitUpdateAddNZCV(uint32_t *&p, uint8_t resReg, uint8_t op1Reg, uint8_t op2Reg) {
+    if (s_cr6Req == CR6_ZERO) {
+        *p++ = JitPpc::cmpwi(6, resReg, 0);
+        s_cr6Ready = true;
+        s_cr6ReadyMode = CR6_ZERO;
+    }
     uint8_t cr = cpsrOrLoad(p, JitPpc::R6);
     emitInsertBit(p, cr, resReg, 31, 31);                  // N = res[31]
     *p++ = JitPpc::cntlzw(JitPpc::R7, resReg);
@@ -2107,6 +2186,19 @@ void ArmPpcJit::emitUpdateAddNZCV(uint32_t *&p, uint8_t resReg, uint8_t op1Reg, 
 
 // Requires: resReg = op1Reg - op2Reg (from subfc resReg, op2Reg, op1Reg), XER.CA holds !borrow
 void ArmPpcJit::emitUpdateSubNZCV(uint32_t *&p, uint8_t resReg, uint8_t op1Reg, uint8_t op2Reg) {
+    if (s_cr6Req == CR6_ZERO) {
+        *p++ = JitPpc::cmpwi(6, resReg, 0);
+        s_cr6Ready = true;
+        s_cr6ReadyMode = CR6_ZERO;
+    } else if (s_cr6Req == CR6_SUB_SIGNED) {
+        *p++ = JitPpc::cmpw(6, op1Reg, op2Reg);
+        s_cr6Ready = true;
+        s_cr6ReadyMode = CR6_SUB_SIGNED;
+    } else if (s_cr6Req == CR6_SUB_UNSIGN) {
+        *p++ = JitPpc::cmplw(6, op1Reg, op2Reg);
+        s_cr6Ready = true;
+        s_cr6ReadyMode = CR6_SUB_UNSIGN;
+    }
     uint8_t cr = cpsrOrLoad(p, JitPpc::R6);
     emitInsertBit(p, cr, resReg, 31, 31);                  // N = res[31]
     *p++ = JitPpc::cntlzw(JitPpc::R7, resReg);
@@ -2264,9 +2356,13 @@ bool ArmPpcJit::emitNativeThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcode,
         if (op == 1) { // CMP Rd, #imm8
             if (emitFlags) {
                 uint8_t op1 = regOrLoad(p, rd, JitPpc::R4);
-                *p++ = JitPpc::li(JitPpc::R5, (int16_t)imm8);
-                *p++ = JitPpc::subfc(JitPpc::R3, JitPpc::R5, op1);
-                emitUpdateSubNZCV(p, JitPpc::R3, op1, JitPpc::R5);
+                if (imm8 == 0) {
+                    emitUpdateCmpZero(p, op1);
+                } else {
+                    *p++ = JitPpc::li(JitPpc::R5, (int16_t)imm8);
+                    *p++ = JitPpc::subfc(JitPpc::R3, JitPpc::R5, op1);
+                    emitUpdateSubNZCV(p, JitPpc::R3, op1, JitPpc::R5);
+                }
             }
             outCycles = 1;
             return true;
@@ -3646,6 +3742,8 @@ void ArmPpcJit::emitLinkStub(Interpreter *cpu, bool thumb) {
     const uint32_t shift = kind == 2 ? 1u : 0u;
     const int16_t offR15   = (int16_t)(offsetof(Interpreter, registersUsr) + 15 * 4);
     const int16_t offPcDat = (int16_t)offsetof(Interpreter, pcData);
+    const int16_t offPipe0 = (int16_t)offsetof(Interpreter, pipeline);
+    const int16_t offPipe1 = (int16_t)(offsetof(Interpreter, pipeline) + 4);
     using namespace JitPpc;
     alignCodePool();
     uint32_t *const start = codePool + poolWordsUsed;
@@ -3655,6 +3753,16 @@ void ArmPpcJit::emitLinkStub(Interpreter *cpu, bool thumb) {
     // address split for "lis r, hi; lwz r, lo(r)"
     auto hi = [](const void *a) { return (int16_t)(((uint32_t)(uintptr_t)a + 0x8000u) >> 16); };
     auto lo = [](const void *a) { return (int16_t)((uint32_t)(uintptr_t)a & 0xFFFFu); };
+    // Tail-call entry: preserve baseCycles in R3 (NDS derives it from R11 >> shift) and prefetch pipeline.
+    if (kind != 3) {
+        if (shift) *p++ = srwi(R3, R11, shift);
+        else       *p++ = mr(R3, R11);
+    }
+    *p++ = addi(R5, R4, -(int16_t)step);
+    *p++ = thumb ? lhbrx(R6, 0, R5) : lwbrx(R6, 0, R5);
+    *p++ = thumb ? lhbrx(R7, 0, R4) : lwbrx(R7, 0, R4);
+    *p++ = stw(R6, R31, offPipe0);
+    *p++ = stw(R7, R31, offPipe1);
     // The time tests come first: they are cheap and fail most often.
     // R12 = time after the finished block, R5 = next event time (both kept to the end).
     *p++ = lis(R12, hi(&core->globalCycles));
@@ -3858,11 +3966,14 @@ void ArmPpcJit::emitLinkStub(Interpreter *cpu, bool thumb) {
         const int16_t d = (int16_t)((p - fails[i]) * 4);
         *fails[i] = failKind[i] == 0 ? bne(d) : failKind[i] == 1 ? beq(d) : failKind[i] == 2 ? bgt(d) : failKind[i] == 3 ? bge(d) : blt(d);
     }
-    *p++ = mflr(R9);
-    *p++ = mtctr(R9);
+    *p++ = addi(R5, R10, (int16_t)step);
+    *p++ = stw(R5, R31, offR15);
+    *p++ = stw(R4, R31, offPcDat);
     *p++ = lwz(R0, R1, JIT_LR_SAVE_OFF);
     *p++ = mtlr(R0);
-    *p++ = bctr();
+    *p++ = lmw(JIT_SAVE_FIRST_REG, R1, JIT_SAVE_OFF);
+    *p++ = addi(R1, R1, JIT_FRAME_SIZE);
+    *p++ = blr();
     (void)gba;
     const size_t words = (size_t)(p - start);
     poolWordsUsed += words;
@@ -3870,17 +3981,17 @@ void ArmPpcJit::emitLinkStub(Interpreter *cpu, bool thumb) {
     s_linkStub[kind * 2 + (thumb ? 1 : 0)] = start;
 }
 
-void ArmPpcJit::emitLinkTry(uint32_t *&p, Interpreter *cpu, uint32_t targetPC, bool thumb, int32_t baseCycles, bool helperInBlock) {
+bool ArmPpcJit::emitLinkTry(uint32_t *&p, Interpreter *cpu, uint32_t targetPC, bool thumb, int32_t baseCycles, bool helperInBlock) {
     (void)helperInBlock;
-    if (!NOODS_BLOCK_LINK || s_linkBudget <= 0 || !linkKindOn(cpu)) return;
+    if (!NOODS_BLOCK_LINK || s_linkBudget <= 0 || !linkKindOn(cpu)) return false;
     const int kind = linkKind(cpu);
     uint32_t *const stub = s_linkStub[kind * 2 + (thumb ? 1 : 0)];
-    if (!stub) return;
+    if (!stub) return false;
     const bool arm7 = cpu->arm7;
     const uint32_t step = thumb ? 2u : 4u;
     const uint32_t r15 = targetPC + step;
-    if (((r15 + step) & (thumb ? 0xFFEu : 0xFFCu)) == 0u) return;
-    if (baseCycles <= 0) return;
+    if (((r15 + step) & (thumb ? 0xFFEu : 0xFFCu)) == 0u) return false;
+    if (baseCycles <= 0) return false;
     // Time the finished block costs, in scheduler units, as the run loop would add it.
     int32_t scaled = baseCycles;
     if (kind == 3) {
@@ -3888,13 +3999,13 @@ void ArmPpcJit::emitLinkTry(uint32_t *&p, Interpreter *cpu, uint32_t targetPC, b
         // loop only sees the first block of a chain, so a chain must stay within one class.
         const uint32_t regA = (s_linkBlockPC + step) >> 24, regB = (targetPC + step) >> 24;
         const int clsA = regA >= 8u ? 2 : (regA == 2u ? 1 : 0), clsB = regB >= 8u ? 2 : (regB == 2u ? 1 : 0);
-        if (clsA != clsB) return;
+        if (clsA != clsB) return false;
         if (clsA == 2) scaled += thumb ? scaled : (scaled << 1);
         else if (clsA == 1) scaled *= thumb ? 3 : 6;
     } else if (kind == 2) {
         scaled <<= 1;
     }
-    if (scaled > 0x7FFF) return;
+    if (scaled > 0x7FFF) return false;
     s_linkBudget--;
     const size_t bIdx = ((targetPC >> (thumb ? 1 : 2)) ^ (targetPC >> 17)) & (ArmPpcJit::BLOCK_TABLE_SIZE - 1);
     const ArmPpcJit::BlockEntry *e = &(arm7 ? blockTable[1] : blockTable[soloBit ? 2 : 0])[bIdx];
@@ -3902,7 +4013,9 @@ void ArmPpcJit::emitLinkTry(uint32_t *&p, Interpreter *cpu, uint32_t targetPC, b
     emitLoadImm32(p, R8, (uint32_t)(uintptr_t)e);
     emitLoadImm32(p, R10, targetPC);
     *p++ = li(R11, (int16_t)scaled);
-    *p = bl((int32_t)((stub - p) * 4)); p++;
+    if (kind == 3) *p++ = li(R3, (int16_t)baseCycles);
+    *p = b((int32_t)((stub - p) * 4)); p++;
+    return true;
 }
 
 // v1.119: the dynamic form of block linking, for exits whose target is only known at run time
@@ -4288,8 +4401,6 @@ bool ArmPpcJit::emitInlineBranchArm(uint32_t *&p, Interpreter *cpu, uint32_t opc
 
     auto emitExit = [&](int32_t delta, uint32_t r15Abs, int32_t baseCycles, bool addLoopCount, bool crossPage = false) {
         s_regCache.emitFlushDirty(p);
-        emitLoadImm32(p, JitPpc::R5, r15Abs);
-        *p++ = JitPpc::stw(JitPpc::R5, JitPpc::R31, offR15);
         if (crossPage) {
             uint8_t **mapSlot = &(cpu->arm7 ? cpu->core->memory.readMap7 : cpu->core->memory.readMap9A)[r15Abs >> 12];
             const uint32_t slotAddr = (uint32_t)(uintptr_t)mapSlot;
@@ -4301,13 +4412,15 @@ bool ArmPpcJit::emitInlineBranchArm(uint32_t *&p, Interpreter *cpu, uint32_t opc
             *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R31, offPcDat);
             if (delta != 0) *p++ = JitPpc::addi(JitPpc::R4, JitPpc::R4, (int16_t)delta);
         }
+        if (!addLoopCount && emitLinkTry(p, cpu, r15Abs - 4u, false, baseCycles, helperInBlock)) return;
+        emitLoadImm32(p, JitPpc::R5, r15Abs);
+        *p++ = JitPpc::stw(JitPpc::R5, JitPpc::R31, offR15);
         *p++ = JitPpc::stw(JitPpc::R4, JitPpc::R31, offPcDat);
         *p++ = JitPpc::addi(JitPpc::R5, JitPpc::R4, -4);
         *p++ = JitPpc::lwbrx(JitPpc::R6, 0, JitPpc::R5);
         *p++ = JitPpc::lwbrx(JitPpc::R7, 0, JitPpc::R4);
         *p++ = JitPpc::stw(JitPpc::R6, JitPpc::R31, offPipe0);
         *p++ = JitPpc::stw(JitPpc::R7, JitPpc::R31, offPipe1);
-        if (!addLoopCount) emitLinkTry(p, cpu, r15Abs - 4u, false, baseCycles, helperInBlock);
         if (addLoopCount) {
             *p++ = JitPpc::mulli(JitPpc::R3, JitPpc::R29, loopStep);
             if (baseCycles != 0) *p++ = JitPpc::addi(JitPpc::R3, JitPpc::R3, (int16_t)baseCycles);
@@ -4346,16 +4459,21 @@ bool ArmPpcJit::emitInlineBranchArm(uint32_t *&p, Interpreter *cpu, uint32_t opc
     uint8_t brBi = fusedBi;
     bool brTrueWhenSet = fusedTrueWhenSet;
     if (!bFalse) {
-        uint8_t cpsrReg = JitPpc::R6;
-        if (s_regCache.active && s_regCache.guestToPpc[BlockRegCache::CPSR_IDX] >= 0) {
-            cpsrReg = (uint8_t)s_regCache.guestToPpc[BlockRegCache::CPSR_IDX];
+        if (s_cr6Ready && emitCr6CondTest(p, cond, s_cr6ReadyMode, bFalse, brBi, brTrueWhenSet)) {
+            s_cr6Ready = false;
         } else {
-            *p++ = JitPpc::lwz(JitPpc::R6, JitPpc::R31, offCpsr);
+            s_cr6Ready = false;
+            uint8_t cpsrReg = JitPpc::R6;
+            if (s_regCache.active && s_regCache.guestToPpc[BlockRegCache::CPSR_IDX] >= 0) {
+                cpsrReg = (uint8_t)s_regCache.guestToPpc[BlockRegCache::CPSR_IDX];
+            } else {
+                *p++ = JitPpc::lwz(JitPpc::R6, JitPpc::R31, offCpsr);
+            }
+            *p++ = JitPpc::mtcrf(0x80u, cpsrReg);
+            bool okCond = emitCondTest(p, cond, bFalse, brBi, brTrueWhenSet);
+            assert(okCond);
+            (void)okCond;
         }
-        *p++ = JitPpc::mtcrf(0x80u, cpsrReg);
-        bool okCond = emitCondTest(p, cond, bFalse, brBi, brTrueWhenSet);
-        assert(okCond);
-        (void)okCond;
     }
     const int32_t notTakenCycles = (fusedSkipCycles >= 0) ? fusedSkipCycles : (prefixCycles + 1);
 
@@ -4408,8 +4526,6 @@ bool ArmPpcJit::emitInlineBranchThumb(uint32_t *&p, Interpreter *cpu, uint16_t o
 
     auto emitExit = [&](int32_t delta, uint32_t r15Abs, int32_t baseCycles, bool addLoopCount, bool crossPage = false) {
         s_regCache.emitFlushDirty(p);
-        emitLoadImm32(p, JitPpc::R5, r15Abs);
-        *p++ = JitPpc::stw(JitPpc::R5, JitPpc::R31, offR15);
         if (crossPage) {
             uint8_t **mapSlot = &(cpu->arm7 ? cpu->core->memory.readMap7 : cpu->core->memory.readMap9A)[r15Abs >> 12];
             const uint32_t slotAddr = (uint32_t)(uintptr_t)mapSlot;
@@ -4421,13 +4537,15 @@ bool ArmPpcJit::emitInlineBranchThumb(uint32_t *&p, Interpreter *cpu, uint16_t o
             *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R31, offPcDat);
             if (delta != 0) *p++ = JitPpc::addi(JitPpc::R4, JitPpc::R4, (int16_t)delta);
         }
+        if (!addLoopCount && emitLinkTry(p, cpu, r15Abs - 2u, true, baseCycles, helperInBlock)) return;
+        emitLoadImm32(p, JitPpc::R5, r15Abs);
+        *p++ = JitPpc::stw(JitPpc::R5, JitPpc::R31, offR15);
         *p++ = JitPpc::stw(JitPpc::R4, JitPpc::R31, offPcDat);
         *p++ = JitPpc::addi(JitPpc::R5, JitPpc::R4, -2);
         *p++ = JitPpc::lhbrx(JitPpc::R6, 0, JitPpc::R5);
         *p++ = JitPpc::lhbrx(JitPpc::R7, 0, JitPpc::R4);
         *p++ = JitPpc::stw(JitPpc::R6, JitPpc::R31, offPipe0);
         *p++ = JitPpc::stw(JitPpc::R7, JitPpc::R31, offPipe1);
-        if (!addLoopCount) emitLinkTry(p, cpu, r15Abs - 2u, true, baseCycles, helperInBlock);
         if (addLoopCount) {
             *p++ = JitPpc::mulli(JitPpc::R3, JitPpc::R29, loopStep);
             if (baseCycles != 0) *p++ = JitPpc::addi(JitPpc::R3, JitPpc::R3, (int16_t)baseCycles);
@@ -4458,19 +4576,24 @@ bool ArmPpcJit::emitInlineBranchThumb(uint32_t *&p, Interpreter *cpu, uint16_t o
     }
 
     uint8_t cond = (uint8_t)((opcode >> 8) & 0xF);
-    uint8_t cpsrReg = JitPpc::R6;
-    if (s_regCache.active && s_regCache.guestToPpc[BlockRegCache::CPSR_IDX] >= 0) {
-        cpsrReg = (uint8_t)s_regCache.guestToPpc[BlockRegCache::CPSR_IDX];
-    } else {
-        *p++ = JitPpc::lwz(JitPpc::R6, JitPpc::R31, offCpsr);
-    }
-    *p++ = JitPpc::mtcrf(0x80u, cpsrReg);
     uint32_t *bFalse = nullptr;
     uint8_t brBi = 0;
     bool brTrueWhenSet = true;
-    bool okCond = emitCondTest(p, cond, bFalse, brBi, brTrueWhenSet);
-    assert(okCond);
-    (void)okCond;
+    if (!fallThrough && s_cr6Ready && emitCr6CondTest(p, cond, s_cr6ReadyMode, bFalse, brBi, brTrueWhenSet)) {
+        s_cr6Ready = false;
+    } else {
+        if (!fallThrough) s_cr6Ready = false;
+        uint8_t cpsrReg = JitPpc::R6;
+        if (s_regCache.active && s_regCache.guestToPpc[BlockRegCache::CPSR_IDX] >= 0) {
+            cpsrReg = (uint8_t)s_regCache.guestToPpc[BlockRegCache::CPSR_IDX];
+        } else {
+            *p++ = JitPpc::lwz(JitPpc::R6, JitPpc::R31, offCpsr);
+        }
+        *p++ = JitPpc::mtcrf(0x80u, cpsrReg);
+        bool okCond = emitCondTest(p, cond, bFalse, brBi, brTrueWhenSet);
+        assert(okCond);
+        (void)okCond;
+    }
 
     if (loopTop) {
         *p++ = JitPpc::addi(JitPpc::R29, JitPpc::R29, 1);
@@ -4975,21 +5098,22 @@ bool ArmPpcJit::emitPcDestLoadTerminatorArm(uint32_t *&p, Interpreter *cpu, uint
         }
         *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R31, offPcDat);
         if (totalDelta != 0) *p++ = JitPpc::addi(JitPpc::R4, JitPpc::R4, (int16_t)totalDelta);
-        *p++ = JitPpc::stw(JitPpc::R4, JitPpc::R31, offPcDat);
-        *p++ = JitPpc::addi(JitPpc::R5, JitPpc::R4, -4);
-        *p++ = JitPpc::lwbrx(JitPpc::R6, 0, JitPpc::R5);
-        *p++ = JitPpc::lwbrx(JitPpc::R7, 0, JitPpc::R4);
-        *p++ = JitPpc::stw(JitPpc::R6, JitPpc::R31, offPipe0);
-        *p++ = JitPpc::stw(JitPpc::R7, JitPpc::R31, offPipe1);
-        emitLinkTry(p, cpu, brAddr + 4u, false, prefixCycles + ppCycles, helperInBlock);
-        *p++ = JitPpc::li(JitPpc::R3, (int16_t)(prefixCycles + ppCycles));
-        if (helperInBlock) {
-            *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R1, JIT_LR_SAVE_OFF);
-            *p++ = JitPpc::mtlr(JitPpc::R0);
+        if (!emitLinkTry(p, cpu, brAddr + 4u, false, prefixCycles + ppCycles, helperInBlock)) {
+            *p++ = JitPpc::stw(JitPpc::R4, JitPpc::R31, offPcDat);
+            *p++ = JitPpc::addi(JitPpc::R5, JitPpc::R4, -4);
+            *p++ = JitPpc::lwbrx(JitPpc::R6, 0, JitPpc::R5);
+            *p++ = JitPpc::lwbrx(JitPpc::R7, 0, JitPpc::R4);
+            *p++ = JitPpc::stw(JitPpc::R6, JitPpc::R31, offPipe0);
+            *p++ = JitPpc::stw(JitPpc::R7, JitPpc::R31, offPipe1);
+            *p++ = JitPpc::li(JitPpc::R3, (int16_t)(prefixCycles + ppCycles));
+            if (helperInBlock) {
+                *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R1, JIT_LR_SAVE_OFF);
+                *p++ = JitPpc::mtlr(JitPpc::R0);
+            }
+            *p++ = JitPpc::lmw(JIT_SAVE_FIRST_REG, JitPpc::R1, JIT_SAVE_OFF);
+            *p++ = JitPpc::addi(JitPpc::R1, JitPpc::R1, JIT_FRAME_SIZE);
+            *p++ = JitPpc::blr();
         }
-        *p++ = JitPpc::lmw(JIT_SAVE_FIRST_REG, JitPpc::R1, JIT_SAVE_OFF);
-        *p++ = JitPpc::addi(JitPpc::R1, JitPpc::R1, JIT_FRAME_SIZE);
-        *p++ = JitPpc::blr();
     } else if (isLdmPc) {
         const uint16_t regMask = (uint16_t)(opcode & 0xFFFFu);
         const int m = __builtin_popcount((unsigned)regMask);
@@ -6943,7 +7067,7 @@ bool ArmPpcJit::emitNativeArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, i
         uint32_t imm8 = opcode & 0xFFu;
         uint8_t rot = (uint8_t)((opcode >> 7) & 0x1Eu);
         uint32_t val = rot ? ((imm8 << (32 - rot)) | (imm8 >> rot)) : imm8;
-        emitLoadImm32(p, JitPpc::R5, val);
+        if (!(aluOp == 0xA && val == 0u)) emitLoadImm32(p, JitPpc::R5, val);
         if (setFlags && logicalOp && rot != 0) {
             hasShifterCarry = true;
             carrySrcReg = JitPpc::R5;
@@ -7066,6 +7190,11 @@ bool ArmPpcJit::emitNativeArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, i
         if (!hasShifterCarry) {
             emitUpdateNZ(p, resReg);
         } else {
+            if (s_cr6Req == CR6_ZERO) {
+                *p++ = JitPpc::cmpwi(6, resReg, 0);
+                s_cr6Ready = true;
+                s_cr6ReadyMode = CR6_ZERO;
+            }
             uint8_t cr = cpsrOrLoad(p, JitPpc::R6);
             emitInsertBit(p, cr, resReg, 31, 31);
             *p++ = JitPpc::cntlzw(JitPpc::R7, resReg);
@@ -7179,8 +7308,12 @@ bool ArmPpcJit::emitNativeArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, i
         emitLogicalFlags(JitPpc::R3);
         break;
     case 0xA: // CMP
-        *p++ = JitPpc::subfc(JitPpc::R3, op2, op1);
-        emitUpdateSubNZCV(p, JitPpc::R3, op1, op2);
+        if (isImm && (opcode & 0xFFu) == 0u) {
+            emitUpdateCmpZero(p, op1);
+        } else {
+            *p++ = JitPpc::subfc(JitPpc::R3, op2, op1);
+            emitUpdateSubNZCV(p, JitPpc::R3, op1, op2);
+        }
         break;
     case 0xB: // CMN
         *p++ = JitPpc::addc(JitPpc::R3, op1, op2);
@@ -8507,10 +8640,57 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         }
     }
     int nextHoistSeg = 0;
-    struct HoistGuard { ~HoistGuard() { clearAllHoistSlots(); s_coldEnabled = false; resetColdBuf(); } } hoistGuard;
+    struct HoistGuard { ~HoistGuard() { clearAllHoistSlots(); s_coldEnabled = false; resetColdBuf(); s_cr6Req = CR6_NONE; s_cr6Ready = false; s_cr6ReadyMode = CR6_NONE; } } hoistGuard;
     clearAllHoistSlots();
     resetColdBuf();
     s_coldEnabled = true;
+    s_cr6Req = CR6_NONE;
+    s_cr6Ready = false;
+    s_cr6ReadyMode = CR6_NONE;
+
+    int cr6ProdIdx = -1;
+    Cr6FuseMode cr6ProdMode = CR6_NONE;
+    {
+        int consumerIdx = -1;
+        uint8_t consumerCond = 0xEu;
+        if (fusedTailStart >= 0) {
+            consumerIdx = fusedTailStart;
+            consumerCond = fusedTailCond;
+        } else if (hasBranchTerm && isInlineBr) {
+            if (!thumb && (branchOpcode & 0x0E000000u) == 0x0A000000u) {
+                uint8_t c = (uint8_t)(branchOpcode >> 28);
+                if (c < 0xEu) { consumerIdx = (int)nativeCount; consumerCond = c; }
+            } else if (thumb && (branchOpcode & 0xF000u) == 0xD000u && (branchOpcode & 0x0F00u) < 0x0E00u) {
+                consumerIdx = (int)nativeCount;
+                consumerCond = (uint8_t)((branchOpcode >> 8) & 0xFu);
+            }
+        }
+        if (consumerIdx > (int)nativeStart && consumerCond < 0xEu) {
+            for (int k = consumerIdx - 1; k >= (int)nativeStart; k--) {
+                if (sideExit[k] || inlinedJump[k]) break;
+                uint32_t opK = opList[k];
+                if (!thumb && (opK >> 28) != 0xEu) break;
+                uint8_t w = thumb ? thumbWrittenFlagsMask((uint16_t)opK) : armWrittenFlagsMask(cpu->arm7, opK);
+                if (w != 0u) {
+                    if (emitFlagsList[k]) {
+                        bool pureSub = thumb
+                            ? (((uint16_t)opK & 0xFFC0u) != 0x4180u)
+                            : ((((opK >> 21) & 0xFu) == 0x2u) || (((opK >> 21) & 0xFu) == 0x3u) || (((opK >> 21) & 0xFu) == 0xAu));
+                        if (consumerCond == 0x0u || consumerCond == 0x1u || consumerCond == 0x4u || consumerCond == 0x5u) {
+                            cr6ProdIdx = k; cr6ProdMode = CR6_ZERO;
+                        } else if (pureSub && (consumerCond == 0xAu || consumerCond == 0xBu || consumerCond == 0xCu || consumerCond == 0xDu)) {
+                            cr6ProdIdx = k; cr6ProdMode = CR6_SUB_SIGNED;
+                        } else if (pureSub && (consumerCond == 0x2u || consumerCond == 0x3u || consumerCond == 0x8u || consumerCond == 0x9u)) {
+                            cr6ProdIdx = k; cr6ProdMode = CR6_SUB_UNSIGN;
+                        }
+                    }
+                    break;
+                }
+                bool isMemK = thumb ? isAnyMemThumb((uint16_t)opK) : isMemClassArm(opK);
+                if (isMemK) break;
+            }
+        }
+    }
 
     if (!loopTop) {
         for (uint16_t m = nativeStart; m < nativeCount; m++) {
@@ -8596,15 +8776,20 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
 #endif
             clearAllHoistSlots();
             fusedSkipCycles = (int32_t)prefixCycles + (int32_t)(nativeCount - m) + 1;
-            uint8_t guardCpsrReg = JitPpc::R3;
-            if (s_regCache.active && s_regCache.guestToPpc[BlockRegCache::CPSR_IDX] >= 0) {
-                guardCpsrReg = (uint8_t)s_regCache.guestToPpc[BlockRegCache::CPSR_IDX];
+            if (s_cr6Ready && emitCr6CondTest(p, fusedTailCond, s_cr6ReadyMode, fusedNotTakenSlot, fusedBi, fusedTrueWhenSet)) {
+                s_cr6Ready = false;
             } else {
-                *p++ = JitPpc::lwz(JitPpc::R3, JitPpc::R31, (int16_t)offsetof(Interpreter, cpsr));
-            }
-            *p++ = JitPpc::mtcrf(0x80u, guardCpsrReg);
-            if (!emitCondTest(p, fusedTailCond, fusedNotTakenSlot, fusedBi, fusedTrueWhenSet)) {
-                return false;
+                s_cr6Ready = false;
+                uint8_t guardCpsrReg = JitPpc::R3;
+                if (s_regCache.active && s_regCache.guestToPpc[BlockRegCache::CPSR_IDX] >= 0) {
+                    guardCpsrReg = (uint8_t)s_regCache.guestToPpc[BlockRegCache::CPSR_IDX];
+                } else {
+                    *p++ = JitPpc::lwz(JitPpc::R3, JitPpc::R31, (int16_t)offsetof(Interpreter, cpsr));
+                }
+                *p++ = JitPpc::mtcrf(0x80u, guardCpsrReg);
+                if (!emitCondTest(p, fusedTailCond, fusedNotTakenSlot, fusedBi, fusedTrueWhenSet)) {
+                    return false;
+                }
             }
         }
 #if NOODS_V181_COND
@@ -8678,8 +8863,10 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
             (void)okS;
             cm = 1;
         } else {
+            s_cr6Req = ((int)m == cr6ProdIdx) ? cr6ProdMode : CR6_NONE;
             bool okM = thumb ? emitNativeThumb(p, cpu, (uint16_t)opM, cm, emitFlagsList[m])
                              : emitNativeArm(p, cpu, opM, cm, emitFlagsList[m]);
+            s_cr6Req = CR6_NONE;
             assert(okM);
             (void)okM;
         }
@@ -8794,29 +8981,32 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         }
         *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R31, offPcDat);
         *p++ = JitPpc::addi(JitPpc::R4, JitPpc::R4, totalDelta);
-        *p++ = JitPpc::stw(JitPpc::R4, JitPpc::R31, offPcDat);
-        *p++ = JitPpc::addi(JitPpc::R5, JitPpc::R4, (int16_t)(-step));
-        if (thumb) {
-            *p++ = JitPpc::lhbrx(JitPpc::R6, 0, JitPpc::R5);
-            *p++ = JitPpc::lhbrx(JitPpc::R7, 0, JitPpc::R4);
-        } else {
-            *p++ = JitPpc::lwbrx(JitPpc::R6, 0, JitPpc::R5);
-            *p++ = JitPpc::lwbrx(JitPpc::R7, 0, JitPpc::R4);
-        }
-        *p++ = JitPpc::stw(JitPpc::R6, JitPpc::R31, offPipe0);
-        *p++ = JitPpc::stw(JitPpc::R7, JitPpc::R31, offPipe1);
+        bool tailLinked = false;
         if (!headArm7Mul) {
             s_linkBudget = (s_linkOn && NOODS_LINK_FALL) ? 1 : 0;
-            emitLinkTry(p, cpu, opPC[count - 1] + (uint32_t)step, thumb, (int32_t)prefixCycles, helperInBlock); // v1.119
-            *p++ = JitPpc::li(JitPpc::R3, (int16_t)prefixCycles);
+            tailLinked = emitLinkTry(p, cpu, opPC[count - 1] + (uint32_t)step, thumb, (int32_t)prefixCycles, helperInBlock);
         }
-        if (helperInBlock) {
-            *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R1, JIT_LR_SAVE_OFF);
-            *p++ = JitPpc::mtlr(JitPpc::R0);
+        if (!tailLinked) {
+            *p++ = JitPpc::stw(JitPpc::R4, JitPpc::R31, offPcDat);
+            *p++ = JitPpc::addi(JitPpc::R5, JitPpc::R4, (int16_t)(-step));
+            if (thumb) {
+                *p++ = JitPpc::lhbrx(JitPpc::R6, 0, JitPpc::R5);
+                *p++ = JitPpc::lhbrx(JitPpc::R7, 0, JitPpc::R4);
+            } else {
+                *p++ = JitPpc::lwbrx(JitPpc::R6, 0, JitPpc::R5);
+                *p++ = JitPpc::lwbrx(JitPpc::R7, 0, JitPpc::R4);
+            }
+            *p++ = JitPpc::stw(JitPpc::R6, JitPpc::R31, offPipe0);
+            *p++ = JitPpc::stw(JitPpc::R7, JitPpc::R31, offPipe1);
+            if (!headArm7Mul) *p++ = JitPpc::li(JitPpc::R3, (int16_t)prefixCycles);
+            if (helperInBlock) {
+                *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R1, JIT_LR_SAVE_OFF);
+                *p++ = JitPpc::mtlr(JitPpc::R0);
+            }
+            *p++ = JitPpc::lmw(JIT_SAVE_FIRST_REG, JitPpc::R1, JIT_SAVE_OFF);
+            *p++ = JitPpc::addi(JitPpc::R1, JitPpc::R1, JIT_FRAME_SIZE);
+            *p++ = JitPpc::blr();
         }
-        *p++ = JitPpc::lmw(JIT_SAVE_FIRST_REG, JitPpc::R1, JIT_SAVE_OFF);
-        *p++ = JitPpc::addi(JitPpc::R1, JitPpc::R1, JIT_FRAME_SIZE);
-        *p++ = JitPpc::blr();
     }
 
     if (s_coldP > s_coldBuf) {
