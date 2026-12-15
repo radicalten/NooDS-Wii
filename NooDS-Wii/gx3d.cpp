@@ -896,21 +896,24 @@ __attribute__((noinline)) void Gpu3DRenderer::gxDrawShadows() {
             if (stencilY0 >= stencilY1) { g_gx3dDbg[0]++; return; }
         }
 
-        // Integer Y bounds check first to skip float depth divisions on off-stencil/empty polys
+        // Integer X/Y bounds check first to skip float depth divisions on off-stencil/empty polys
         const int n = p->size;
-        int yMin = 192, yMax = 0;
+        int yMin = 192, yMax = 0, xMinP = 256, xMaxP = 0;
         for (int j = 0; j < n; j++) {
-            const int vyi = verts[j].y;
+            const int vxi = verts[j].x, vyi = verts[j].y;
             if (vyi < yMin) yMin = vyi;
             if (vyi > yMax) yMax = vyi;
+            if (vxi < xMinP) xMinP = vxi;
+            if (vxi > xMaxP) xMaxP = vxi;
         }
         if (yMin < 0) yMin = 0;
         if (yMax > 192) yMax = 192;
         if (!mask) {
             if (yMin < stencilY0) yMin = stencilY0;
             if (yMax > stencilY1) yMax = stencilY1;
+            if (xMaxP <= stencilX0 || xMinP >= stencilX1) { g_gx3dDbg[0]++; return; }
         }
-        if (yMin >= yMax) { g_gx3dDbg[0]++; return; }
+        if (yMin >= yMax || xMinP >= xMaxP) { g_gx3dDbg[0]++; return; }
 
         // vertices: screen position and the same depth value that was sent to GX
         float vx[10], vy[10], vd[10];
@@ -948,24 +951,57 @@ __attribute__((noinline)) void Gpu3DRenderer::gxDrawShadows() {
             const float y0 = vy[j], y1 = vy[k];
             if (y0 == y1) continue;
             const float invDy = 1.0f / (y1 - y0);
-            ey0[eCount] = y0;
-            ey1[eCount] = y1;
-            ex0[eCount] = vx[j];
-            ed0[eCount] = vd[j];
-            edx[eCount] = (vx[k] - vx[j]) * invDy;
-            edd[eCount] = (vd[k] - vd[j]) * invDy;
+            const float sx = (vx[k] - vx[j]) * invDy;
+            const float sd = (vd[k] - vd[j]) * invDy;
+            if (y0 < y1) {
+                ey0[eCount] = y0; ey1[eCount] = y1;
+                ex0[eCount] = vx[j]; ed0[eCount] = vd[j];
+            } else {
+                ey0[eCount] = y1; ey1[eCount] = y0;
+                ex0[eCount] = vx[k]; ed0[eCount] = vd[k];
+            }
+            edx[eCount] = sx;
+            edd[eCount] = sd;
             eCount++;
+        }
+
+        // Precompute constant horizontal depth gradient for planar triangles & quads
+        // when the polygon spans >= 2 scanlines (eliminates per-scanline fdiv + float->int LHS).
+        bool hasConstDStep = false;
+        float constDStep = 0.0f;
+        int32_t constDStepFix = 0;
+        if ((yMax - yMin) >= 2 && (n == 3 || n == 4)) {
+            const float dx1 = vx[1] - vx[0], dy1 = vy[1] - vy[0];
+            const float dx2 = vx[2] - vx[0], dy2 = vy[2] - vy[0];
+            const float area = dx1 * dy2 - dx2 * dy1;
+            if (area > 1e-4f || area < -1e-4f) {
+                const float invArea = 1.0f / area;
+                const float gx = ((vd[1] - vd[0]) * dy2 - (vd[2] - vd[0]) * dy1) * invArea;
+                if (n == 3) {
+                    constDStep = gx;
+                    constDStepFix = (int32_t)(gx * 128.0f);
+                    hasConstDStep = true;
+                } else {
+                    const float gy = (dx1 * (vd[2] - vd[0]) - dx2 * (vd[1] - vd[0])) * invArea;
+                    const float d3Err = (vd[0] + gx * (vx[3] - vx[0]) + gy * (vy[3] - vy[0])) - vd[3];
+                    if (d3Err > -1.0f && d3Err < 1.0f) {
+                        constDStep = gx;
+                        constDStepFix = (int32_t)(gx * 128.0f);
+                        hasConstDStep = true;
+                    }
+                }
+            }
         }
 
         const uint32_t col = verts[0].color;
         const uint32_t sr = col & 0x3F, sg = (col >> 6) & 0x3F, sb = (col >> 12) & 0x3F, sa = p->alpha;
         const uint8_t curGen = s_stencilGen;
 
-        for (int y = yMin; y < yMax; y++) {
-            const float fy = (float)y + 0.5f;
+        float fy = (float)yMin + 0.5f;
+        for (int y = yMin; y < yMax; y++, fy += 1.0f) {
             float xl = 1e9f, xr = -1e9f, dl = 0, dr = 0;
             for (int e = 0; e < eCount; e++) {
-                if ((fy < ey0[e]) == (fy < ey1[e])) continue;
+                if (fy < ey0[e] || fy >= ey1[e]) continue;
                 const float dy = fy - ey0[e];
                 const float x = ex0[e] + edx[e] * dy;
                 const float d = ed0[e] + edd[e] * dy;
@@ -983,16 +1019,16 @@ __attribute__((noinline)) void Gpu3DRenderer::gxDrawShadows() {
             } else if (x0 >= x1) {
                 continue;
             }
-            const float dStep = (dr - dl) / (xr - xl);
+            const float dStep = hasConstDStep ? constDStep : ((dr - dl) / (xr - xl));
+            const int32_t dStepFix = hasConstDStep ? constDStepFix : (int32_t)(dStep * 128.0f);
             float d = dl + dStep * ((float)x0 + 0.5f - xl);
             const uint8_t *zrow4 = s_zBuf + ((y >> 2) * 64) * 64 + (y & 3) * 8;
             const int rowBase = y * 256;
 
-            const float dEnd = d + dStep * (float)(x1 - x0 - 1);
             if (mask) {
                 uint8_t *stRow = s_stencil + rowBase;
-                if (d < 0.0f && dEnd < 0.0f) continue;
-                if (d >= 16777215.0f && dEnd >= 16777215.0f) {
+                if (dl < 0.0f && dr < 0.0f) continue;
+                if (dl >= 16777215.0f && dr >= 16777215.0f) {
                     memset(stRow + x0, curGen, (size_t)(x1 - x0));
                     if (x0 < stencilX0) stencilX0 = x0;
                     if (x1 > stencilX1) stencilX1 = x1;
@@ -1001,7 +1037,6 @@ __attribute__((noinline)) void Gpu3DRenderer::gxDrawShadows() {
                     continue;
                 }
                 int32_t dFix = (int32_t)(d * 128.0f);
-                const int32_t dStepFix = (int32_t)(dStep * 128.0f);
                 int hitMin = x1, hitMax = x0;
                 int x = x0;
                 while (x < x1 && (x & 3)) {
@@ -1063,7 +1098,6 @@ __attribute__((noinline)) void Gpu3DRenderer::gxDrawShadows() {
                 uint32_t *fbRow = fb + y * 512;
                 const uint8_t pid = p->id;
                 int32_t dFix = (int32_t)(d * 128.0f);
-                const int32_t dStepFix = (int32_t)(dStep * 128.0f);
                 const uint32_t curGen4 = (uint32_t)curGen * 0x01010101u;
                 bool wroteRow = false;
                 auto shadePx = [&](int pxIdx) {

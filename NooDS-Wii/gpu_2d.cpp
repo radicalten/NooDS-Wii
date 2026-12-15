@@ -1287,30 +1287,30 @@ void Gpu2D::drawScanline(int line) {
             goto apply_master_bright;
         }
 
-        // objectLineCount > 0: draw OBJs into clean layers[0]/priorities[0] first
-        memset(layers[0], 0, sizeof(layers[0]));
+        // objectLineCount > 0: draw OBJs into priorities[0]=4 (DS drawObjects uses priority < p0[px])
         memset(priorities[0], 4, sizeof(priorities[0]));
         blendBitsNeeded = false;
+        objWinAllOn = true;
         drawObjects<0>(line, false);
+        objWinAllOn = false;
         blendBitsNeeded = true;
 
-        bool hasSemiObj = false;
-        if (!noTargets2) {
-            uint32_t orBits = 0;
-            for (int i = 0; i < 256; i++) orBits |= layers[0][i];
-            hasSemiObj = (orBits & BIT(25)) != 0;
-        }
+        const bool hasSemiObj = !noTargets2 && objDrewSemi;
         if (!hasSemiObj) {
+            const int oMin = objMinX, oMax = objMaxX;
             if (m5Hit) {
                 if (dispCnt & BIT(11)) { internalX[1] += bgPB[1]; internalY[1] += bgPD[1]; }
                 if (dispCnt & BIT(10)) { internalX[0] += bgPB[0]; internalY[0] += bgPD[0]; }
                 const uint32_t *const bgPx = &mode5BgPx[line * 256];
-                const int8_t *const bgPr = &mode5BgPrio[line * 256];
-                const uint32_t *const l0 = layers[0];
-                const int8_t *const p0 = priorities[0];
                 uint32_t *const dst = &framebuffer[line * 256];
-                for (int i = 0; i < 256; i++) {
-                    dst[i] = (bgPr[i] <= p0[i]) ? bgPx[i] : rgb5ToRgb6(l0[i]);
+                memcpy(dst, bgPx, 256 * sizeof(uint32_t));
+                if (oMin < oMax) {
+                    const int8_t *const bgPr = &mode5BgPrio[line * 256];
+                    const uint32_t *const l0 = layers[0];
+                    const int8_t *const p0 = priorities[0];
+                    for (int i = oMin; i < oMax; i++) {
+                        if (p0[i] < bgPr[i]) dst[i] = rgb5ToRgb6(l0[i]);
+                    }
                 }
                 l1Needed = false;
                 goto apply_master_bright;
@@ -1321,8 +1321,10 @@ void Gpu2D::drawScanline(int line) {
             }
             uint32_t objL0[256];
             int8_t objP0[256];
-            memcpy(objL0, layers[0], sizeof(objL0));
-            memcpy(objP0, priorities[0], sizeof(objP0));
+            if (oMin < oMax) {
+                memcpy(objL0 + oMin, layers[0] + oMin, (size_t)(oMax - oMin) * sizeof(uint32_t));
+                memcpy(objP0 + oMin, priorities[0] + oMin, (size_t)(oMax - oMin) * sizeof(int8_t));
+            }
             for (int i = 0; i < 256; i++) layers[0][i] = backdrop;
             memset(priorities[0], 4, sizeof(priorities[0]));
             l1Needed = false;
@@ -1340,10 +1342,14 @@ void Gpu2D::drawScanline(int line) {
             const int8_t *const p0 = priorities[0];
             for (int i = 0; i < 256; i++) {
                 const uint32_t b6 = rgb5ToRgb6(l0[i]);
-                const int8_t bp = p0[i];
                 bgPx[i] = b6;
-                bgPr[i] = bp;
-                dst[i] = (bp <= objP0[i]) ? b6 : rgb5ToRgb6(objL0[i]);
+                bgPr[i] = p0[i];
+                dst[i] = b6;
+            }
+            if (oMin < oMax) {
+                for (int i = oMin; i < oMax; i++) {
+                    if (objP0[i] < bgPr[i]) dst[i] = rgb5ToRgb6(objL0[i]);
+                }
             }
             mode5BgKey[line] = curM5Key;
             mode5BgValid[line] = true;
@@ -1369,7 +1375,13 @@ void Gpu2D::drawScanline(int line) {
         goto mode5_semi_blend;
     }
 
-    for (int i = 0; i < 256; i++) layers[0][i] = backdrop;
+    {
+    const bool fastEngA3DObj = (engine == 0 && dispMode == 1 && bgMode == 0 && !rawNeeded &&
+                                bldMode == 0 && noTargets2 && !Settings::highRes3D &&
+                                (dispCnt & (BIT(3) | BIT(8))) == (BIT(3) | BIT(8)) &&
+                                (dispCnt & 0x0E00) == 0);
+    if (!fastEngA3DObj)
+        for (int i = 0; i < 256; i++) layers[0][i] = backdrop;
     memset(priorities[0], 4, sizeof(priorities[0]));
     if (needBlendLayers)
         memset(blendBits[0], 5, sizeof(blendBits[0]));
@@ -1377,20 +1389,39 @@ void Gpu2D::drawScanline(int line) {
     // v1.80: one active-object list and one current-line window mask.
     winMaskValid = false;
     has3DTranslucent = false;
+    objWinAllOn = false;
     if (dispCnt & BIT(12)) {
         objectLineCount = objLineBuilt ? preObjCnt : buildObjectLineDs(line);
-        if ((dispCnt & BIT(15)) && objectLineHasWin) drawObjects<0>(line, true);
-        if (dispCnt & 0xE000) buildWindowMask(line);
+        const bool hasObjWin = (dispCnt & BIT(15)) && objectLineHasWin;
+        if (hasObjWin) drawObjects<0>(line, true);
+        if (dispCnt & 0xE000) {
+            bool oAll = (winOut & BIT(4)) != 0;
+            if (oAll && (dispCnt & BIT(13)) && winVFlag[0] && !(winIn & BIT(4))) oAll = false;
+            if (oAll && (dispCnt & BIT(14)) && winVFlag[1] && !(winIn & BIT(12))) oAll = false;
+            if (oAll && hasObjWin && !(winOut & BIT(12))) oAll = false;
+            objWinAllOn = oAll;
+            bool skipWinMask = false;
+            if (fastEngA3DObj && oAll) {
+                bool b0All = (winOut & BIT(0)) != 0;
+                if (b0All && (dispCnt & BIT(13)) && winVFlag[0] && !(winIn & BIT(0))) b0All = false;
+                if (b0All && (dispCnt & BIT(14)) && winVFlag[1] && !(winIn & BIT(8))) b0All = false;
+                if (b0All && hasObjWin && !(winOut & BIT(8))) b0All = false;
+                skipWinMask = b0All;
+            }
+            if (!skipWinMask) buildWindowMask(line);
+        }
         if (objectLineCount > 0) {
             blendBitsNeeded = needBlendLayers;
             drawObjects<0>(line, false);
             blendBitsNeeded = true;
         }
+        objWinAllOn = false;
     }
     else {
         objectLineCount = 0;
         objectLineHasWin = false;
         if (dispCnt & 0xE000) buildWindowMask(line);
+    }
     }
     layer0Empty = (objectLineCount == 0 && bgMode == 0);
 
@@ -1402,9 +1433,7 @@ void Gpu2D::drawScanline(int line) {
     {
         bool need = (bldMode != 0) || (!noTargets2 && (dispCnt & BIT(3)) && (dispCnt & BIT(8)));
         if (!need && !noTargets2 && objectLineCount > 0) {
-            uint32_t orBits = 0;
-            for (int i = 0; i < 256; i++) orBits |= layers[0][i];
-            need = (orBits & BIT(25)) != 0;
+            need = objDrewSemi;
         }
         l1Needed = need;
         if (need) {
@@ -1500,13 +1529,31 @@ void Gpu2D::drawScanline(int line) {
                 const int8_t *const p0 = priorities[0];
                 uint32_t *const dst = &framebuffer[line * 256];
                 const uint8_t alphaCls = core->gpu3DRenderer.getLineAlphaClass(line);
+                const int oMin = objMinX, oMax = objMaxX;
                 if (bg0AllOn && alphaCls == 1u) {
-                    for (int i = 0; i < 256; i++)
-                        dst[i] = (p3d <= p0[i]) ? line3D[i] : rgb5ToRgb6(l0[i]);
+                    memcpy(dst, line3D, 256 * sizeof(uint32_t));
+                    if (oMin < oMax) {
+                        for (int i = oMin; i < oMax; i++) {
+                            if (p0[i] < p3d) dst[i] = rgb5ToRgb6(l0[i]);
+                        }
+                    }
+                } else if (bg0AllOn) {
+                    const uint32_t backdrop6 = rgb5ToRgb6(backdrop);
+                    for (int i = 0; i < 256; i++) {
+                        const uint32_t p3 = line3D[i];
+                        dst[i] = (p3 & 0xFC0000u) ? p3 : backdrop6;
+                    }
+                    if (oMin < oMax) {
+                        for (int i = oMin; i < oMax; i++) {
+                            const int8_t op = p0[i];
+                            if (op != 4 && (op < p3d || !(line3D[i] & 0xFC0000u)))
+                                dst[i] = rgb5ToRgb6(l0[i]);
+                        }
+                    }
                 } else {
                     const uint32_t backdrop6 = rgb5ToRgb6(backdrop);
                     for (int i = 0; i < 256; i++) {
-                        if (p3d <= p0[i] && (bg0AllOn || (winMaskCache[i] & BIT(0)))) {
+                        if (p3d <= p0[i] && (winMaskCache[i] & BIT(0))) {
                             const uint32_t p3 = line3D[i];
                             if (p3 & 0xFC0000u) { dst[i] = p3; continue; }
                         }
@@ -2727,6 +2774,65 @@ bool Gpu2D::soloOpaqueDirectBitmapLine(int bg, int line, bool raw) {
     return true;
 }
 
+static __attribute__((noinline)) void drawExtendedAffineContig8(
+    const uint8_t *const vram, const uint8_t *const pal,
+    uint32_t *const l0, int8_t *const p0,
+    int rotscaleX, int rotscaleY, int pa, int pc,
+    uint32_t sizeX, uint32_t sizeY, uint32_t xShift,
+    int prio, bool wrap, bool ovw)
+{
+    if (!wrap) {
+        if (ovw) {
+            for (int i = 0; i < 256; i++) {
+                const int x = (rotscaleX += pa) >> 8;
+                const int y = (rotscaleY += pc) >> 8;
+                if ((uint32_t)x < sizeX && (uint32_t)y < sizeY) {
+                    const uint8_t index = vram[((uint32_t)y << xShift) + (uint32_t)x];
+                    if (index) {
+                        l0[i] = U8TO16(pal, index * 2) | BIT(15);
+                        p0[i] = prio;
+                    }
+                }
+            }
+        } else {
+            for (int i = 0; i < 256; i++) {
+                const int x = (rotscaleX += pa) >> 8;
+                const int y = (rotscaleY += pc) >> 8;
+                if ((uint32_t)x < sizeX && (uint32_t)y < sizeY) {
+                    const uint8_t index = vram[((uint32_t)y << xShift) + (uint32_t)x];
+                    if (index && prio <= p0[i]) {
+                        l0[i] = U8TO16(pal, index * 2) | BIT(15);
+                        p0[i] = prio;
+                    }
+                }
+            }
+        }
+    } else {
+        const uint32_t xMask = sizeX - 1u, yMask = sizeY - 1u;
+        if (ovw) {
+            for (int i = 0; i < 256; i++) {
+                const uint32_t x = (uint32_t)((rotscaleX += pa) >> 8) & xMask;
+                const uint32_t y = (uint32_t)((rotscaleY += pc) >> 8) & yMask;
+                const uint8_t index = vram[(y << xShift) + x];
+                if (index) {
+                    l0[i] = U8TO16(pal, index * 2) | BIT(15);
+                    p0[i] = prio;
+                }
+            }
+        } else {
+            for (int i = 0; i < 256; i++) {
+                const uint32_t x = (uint32_t)((rotscaleX += pa) >> 8) & xMask;
+                const uint32_t y = (uint32_t)((rotscaleY += pc) >> 8) & yMask;
+                const uint8_t index = vram[(y << xShift) + x];
+                if (index && prio <= p0[i]) {
+                    l0[i] = U8TO16(pal, index * 2) | BIT(15);
+                    p0[i] = prio;
+                }
+            }
+        }
+    }
+}
+
 void Gpu2D::drawExtended(int bg, int line) {
     // Set the initial rotscale coordinates
     int rotscaleX = internalX[bg - 2] - bgPA[bg - 2];
@@ -2868,6 +2974,26 @@ void Gpu2D::drawExtended(int bg, int line) {
                         }
                         rowDone = true;
                     }
+                }
+            }
+            if (!rowDone && !direct && !useWin && !l1n) {
+                const uint32_t bmpBytes = (uint32_t)sizeX * (uint32_t)sizeY;
+                const uint32_t pStart = dataBase >> 12;
+                const uint32_t pEnd = (dataBase + bmpBytes - 1u) >> 12;
+                const uint8_t *basePtr = map[pStart];
+                bool contig = (basePtr != nullptr);
+                if (contig) {
+                    const uint8_t *expect = basePtr;
+                    for (uint32_t pg = pStart + 1; pg <= pEnd; pg++) {
+                        expect += 0x1000;
+                        if (map[pg] != expect) { contig = false; break; }
+                    }
+                }
+                if (contig) {
+                    drawExtendedAffineContig8(basePtr + (dataBase & 0xFFF), pal, l0, p0,
+                                              rotscaleX, rotscaleY, pa, pc,
+                                              sizeX, sizeY, xShift, prio, wrap, bgOverwriteAll);
+                    rowDone = true;
                 }
             }
             if (!rowDone)
@@ -3391,6 +3517,13 @@ template <bool gbaMode> void Gpu2D::drawObjects(int line, bool window) {
 }
 
 template <bool gbaMode> void Gpu2D::drawObjectsImpl(int line, bool window) {
+    int lineMinX = 256, lineMaxX = 0;
+    bool lineDrewSemi = false;
+    if (!gbaMode && !window) {
+        objMinX = 256;
+        objMaxX = 0;
+        objDrewSemi = false;
+    }
     // v1.80: walk only sprites that passed this scanline's OAM cull.
     for (int i = 0; i < objectLineCount; i++) {
         const ObjectLine &entry = objectLine[i];
@@ -3420,7 +3553,7 @@ template <bool gbaMode> void Gpu2D::drawObjectsImpl(int line, bool window) {
                 if (window) ++g_dsObjStats[3];
             }
             const int screenWidth = gbaMode ? 240 : 256;
-            const bool useWin = (dispCnt & 0xE000) != 0;
+            const bool useWin = ((dispCnt & 0xE000) != 0) && (gbaMode || !objWinAllOn);
             const bool map1D = (dispCnt & BIT(gbaMode ? 6 : 4)) != 0;
             const bool is8 = (object[0] & BIT(13)) != 0;
             const bool objWin = (type == 2);
@@ -3448,10 +3581,15 @@ template <bool gbaMode> void Gpu2D::drawObjectsImpl(int line, bool window) {
                     return;
                 }
                 if (index && (!useWin || (winMaskCache[offset] & BIT(4)))) {
-                    if (__builtin_expect(!(l0[offset] & BIT(15)) || priority < p0[offset], 1)) {
+                    if (__builtin_expect(gbaMode ? (!(l0[offset] & BIT(15)) || priority < p0[offset]) : (priority < p0[offset]), 1)) {
                         l0[offset] = semi | BIT(15) | U8TO16(pal, index * 2);
                         p0[offset] = priority;
-                        b0[offset] = 4;
+                        if (gbaMode || blendBitsNeeded) b0[offset] = 4;
+                        if (!gbaMode) {
+                            if (offset < lineMinX) lineMinX = offset;
+                            if (offset + 1 > lineMaxX) lineMaxX = offset + 1;
+                            if (semi) lineDrewSemi = true;
+                        }
                     }
                 }
                 // Update the priority even if the pixel is transparent (GBA quirk)
@@ -3501,11 +3639,16 @@ template <bool gbaMode> void Gpu2D::drawObjectsImpl(int line, bool window) {
                         if (!word) continue;
                         const int stepX = hflip ? -1 : 1;
                         int px = baseX;
+                        const int cMin = (minX < 0) ? 0 : minX;
+                        const int cMax = (minX + 8 > 256) ? 256 : (minX + 8);
+                        if (cMin < lineMinX) lineMinX = cMin;
+                        if (cMax > lineMaxX) lineMaxX = cMax;
+                        if (semi) lineDrewSemi = true;
                         if ((unsigned)minX <= 248u) {
                             if (!useWin) {
                                 do {
                                     const uint32_t idx = word & 0xFu;
-                                    if (idx && (!(l0[px] & BIT(15)) || priority < p0[px])) {
+                                    if (idx && priority < p0[px]) {
                                         l0[px] = semi | BIT(15) | U8TO16(pal, idx * 2);
                                         p0[px] = priority;
                                         if (wrB0) b0[px] = 4;
@@ -3516,7 +3659,7 @@ template <bool gbaMode> void Gpu2D::drawObjectsImpl(int line, bool window) {
                             } else {
                                 do {
                                     const uint32_t idx = word & 0xFu;
-                                    if (idx && (winMaskCache[px] & BIT(4)) && (!(l0[px] & BIT(15)) || priority < p0[px])) {
+                                    if (idx && (winMaskCache[px] & BIT(4)) && priority < p0[px]) {
                                         l0[px] = semi | BIT(15) | U8TO16(pal, idx * 2);
                                         p0[px] = priority;
                                         if (wrB0) b0[px] = 4;
@@ -3529,7 +3672,7 @@ template <bool gbaMode> void Gpu2D::drawObjectsImpl(int line, bool window) {
                             do {
                                 const uint32_t idx = word & 0xFu;
                                 if (idx && (unsigned)px < 256u && (!useWin || (winMaskCache[px] & BIT(4))) &&
-                                    (!(l0[px] & BIT(15)) || priority < p0[px])) {
+                                    priority < p0[px]) {
                                     l0[px] = semi | BIT(15) | U8TO16(pal, idx * 2);
                                     p0[px] = priority;
                                     if (wrB0) b0[px] = 4;
@@ -3537,6 +3680,54 @@ template <bool gbaMode> void Gpu2D::drawObjectsImpl(int line, bool window) {
                                 word >>= 4;
                                 px += stepX;
                             } while (word);
+                        }
+                    }
+                } else if (!gbaMode && is8 && !objWin && NOODS_OBJ_WORD_READS && !objReference) {
+                    const int numTiles = width >> 3;
+                    const bool wrB0 = blendBitsNeeded;
+                    const int stepX = hflip ? -1 : 1;
+                    for (int t = 0; t < numTiles; t++) {
+                        const int baseX = hflip ? (x + width - 1 - (t << 3)) : (x + (t << 3));
+                        const int minX = hflip ? (baseX - 7) : baseX;
+                        if (minX >= 256 || minX + 7 < 0) continue;
+                        const uint32_t tileAddr = tb + ((uint32_t)t << 6);
+                        const uint32_t w0 = fastRead32T<false>(tileAddr);
+                        const uint32_t w1 = fastRead32T<false>(tileAddr + 4u);
+                        if ((w0 | w1) == 0u) continue;
+                        const int cMin = (minX < 0) ? 0 : minX;
+                        const int cMax = (minX + 8 > 256) ? 256 : (minX + 8);
+                        if (cMin < lineMinX) lineMinX = cMin;
+                        if (cMax > lineMaxX) lineMaxX = cMax;
+                        if (semi) lineDrewSemi = true;
+                        const bool inside = ((unsigned)minX <= 248u);
+                        for (int half = 0; half < 2; half++) {
+                            uint32_t word = half ? w1 : w0;
+                            if (!word) continue;
+                            int px = baseX + (half ? (stepX * 4) : 0);
+                            if (inside && !useWin) {
+                                do {
+                                    const uint32_t idx = word & 0xFFu;
+                                    if (idx && priority < p0[px]) {
+                                        l0[px] = semi | BIT(15) | U8TO16(pal, idx * 2);
+                                        p0[px] = priority;
+                                        if (wrB0) b0[px] = 4;
+                                    }
+                                    word >>= 8;
+                                    px += stepX;
+                                } while (word);
+                            } else {
+                                do {
+                                    const uint32_t idx = word & 0xFFu;
+                                    if (idx && (unsigned)px < 256u && (!useWin || (winMaskCache[px] & BIT(4))) &&
+                                        priority < p0[px]) {
+                                        l0[px] = semi | BIT(15) | U8TO16(pal, idx * 2);
+                                        p0[px] = priority;
+                                        if (wrB0) b0[px] = 4;
+                                    }
+                                    word >>= 8;
+                                    px += stepX;
+                                } while (word);
+                            }
                         }
                     }
                 } else {
@@ -3574,6 +3765,8 @@ template <bool gbaMode> void Gpu2D::drawObjectsImpl(int line, bool window) {
             continue;
         }
 
+        // Any non-fast-path object (bitmap/objReference): conservatively mark full span
+        if (!gbaMode && !window) { lineMinX = 0; lineMaxX = 256; if (type == 1 || type == 3) lineDrewSemi = true; }
         // Draw bitmap objects
         if (!gbaMode && type == 3) {
             uint32_t dataBase;
@@ -3828,6 +4021,11 @@ template <bool gbaMode> void Gpu2D::drawObjectsImpl(int line, bool window) {
                 }
             }
         }
+    }
+    if (!gbaMode && !window) {
+        objMinX = lineMinX;
+        objMaxX = lineMaxX;
+        objDrewSemi = lineDrewSemi;
     }
 }
 
