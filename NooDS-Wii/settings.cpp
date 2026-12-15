@@ -44,6 +44,7 @@ int Settings::screenLayout = 0;
 int Settings::screenRotate = 0;
 int Settings::cornerPos    = 0;
 int Settings::cornerSize   = 1;
+int Settings::swapButton   = 1;
 int Settings::screen1Size  = 0;
 int Settings::screen2Size  = 0;
 int Settings::screenSwap   = 0;
@@ -111,6 +112,7 @@ std::vector<Setting> Settings::settings = {
     Setting("screenRotate", &screenRotate, false),
     Setting("cornerPos",    &cornerPos,    false),
     Setting("cornerSize",   &cornerSize,   false),
+    Setting("swapButton",   &swapButton,   false),
     Setting("screen1Size",  &screen1Size,  false),
     Setting("screen2Size",  &screen2Size,  false),
     Setting("screenSwap",   &screenSwap,   false),
@@ -185,6 +187,7 @@ bool Settings::load(std::string path) {
     if (screenRotate < 0 || screenRotate > 3) screenRotate = 0;
     if (cornerPos    < 0 || cornerPos    > 3) cornerPos    = 0;
     if (cornerSize   < 0 || cornerSize   > 2) cornerSize   = 1;
+    swapButton = (swapButton != 0) ? 1 : 0;
     if (screen1Size  < 0 || screen1Size  > 9) screen1Size  = 0;
     if (screen2Size  < 0 || screen2Size  > 9) screen2Size  = 0;
     if (screenSwap   < 0 || screenSwap   > 1) screenSwap   = 0;

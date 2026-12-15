@@ -233,6 +233,7 @@ static const SettingsEntry s_settingsTable[] = {
     { "Screen 1 Size",   &Settings::screen1Size,  10, s_sizeNames,   10 },
     { "Screen 2 Size",   &Settings::screen2Size,  10, s_sizeNames,   10 },
     { "Swap Screens",    &Settings::screenSwap,   2,  s_toggleNames, 2 },
+    { "Swap Button",     &Settings::swapButton,   2,  s_toggleNames, 2 },
     { "Stylus Edge Clamp",&Settings::stylusEdgeClamp, 2, s_toggleNames, 2 },
     { "Screen Gap",      &Settings::wiiScreenGap, 5,  s_gapNames,    5 },
     { "Screen Filter",   &Settings::screenFilter, 2,  s_filterNames, 2 },
@@ -575,6 +576,7 @@ static void InitializeSettings() {
     Settings::screen1Size  = 0;
     Settings::screen2Size  = 0;
     Settings::screenSwap   = 0;
+    Settings::swapButton   = 1;
     Settings::wiiScreenGap = 1;
     Settings::armJit       = 1;
     Settings::gbaFastTiming = 0; // v1p171: cycle-exact unless the user opts in
@@ -2228,14 +2230,27 @@ static void ScanWiiInputs() {
             if (g_cursorY > 480.0f) g_cursorY = 480.0f;
         }
 
-        if (!isGbaGame && (gcHeld & PAD_TRIGGER_Z)) {
+        // When one screen fills the picture (one screen alone, or one big with the other in a
+        // corner), Classic ZR or GameCube Z swaps which screen that is, so a single-screen CRT
+        // setup can flip to the touch screen and back with one press. Those buttons then don't
+        // touch; Classic ZL and the pointer with A still do.
+        const bool swapByButton = !isGbaGame && Settings::swapButton &&
+                                  Settings::screenLayout >= 4 && Settings::screenLayout <= 7;
+        if (swapByButton && ((cs.wpadPressed & WPAD_CLASSIC_BUTTON_ZR) ||
+                             (cs.gcPressed & PAD_TRIGGER_Z))) {
+            Settings::screenSwap = Settings::screenSwap ? 0 : 1;
+        }
+        const u32 touchClassic = swapByButton ? WPAD_CLASSIC_BUTTON_ZL
+                                              : (WPAD_CLASSIC_BUTTON_ZL | WPAD_CLASSIC_BUTTON_ZR);
+
+        if (!isGbaGame && !swapByButton && (gcHeld & PAD_TRIGGER_Z)) {
             s_stickOverridesIr = true;
             isTouching         = true;
             g_stickCursorOn    = true;
             g_cursorShow       = true;
         }
 
-        if (!isGbaGame && (held & (WPAD_CLASSIC_BUTTON_ZL | WPAD_CLASSIC_BUTTON_ZR))) {
+        if (!isGbaGame && (held & touchClassic)) {
             s_stickOverridesIr = true;
             isTouching         = true;
             g_stickCursorOn    = true;
