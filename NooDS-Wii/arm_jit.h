@@ -580,7 +580,7 @@ private:
     static bool linkKindOn(Interpreter *cpu);
     static void emitDynStub(Interpreter *cpu); static bool emitDynLink(uint32_t *&p); // v1.119
     static void emitLinkTry(uint32_t *&p, Interpreter *cpu, uint32_t targetPC, bool thumb, int32_t baseCycles, bool helperInBlock); // v1.119
-    static bool emitInlineBranchArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, uint32_t instrPC, int32_t totalDelta, int32_t prefixCycles, bool helperInBlock, uint32_t *loopTop = nullptr);
+    static bool emitInlineBranchArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, uint32_t instrPC, int32_t totalDelta, int32_t prefixCycles, bool helperInBlock, uint32_t *loopTop = nullptr, uint32_t *fusedNotTaken = nullptr, uint8_t fusedBi = 0, bool fusedTrueWhenSet = true, int32_t fusedSkipCycles = -1);
     static bool emitInlineBranchThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcode, uint32_t instrPC, int32_t totalDelta, int32_t prefixCycles, bool helperInBlock, uint32_t *loopTop = nullptr, bool fallThrough = false);
     static bool emitInlineBxArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, uint32_t instrPC, int32_t totalDelta, int32_t prefixCycles, bool helperInBlock);
     static bool emitInlineBxThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcode, uint32_t instrPC, int32_t totalDelta, int32_t prefixCycles, bool helperInBlock);
