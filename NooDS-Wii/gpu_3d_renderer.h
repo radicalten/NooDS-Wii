@@ -152,6 +152,9 @@ private:
     bool gxSpanCapture = false;
     uint32_t gxSpanBegin = 0, gxSpanEnd = 0;
     void drawFrameGx();
+#if NOODS_GX_HW_TNL
+    void drawFrameGxHwTnl();
+#endif
 #if NOODS_V160_GX_DELTA
     void applyGxDelta();
 #endif

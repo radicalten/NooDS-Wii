@@ -102,6 +102,59 @@ struct _Polygon {
     bool fog = false;
 };
 
+#ifndef NOODS_GX_HW_TNL
+#define NOODS_GX_HW_TNL 0
+#endif
+
+#if NOODS_GX_HW_TNL
+static constexpr uint32_t HW_MAX_VERTS     = 16384;
+static constexpr uint32_t HW_MAX_BATCHES   = 2048;
+static constexpr uint32_t HW_MAX_POS_MTX   = 1024;
+static constexpr uint32_t HW_MAX_PROJ_MTX  = 64;
+static constexpr uint32_t HW_MAX_VIEWPORTS = 64;
+
+static constexpr uint8_t HW_FLAG_SKINNED = 1u << 0;
+
+struct HwVertex {
+    int16_t x, y, z;
+    uint16_t mtxIdx;
+    int16_t s, t;
+    uint32_t rgba;
+};
+
+struct HwPosMtx {
+    float m[3][4];
+};
+
+struct HwProjMtx {
+    float m[4][4];
+    uint8_t type;       // 0 = GX_PERSPECTIVE, 1 = GX_ORTHOGRAPHIC
+    uint8_t flipZ;      // 1 if DS p[11] > 0
+    uint8_t foldIntoPos;// 1 if general affine projection in m[0..2][0..3]
+    uint8_t pad;
+};
+
+struct HwViewport {
+    uint16_t x, y, w, h;
+};
+
+struct HwBatch {
+    uint32_t textureAddr, paletteAddr;
+    uint16_t sizeS, sizeT;
+    uint16_t firstVert, vertCount;
+    uint16_t posMtxIdx;
+    uint8_t projMtxIdx, vpIdx;
+    uint8_t primType;   // 0=tris, 1=quads, 2=tristrip, 3=quadstrip
+    uint8_t cullMode;   // 0=none, 1=front(keep CCW), 2=back(keep CW), 3=all(skip)
+    uint8_t textureFmt;
+    uint8_t mode;       // 0=modulate, 1=decal, 2=toon, 3=shadow
+    uint8_t alpha;      // 0..63
+    uint8_t id;         // 0..63
+    uint8_t flags;      // HW_FLAG_SKINNED
+    uint8_t bits;       // b0:repS b1:repT b2:flipS b3:flipT b4:trans0 b5:transNewDepth b6:depthTestEqual b7:fog
+};
+#endif
+
 class Gpu3D {
     friend class ArmPpcJit;
 public:
@@ -109,6 +162,20 @@ public:
     Vertex *verticesOut = vertices2;
     uint16_t polygonCountOut = 0;
     uint16_t vertexCountOut = 0;
+#if NOODS_GX_HW_TNL
+    HwVertex *hwVertsOut = nullptr;
+    HwBatch *hwBatchesOut = nullptr;
+    HwPosMtx *hwPosMtxOut = nullptr;
+    HwProjMtx *hwProjMtxOut = nullptr;
+    HwViewport *hwVpOut = nullptr;
+    uint16_t hwVertCountOut = 0;
+    uint16_t hwBatchCountOut = 0;
+    uint16_t hwPosCountOut = 0;
+    uint16_t hwProjCountOut = 0;
+    uint16_t hwVpCountOut = 0;
+    bool hwTnlOut = false;
+    bool hwWBufferOut = false;
+#endif
 
     Gpu3D(Core *core): core(core) {}
     void saveState(FILE *file);
@@ -287,6 +354,41 @@ private:
     int16_t vecResult[3] = {};
 
     uint8_t gxFifoCount = 0;
+#if NOODS_GX_HW_TNL
+    HwVertex *hwVerts1 = nullptr, *hwVerts2 = nullptr, *hwVertsIn = nullptr;
+    HwBatch *hwBatches1 = nullptr, *hwBatches2 = nullptr, *hwBatchesIn = nullptr;
+    HwPosMtx *hwPosMtx1 = nullptr, *hwPosMtx2 = nullptr, *hwPosMtxIn = nullptr;
+    HwProjMtx *hwProjMtx1 = nullptr, *hwProjMtx2 = nullptr, *hwProjMtxIn = nullptr;
+    HwViewport *hwVp1 = nullptr, *hwVp2 = nullptr, *hwVpIn = nullptr;
+    uint16_t hwVertCountIn = 0;
+    uint16_t hwBatchCountIn = 0;
+    uint16_t hwPosCountIn = 0;
+    uint16_t hwProjCountIn = 0;
+    uint16_t hwVpCountIn = 0;
+    uint16_t hwPosCur = 0;
+    uint8_t hwProjCur = 0;
+    uint8_t hwVpCur = 0;
+    uint32_t hwLastColor = 0xFFFFFFFFu;
+    uint32_t hwLastRgb8 = 0;
+    uint8_t hwBatchAlpha8 = 0xFF;
+    uint8_t hwFallbackNextFrames = 0;
+    bool hwTnlActive = false;
+    bool hwTnlFailed = false;
+    bool hwBatchOpen = false;
+    bool hwPosDirty = true;
+    bool hwProjDirty = true;
+    bool hwVpDirty = true;
+    bool hwWBufferIn = false;
+
+    void initHwTnlBuffers();
+    void resetHwTnlFrame();
+    void startHwBatch();
+    void splitHwBatchIfActive();
+    bool snapshotHwPos();
+    bool snapshotHwProj();
+    bool snapshotHwVp();
+    void addVertexHw();
+#endif
 
     static uint32_t rgb5ToRgb6(uint16_t color);
     static Vertex intersection(Vertex *vtx1, Vertex *vtx2, int32_t val1, int32_t val2);

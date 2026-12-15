@@ -368,12 +368,22 @@ void Gpu3DRenderer::drawScanline(int line) {
         // a displayed-frame fallback.
         g_gxOverlayActive = 0;
         g_gxOverlayBudgetSkip = 0;
+#if NOODS_GX_HW_TNL
+        if (hwFrame && !s_gxOverlayPreparing && !core->gpu3D.hwTnlOut) prepareGxOverlay();
+#else
         if (hwFrame && !s_gxOverlayPreparing) prepareGxOverlay();
+#endif
 #endif
     }
     if (hwFrame) {
         if (line == 0) {
             resShift = false;
+#if NOODS_GX_HW_TNL
+            if (core->gpu3D.hwTnlOut) {
+                drawFrameGxHwTnl();
+                return;
+            }
+#endif
             drawFrameGx();
 #if NOODS_V160_GX_DELTA
             // v1.160: keep the GX frame active. Only NDS-only rasterization

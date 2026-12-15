@@ -1012,6 +1012,9 @@ struct NoodsTestHarness {
 #endif
             { extern uint32_t g_gx3dDbg[8]; fprintf(f, "GX3D shadowPolys=%u shadowPx=%u z0=%06X id0=%02X zraw=%08X emptyFast=%u frames=%u\n", g_gx3dDbg[0], g_gx3dDbg[1], g_gx3dDbg[2], g_gx3dDbg[3], g_gx3dDbg[4], g_gx3dDbg[5], g_gx3dDbg[6]); }
             { extern uint32_t g_gxDirect3DStats[4]; fprintf(f, "DIRECT_GX3D frames=%u hwShadows=%u lazyUnpacks=%u presents=%u\n", g_gxDirect3DStats[0], g_gxDirect3DStats[1], g_gxDirect3DStats[2], g_gxDirect3DStats[3]); }
+#if NOODS_GX_HW_TNL
+            { extern uint32_t g_gxHwTnlStats[8]; fprintf(f, "HW_TNL frames=%u fallbacks=%u batches=%u verts=%u skinned=%u fbMask=%u posMtx=%u projMtx=%u\n", g_gxHwTnlStats[0], g_gxHwTnlStats[1], g_gxHwTnlStats[2], g_gxHwTnlStats[3], g_gxHwTnlStats[4], g_gxHwTnlStats[5], g_gxHwTnlStats[6], g_gxHwTnlStats[7]); }
+#endif
             { extern uint32_t g_gxIndexedStats[8]; fprintf(f, "GX_INDEXED fmt2=%u fmt3=%u fmt4=%u binds=%u verified=%u wrong=%u fallback=%u texels=%u\n", g_gxIndexedStats[0],g_gxIndexedStats[1],g_gxIndexedStats[2],g_gxIndexedStats[3],g_gxIndexedStats[4],g_gxIndexedStats[5],g_gxIndexedStats[6],g_gxIndexedStats[7]); }
             { extern uint32_t g_gx2dSelfTest[2]; fprintf(f, "GX_2D_SELFTEST compared=%u wrong=%u\n",g_gx2dSelfTest[0],g_gx2dSelfTest[1]); }
 #if NOODS_GX_2D_BATCH
