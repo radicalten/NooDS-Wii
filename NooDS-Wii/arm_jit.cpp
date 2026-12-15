@@ -577,6 +577,8 @@ static uint32_t g_dynStubCalls[2] = {};
 static uint32_t g_directPatched = 0;
 static uint32_t g_directUnpatched = 0;
 static uint32_t g_directTramps = 0;
+static uint32_t g_directReused = 0;
+static uint32_t g_directEvicted = 0;
 #endif
 
 #if NOODS_DIRECT_CHAIN
@@ -586,13 +588,16 @@ static constexpr uint32_t PAGE_EDGE_BUCKETS = 8192u;
 static constexpr uint32_t TRAMP_CACHE_SIZE = 4096u;
 static constexpr uint16_t EDGE_NONE = 0xFFFFu;
 struct DirectLinkEdge {
-    uint32_t *patchSite;   // nullptr once unpatched
-    uint16_t  nextSlot;    // next edge in same (tblIdx, slot & (SLOT_EDGE_BUCKETS-1)) bucket
-    uint16_t  nextPage;    // next edge in same (cpuIdx, pageIdx & (PAGE_EDGE_BUCKETS-1)) bucket
+    uint32_t *patchSite;   // nullptr once unpatched / on free list
+    uint16_t  nextSlot;    // next edge in slot bucket (or next free edge when unpatched)
+    uint16_t  nextPage;    // next edge in page bucket (EDGE_NONE when unpatched)
     uint16_t  slot;        // target blockTable slot (0..65535)
-    uint8_t   stubIdx;     // kind * 2 + thumb (tblIdx = stubIdx >= 4 ? 1 : 0)
-    uint8_t   pad;
+    uint16_t  meta;        // bits 0..2: stubIdx (0..7), bits 3..15: pageBucket (0..8191)
 };
+static_assert(sizeof(DirectLinkEdge) == 12, "DirectLinkEdge must stay 12 bytes");
+static inline uint8_t edgeStubIdx(const DirectLinkEdge &ed) { return (uint8_t)(ed.meta & 7u); }
+static inline int edgeTblIdx(const DirectLinkEdge &ed) { return (edgeStubIdx(ed) >= 4u) ? 1 : 0; }
+static inline size_t edgePageBucket(const DirectLinkEdge &ed) { return (size_t)(ed.meta >> 3); }
 struct DirectTrampEntry {
     uint32_t *tramp;
     uint16_t  slot;
@@ -605,6 +610,10 @@ static DirectTrampEntry *s_trampCache = nullptr;
 static uint16_t (*s_pageEdgeHead)[PAGE_EDGE_BUCKETS] = nullptr;
 static bool s_directTablesReady = false;
 static uint32_t s_linkEdgeCount = 0;
+static uint32_t s_liveEdgeCount = 0;
+static uint32_t s_freeEdgeCount = 0;
+static uint16_t s_freeEdgeHead = EDGE_NONE;
+static uint32_t s_evictCursor = 0;
 static uint32_t *s_linkStubPatch[8] = {};
 
 static inline size_t trampCacheIndex(int tblIdx, size_t slot) {
@@ -638,6 +647,10 @@ static void ensureDirectChainTables() {
 
 static void resetDirectLinks() {
     s_linkEdgeCount = 0;
+    s_liveEdgeCount = 0;
+    s_freeEdgeCount = 0;
+    s_freeEdgeHead = EDGE_NONE;
+    s_evictCursor = 0;
     std::memset(s_linkStubPatch, 0, sizeof(s_linkStubPatch));
     if (!s_directTablesReady) return;
     std::memset(s_slotEdgeHead, 0xFF, sizeof(uint16_t) * 2u * SLOT_EDGE_BUCKETS);
@@ -647,7 +660,7 @@ static void resetDirectLinks() {
 
 static inline void unpatchDirectEdge(DirectLinkEdge &ed) {
     if (!ed.patchSite) return;
-    uint32_t *const pStub = s_linkStubPatch[ed.stubIdx];
+    uint32_t *const pStub = s_linkStubPatch[edgeStubIdx(ed)];
     if (pStub) {
         *ed.patchSite = JitPpc::bl((int32_t)((pStub - ed.patchSite) * 4));
         flushPatchedWord(ed.patchSite);
@@ -658,6 +671,38 @@ static inline void unpatchDirectEdge(DirectLinkEdge &ed) {
 #endif
 }
 
+static inline void unlinkEdgeFromSlotBucket(int tblIdx, size_t sb, uint16_t targetIdx) {
+    uint16_t *pp = &s_slotEdgeHead[tblIdx][sb];
+    while (*pp != EDGE_NONE) {
+        if (*pp == targetIdx) {
+            *pp = s_linkEdges[targetIdx].nextSlot;
+            return;
+        }
+        pp = &s_linkEdges[*pp].nextSlot;
+    }
+}
+
+static inline void unlinkEdgeFromPageBucket(int tblIdx, size_t pb, uint16_t targetIdx) {
+    uint16_t *pp = &s_pageEdgeHead[tblIdx][pb];
+    while (*pp != EDGE_NONE) {
+        if (*pp == targetIdx) {
+            *pp = s_linkEdges[targetIdx].nextPage;
+            return;
+        }
+        pp = &s_linkEdges[*pp].nextPage;
+    }
+}
+
+static inline void pushFreeEdge(uint16_t eIdx) {
+    DirectLinkEdge &ed = s_linkEdges[eIdx];
+    ed.patchSite = nullptr;
+    ed.nextPage = EDGE_NONE;
+    ed.nextSlot = s_freeEdgeHead;
+    s_freeEdgeHead = eIdx;
+    s_freeEdgeCount++;
+    if (s_liveEdgeCount > 0) s_liveEdgeCount--;
+}
+
 static inline void unpatchDirectSlot(int tblIdx, size_t slot) {
     if (!s_directTablesReady) return;
     const size_t sb = slot & (SLOT_EDGE_BUCKETS - 1u);
@@ -666,9 +711,13 @@ static inline void unpatchDirectSlot(int tblIdx, size_t slot) {
         s_slotEdgeHead[tblIdx][sb] = EDGE_NONE;
         while (e != EDGE_NONE) {
             DirectLinkEdge &ed = s_linkEdges[e];
+            const uint16_t next = ed.nextSlot;
+            const size_t pb = edgePageBucket(ed);
             unpatchDirectEdge(ed);
             clearTrampCacheEntry(tblIdx, ed.slot);
-            e = ed.nextSlot;
+            unlinkEdgeFromPageBucket(tblIdx, pb, e);
+            pushFreeEdge(e);
+            e = next;
         }
     }
     clearTrampCacheEntry(tblIdx, slot);
@@ -682,9 +731,14 @@ static inline void unpatchDirectPage(int cpuIdx, size_t pageIdx) {
     s_pageEdgeHead[cpuIdx][pb] = EDGE_NONE;
     while (e != EDGE_NONE) {
         DirectLinkEdge &ed = s_linkEdges[e];
+        const uint16_t next = ed.nextPage;
+        const int tblIdx = edgeTblIdx(ed);
+        const size_t sb = ed.slot & (SLOT_EDGE_BUCKETS - 1u);
         unpatchDirectEdge(ed);
-        clearTrampCacheEntry((ed.stubIdx >= 4u) ? 1 : 0, ed.slot);
-        e = ed.nextPage;
+        clearTrampCacheEntry(tblIdx, ed.slot);
+        unlinkEdgeFromSlotBucket(tblIdx, sb, e);
+        pushFreeEdge(e);
+        e = next;
     }
 }
 
@@ -1746,7 +1800,7 @@ void ArmPpcJit::init() {
     std::memset(g_linkStubHits, 0, sizeof(g_linkStubHits));
     std::memset(g_directChainHits, 0, sizeof(g_directChainHits));
     std::memset(g_dynStubCalls, 0, sizeof(g_dynStubCalls));
-    g_directPatched = g_directUnpatched = g_directTramps = 0;
+    g_directPatched = g_directUnpatched = g_directTramps = g_directReused = g_directEvicted = 0;
 #endif
     for (int c = 0; c < 2; c++) {
         for (size_t i = 0; i < PAGE_EPOCH_SIZE; i++)
@@ -4300,11 +4354,7 @@ void *ArmPpcJit::patchDirectLink(uint32_t *patchSitePlus4, BlockEntry *targetEnt
         return code;
     }
 
-    if (s_linkEdgeCount >= MAX_LINK_EDGES) {
-        *patchSite = JitPpc::b((int32_t)((stub - patchSite) * 4));
-        flushPatchedWord(patchSite);
-        return code;
-    }
+
     const size_t ti = trampCacheIndex(tblIdx, slot);
     DirectTrampEntry &te = s_trampCache[ti];
     uint32_t *tramp = (te.tramp && te.slot == (uint16_t)slot && te.tblIdx == (uint8_t)tblIdx) ? te.tramp : nullptr;
@@ -4396,7 +4446,35 @@ void *ArmPpcJit::patchDirectLink(uint32_t *patchSitePlus4, BlockEntry *targetEnt
 #endif
     }
 
-    const uint16_t eIdx = (uint16_t)s_linkEdgeCount++;
+    uint16_t eIdx;
+    if (s_freeEdgeHead != EDGE_NONE) {
+        eIdx = s_freeEdgeHead;
+        s_freeEdgeHead = s_linkEdges[eIdx].nextSlot;
+        s_freeEdgeCount--;
+        s_liveEdgeCount++;
+#if NOODS_JIT_LINK_STATS
+        g_directReused++;
+#endif
+    } else if (s_linkEdgeCount < MAX_LINK_EDGES) {
+        eIdx = (uint16_t)s_linkEdgeCount++;
+        s_liveEdgeCount++;
+    } else {
+        // Table is 100% full with live edges: clock-evict one live edge (unpatching
+        // it back to bl s_linkStubPatch so it can re-chain if hot again) rather than
+        // permanently disabling chaining for all new exits.
+        eIdx = (uint16_t)(s_evictCursor % MAX_LINK_EDGES);
+        s_evictCursor = (s_evictCursor + 1u) % MAX_LINK_EDGES;
+        DirectLinkEdge &oldEd = s_linkEdges[eIdx];
+        if (oldEd.patchSite) {
+            const int oldTbl = edgeTblIdx(oldEd);
+            unlinkEdgeFromSlotBucket(oldTbl, oldEd.slot & (SLOT_EDGE_BUCKETS - 1u), eIdx);
+            unlinkEdgeFromPageBucket(oldTbl, edgePageBucket(oldEd), eIdx);
+            unpatchDirectEdge(oldEd);
+#if NOODS_JIT_LINK_STATS
+            g_directEvicted++;
+#endif
+        }
+    }
     const size_t pageIdx = (targetEntry->pc >> 12) & (PAGE_EPOCH_SIZE - 1);
     DirectLinkEdge &ed = s_linkEdges[eIdx];
     ed.patchSite = patchSite;
@@ -4407,8 +4485,7 @@ void *ArmPpcJit::patchDirectLink(uint32_t *patchSitePlus4, BlockEntry *targetEnt
     ed.nextPage = s_pageEdgeHead[tblIdx][pb];
     s_pageEdgeHead[tblIdx][pb] = eIdx;
     ed.slot = (uint16_t)slot;
-    ed.stubIdx = (uint8_t)(kind * 2 + (thumb ? 1 : 0));
-    ed.pad = 0;
+    ed.meta = (uint16_t)(((pb & (PAGE_EDGE_BUCKETS - 1u)) << 3) | ((uint32_t)(kind * 2 + (thumb ? 1 : 0)) & 7u));
 
     *patchSite = JitPpc::b((int32_t)((tramp - patchSite) * 4));
     flushPatchedWord(patchSite);
@@ -10458,13 +10535,14 @@ void ArmPpcJit::dumpStats(FILE *f) {
     // runOpcode calls may execute a JIT block; they are not an instruction count.
     fprintf(f, "JIT_DISPATCH_STATS enabled=%u\n", (unsigned)NOODS_JIT_DISPATCH_STATS);
 #if NOODS_JIT_LINK_STATS
-    fprintf(f, "JIT_LINK_STATS directChain=%u linkCalls=[%u,%u,%u,%u] linkHits=[%u,%u,%u,%u] directHits=[%u,%u] dynCalls=[%u,%u] patched=%u unpatched=%u tramps=%u\n",
+    fprintf(f, "JIT_LINK_STATS directChain=%u linkCalls=[%u,%u,%u,%u] linkHits=[%u,%u,%u,%u] directHits=[%u,%u] dynCalls=[%u,%u] patched=%u unpatched=%u tramps=%u edgesHigh=%u edgesLive=%u edgesFree=%u reused=%u evicted=%u\n",
         (unsigned)NOODS_DIRECT_CHAIN,
         g_linkStubCalls[0], g_linkStubCalls[1], g_linkStubCalls[2], g_linkStubCalls[3],
         g_linkStubHits[0], g_linkStubHits[1], g_linkStubHits[2], g_linkStubHits[3],
         g_directChainHits[0], g_directChainHits[1],
         g_dynStubCalls[0], g_dynStubCalls[1],
-        g_directPatched, g_directUnpatched, g_directTramps);
+        g_directPatched, g_directUnpatched, g_directTramps,
+        s_linkEdgeCount, s_liveEdgeCount, s_freeEdgeCount, g_directReused, g_directEvicted);
 #endif
 #if NOODS_JIT_DISPATCH_STATS
     fprintf(f, "JIT_INTERP arm9=%u arm7=%u\n", g_interpCount[0], g_interpCount[1]);
