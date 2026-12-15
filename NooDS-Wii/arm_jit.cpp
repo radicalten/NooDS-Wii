@@ -1042,10 +1042,19 @@ bool ArmPpcJit::makeStepBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcod
         if (alt->pc == instrPC || !(alt->epochAndFlags & 1u) || (alt->epochAndFlags >> 2) != currentEpoch)
             bp = alt;
     }
-    ensureSpace(16);
+    ensureSpace(32);
     alignCodePool();
     uint32_t *start = codePool + poolWordsUsed;
     uint32_t *p = start;
+#if NOODS_JIT_PINNED
+    {
+        const int16_t offUsr = (int16_t)offsetof(Interpreter, registersUsr);
+        const int16_t offCp  = (int16_t)offsetof(Interpreter, cpsr);
+        for (int i = 0; i < NOODS_JIT_PIN_GPRS; i++)
+            *p++ = JitPpc::stw((uint8_t)(JitPpc::R20 + i), JitPpc::R31, (int16_t)(offUsr + i * 4));
+        *p++ = JitPpc::stw((uint8_t)(JitPpc::R20 + NOODS_JIT_PIN_GPRS), JitPpc::R31, offCp);
+    }
+#endif
     *p++ = JitPpc::mr(JitPpc::R3, JitPpc::R31);
     emitLoadImm32(p, JitPpc::R4, thumb ? (uint32_t)(uint16_t)opcode : opcode);
     emitLoadImm32(p, JitPpc::R12, thumb ? (uint32_t)(uintptr_t)&ArmPpcJit::stepThumb : (uint32_t)(uintptr_t)&ArmPpcJit::stepArm);
@@ -1534,6 +1543,7 @@ static uint32_t *s_dynStub = nullptr; // v1.119: shared dynamic-link routine of 
 static uint32_t *s_dynStub7 = nullptr;
 static uint32_t *s_linkStub[8];
 static uint32_t *s_slowTramp = nullptr; // v1.121
+static uint32_t *s_jitExit = nullptr;
 static Core *s_activeCore = nullptr;
 static uint32_t *s_smcCheck = nullptr;
 static uint32_t *s_pollHalf[2] = {}; // generation-local MMIO leaf routines
@@ -1574,7 +1584,7 @@ void ArmPpcJit::init() {
     s_forwardBlocks = s_forwardLoads = 0;
     s_sequentialPC[0] = s_sequentialPC[1] = 0;
     s_sequentialSuppressed = 0;
-    s_activeCore = nullptr; s_dynStub = nullptr; s_dynStub7 = nullptr; s_slowTramp = nullptr; s_smcCheck = nullptr; s_ioReadWord9 = nullptr; s_ioWriteWord9 = nullptr; s_ioWriteHalf9 = nullptr; s_ioReadWord7 = nullptr; s_ioWriteWord7 = nullptr; std::memset(s_pollHalf, 0, sizeof(s_pollHalf)); std::memset(s_linkStub, 0, sizeof(s_linkStub)); // v1.121: routines live in the pool
+    s_activeCore = nullptr; s_dynStub = nullptr; s_dynStub7 = nullptr; s_slowTramp = nullptr; s_jitExit = nullptr; s_smcCheck = nullptr; s_ioReadWord9 = nullptr; s_ioWriteWord9 = nullptr; s_ioWriteHalf9 = nullptr; s_ioReadWord7 = nullptr; s_ioWriteWord7 = nullptr; std::memset(s_pollHalf, 0, sizeof(s_pollHalf)); std::memset(s_linkStub, 0, sizeof(s_linkStub)); // v1.121: routines live in the pool
     if (poolLimitWords == 0 || poolLimitWords > s_codeCapacityWords)
         poolLimitWords = s_codeCapacityWords;
     ensureTables();
@@ -1630,6 +1640,7 @@ void ArmPpcJit::wrapPool() {
     s_dynStub = nullptr; s_dynStub7 = nullptr;
     std::memset(s_linkStub, 0, sizeof(s_linkStub));
     s_slowTramp = nullptr;
+    s_jitExit = nullptr;
     s_smcCheck = nullptr;
     s_ioReadWord9 = nullptr; s_ioWriteWord9 = nullptr; s_ioWriteHalf9 = nullptr; s_ioReadWord7 = nullptr; s_ioWriteWord7 = nullptr;
     std::memset(s_pollHalf, 0, sizeof(s_pollHalf));
@@ -1699,9 +1710,62 @@ static inline void emitInsertBit(uint32_t *&p, uint8_t dstReg, uint8_t srcReg, u
 static inline bool emitCondTest(uint32_t *&p, uint8_t cond, uint32_t *&slot, uint8_t &bi,
                                 bool &trueWhenSet);
 
+#if NOODS_JIT_PINNED
+static constexpr int16_t JIT_PIN_OFF_USR  = 164;
+static constexpr int16_t JIT_PIN_OFF_CPSR = 288;
+static constexpr uint8_t PINNED_FIRST_PPC = JitPpc::R20;
+static constexpr int     PINNED_GPR_COUNT = NOODS_JIT_PIN_GPRS; // R0..R(N-1) in R20..
+static constexpr int     PINNED_COUNT     = NOODS_JIT_PIN_GPRS + 1; // + CPSR
+static constexpr uint8_t PINNED_CPSR_PPC  = (uint8_t)(JitPpc::R20 + NOODS_JIT_PIN_GPRS);
+static constexpr int     DYN_MAX_SLOTS    = 8 - PINNED_COUNT;
+static constexpr uint8_t DYN_FIRST_PPC    = (uint8_t)(JitPpc::R20 + PINNED_COUNT);
+static inline constexpr int8_t pinnedPpcForGuest(uint8_t g) {
+    if (g < (uint8_t)PINNED_GPR_COUNT) return (int8_t)(PINNED_FIRST_PPC + g);
+    if (g == 15u) return (int8_t)PINNED_CPSR_PPC;
+    return -1;
+}
+static inline void emitFlushPinned(uint32_t *&p) {
+    const int16_t offUsr = JIT_PIN_OFF_USR;
+    const int16_t offCp  = JIT_PIN_OFF_CPSR;
+    for (int i = 0; i < PINNED_GPR_COUNT; i++)
+        *p++ = JitPpc::stw((uint8_t)(PINNED_FIRST_PPC + i), JitPpc::R31, (int16_t)(offUsr + i * 4));
+    *p++ = JitPpc::stw(PINNED_CPSR_PPC, JitPpc::R31, offCp);
+}
+static inline void emitReloadPinned(uint32_t *&p) {
+    const int16_t offUsr = JIT_PIN_OFF_USR;
+    const int16_t offCp  = JIT_PIN_OFF_CPSR;
+    for (int i = 0; i < PINNED_GPR_COUNT; i++)
+        *p++ = JitPpc::lwz((uint8_t)(PINNED_FIRST_PPC + i), JitPpc::R31, (int16_t)(offUsr + i * 4));
+    *p++ = JitPpc::lwz(PINNED_CPSR_PPC, JitPpc::R31, offCp);
+}
+#else
+static constexpr int     PINNED_COUNT  = 0;
+static constexpr int     DYN_MAX_SLOTS = 8;
+static constexpr uint8_t DYN_FIRST_PPC = JitPpc::R20;
+static inline constexpr int8_t pinnedPpcForGuest(uint8_t) { return -1; }
+static inline void emitFlushPinned(uint32_t *&) {}
+static inline void emitReloadPinned(uint32_t *&) {}
+#endif
+
+static inline void emitExitReturn(uint32_t *&p, bool restoreLr) {
+#if NOODS_JIT_PINNED
+    (void)restoreLr;
+    *p = JitPpc::b((int32_t)((s_jitExit - p) * 4));
+    ++p;
+#else
+    if (restoreLr) {
+        *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R1, JIT_LR_SAVE_OFF);
+        *p++ = JitPpc::mtlr(JitPpc::R0);
+    }
+    *p++ = JitPpc::lmw(JIT_SAVE_FIRST_REG, JitPpc::R1, JIT_SAVE_OFF);
+    *p++ = JitPpc::addi(JitPpc::R1, JitPpc::R1, JIT_FRAME_SIZE);
+    *p++ = JitPpc::blr();
+#endif
+}
+
 struct BlockRegCache {
-    static constexpr int MAX_SLOTS = 8; // PPC R20..R27
-    static constexpr uint8_t FIRST_PPC = JitPpc::R20;
+    static constexpr int MAX_SLOTS = DYN_MAX_SLOTS; // dynamic PPC slots after pinned regs
+    static constexpr uint8_t FIRST_PPC = DYN_FIRST_PPC;
     static constexpr uint8_t CPSR_IDX = 15; // virtual index 15 = Interpreter::cpsr
 
     bool active = false;
@@ -1917,6 +1981,7 @@ struct BlockRegCache {
         // Score each guest register by estimated PPC instructions saved.
         int score[16] = {};
         for (int g = 0; g < 16; g++) {
+            if (pinnedPpcForGuest((uint8_t)g) >= 0) continue;
             uint16_t r = reads[g], w = writes[g];
             uint16_t tot = (uint16_t)(r + w);
             if (tot == 0) continue;
@@ -1988,6 +2053,11 @@ struct RegCacheScope {
 };
 
 void ArmPpcJit::emitLoadCpsr(uint32_t *&p, uint8_t dstPpc) {
+    int8_t pin = pinnedPpcForGuest(BlockRegCache::CPSR_IDX);
+    if (pin >= 0) {
+        if (dstPpc != (uint8_t)pin) *p++ = JitPpc::mr(dstPpc, (uint8_t)pin);
+        return;
+    }
     if (s_regCache.active && s_regCache.guestToPpc[BlockRegCache::CPSR_IDX] >= 0) {
         uint8_t ppc = (uint8_t)s_regCache.guestToPpc[BlockRegCache::CPSR_IDX];
         if (dstPpc != ppc) *p++ = JitPpc::mr(dstPpc, ppc);
@@ -1997,6 +2067,11 @@ void ArmPpcJit::emitLoadCpsr(uint32_t *&p, uint8_t dstPpc) {
 }
 
 void ArmPpcJit::emitStoreCpsr(uint32_t *&p, uint8_t srcPpc) {
+    int8_t pin = pinnedPpcForGuest(BlockRegCache::CPSR_IDX);
+    if (pin >= 0) {
+        if (srcPpc != (uint8_t)pin) *p++ = JitPpc::mr((uint8_t)pin, srcPpc);
+        return;
+    }
     if (s_regCache.active && s_regCache.guestToPpc[BlockRegCache::CPSR_IDX] >= 0) {
         uint8_t ppc = (uint8_t)s_regCache.guestToPpc[BlockRegCache::CPSR_IDX];
         if (srcPpc != ppc) *p++ = JitPpc::mr(ppc, srcPpc);
@@ -2007,10 +2082,17 @@ void ArmPpcJit::emitStoreCpsr(uint32_t *&p, uint8_t srcPpc) {
 }
 
 void ArmPpcJit::emitLoadGuestReg(uint32_t *&p, uint8_t dstPpc, uint8_t guestReg) {
-    if (s_regCache.active && guestReg < 15 && s_regCache.guestToPpc[guestReg] >= 0) {
-        uint8_t ppc = (uint8_t)s_regCache.guestToPpc[guestReg];
-        if (dstPpc != ppc) *p++ = JitPpc::mr(dstPpc, ppc);
-        return;
+    if (guestReg < 15) {
+        int8_t pin = pinnedPpcForGuest(guestReg);
+        if (pin >= 0) {
+            if (dstPpc != (uint8_t)pin) *p++ = JitPpc::mr(dstPpc, (uint8_t)pin);
+            return;
+        }
+        if (s_regCache.active && s_regCache.guestToPpc[guestReg] >= 0) {
+            uint8_t ppc = (uint8_t)s_regCache.guestToPpc[guestReg];
+            if (dstPpc != ppc) *p++ = JitPpc::mr(dstPpc, ppc);
+            return;
+        }
     }
     const int16_t offRegUsr = (int16_t)offsetof(Interpreter, registersUsr);
     const int16_t offRegs   = (int16_t)offsetof(Interpreter, registers);
@@ -2023,11 +2105,18 @@ void ArmPpcJit::emitLoadGuestReg(uint32_t *&p, uint8_t dstPpc, uint8_t guestReg)
 }
 
 void ArmPpcJit::emitStoreGuestReg(uint32_t *&p, uint8_t srcPpc, uint8_t guestReg) {
-    if (s_regCache.active && guestReg < 15 && s_regCache.guestToPpc[guestReg] >= 0) {
-        uint8_t ppc = (uint8_t)s_regCache.guestToPpc[guestReg];
-        if (srcPpc != ppc) *p++ = JitPpc::mr(ppc, srcPpc);
-        s_regCache.dirtyMask |= (uint16_t)(1u << guestReg);
-        return;
+    if (guestReg < 15) {
+        int8_t pin = pinnedPpcForGuest(guestReg);
+        if (pin >= 0) {
+            if (srcPpc != (uint8_t)pin) *p++ = JitPpc::mr((uint8_t)pin, srcPpc);
+            return;
+        }
+        if (s_regCache.active && s_regCache.guestToPpc[guestReg] >= 0) {
+            uint8_t ppc = (uint8_t)s_regCache.guestToPpc[guestReg];
+            if (srcPpc != ppc) *p++ = JitPpc::mr(ppc, srcPpc);
+            s_regCache.dirtyMask |= (uint16_t)(1u << guestReg);
+            return;
+        }
     }
     const int16_t offRegUsr = (int16_t)offsetof(Interpreter, registersUsr);
     const int16_t offRegs   = (int16_t)offsetof(Interpreter, registers);
@@ -2040,31 +2129,48 @@ void ArmPpcJit::emitStoreGuestReg(uint32_t *&p, uint8_t srcPpc, uint8_t guestReg
 }
 
 uint8_t ArmPpcJit::regOrLoad(uint32_t *&p, uint8_t guestReg, uint8_t scratchPpc) {
-    if (s_regCache.active && guestReg < 15 && s_regCache.guestToPpc[guestReg] >= 0) {
-        return (uint8_t)s_regCache.guestToPpc[guestReg];
+    if (guestReg < 15) {
+        int8_t pin = pinnedPpcForGuest(guestReg);
+        if (pin >= 0) return (uint8_t)pin;
+        if (s_regCache.active && s_regCache.guestToPpc[guestReg] >= 0) {
+            return (uint8_t)s_regCache.guestToPpc[guestReg];
+        }
     }
     emitLoadGuestReg(p, scratchPpc, guestReg);
     return scratchPpc;
 }
 
 uint8_t ArmPpcJit::regOrScratch(uint8_t guestReg, uint8_t scratchPpc) {
-    if (s_regCache.active && guestReg < 15 && s_regCache.guestToPpc[guestReg] >= 0) {
-        return (uint8_t)s_regCache.guestToPpc[guestReg];
+    if (guestReg < 15) {
+        int8_t pin = pinnedPpcForGuest(guestReg);
+        if (pin >= 0) return (uint8_t)pin;
+        if (s_regCache.active && s_regCache.guestToPpc[guestReg] >= 0) {
+            return (uint8_t)s_regCache.guestToPpc[guestReg];
+        }
     }
     return scratchPpc;
 }
 
 void ArmPpcJit::commitGuestReg(uint32_t *&p, uint8_t guestReg, uint8_t writtenPpc) {
-    if (s_regCache.active && guestReg < 15 && s_regCache.guestToPpc[guestReg] >= 0) {
-        uint8_t ppc = (uint8_t)s_regCache.guestToPpc[guestReg];
-        if (writtenPpc != ppc) *p++ = JitPpc::mr(ppc, writtenPpc);
-        s_regCache.dirtyMask |= (uint16_t)(1u << guestReg);
-        return;
+    if (guestReg < 15) {
+        int8_t pin = pinnedPpcForGuest(guestReg);
+        if (pin >= 0) {
+            if (writtenPpc != (uint8_t)pin) *p++ = JitPpc::mr((uint8_t)pin, writtenPpc);
+            return;
+        }
+        if (s_regCache.active && s_regCache.guestToPpc[guestReg] >= 0) {
+            uint8_t ppc = (uint8_t)s_regCache.guestToPpc[guestReg];
+            if (writtenPpc != ppc) *p++ = JitPpc::mr(ppc, writtenPpc);
+            s_regCache.dirtyMask |= (uint16_t)(1u << guestReg);
+            return;
+        }
     }
     emitStoreGuestReg(p, writtenPpc, guestReg);
 }
 
 uint8_t ArmPpcJit::cpsrOrLoad(uint32_t *&p, uint8_t scratchPpc) {
+    int8_t pin = pinnedPpcForGuest(BlockRegCache::CPSR_IDX);
+    if (pin >= 0) return (uint8_t)pin;
     if (s_regCache.active && s_regCache.guestToPpc[BlockRegCache::CPSR_IDX] >= 0) {
         return (uint8_t)s_regCache.guestToPpc[BlockRegCache::CPSR_IDX];
     }
@@ -2073,6 +2179,11 @@ uint8_t ArmPpcJit::cpsrOrLoad(uint32_t *&p, uint8_t scratchPpc) {
 }
 
 void ArmPpcJit::commitCpsr(uint32_t *&p, uint8_t writtenPpc) {
+    int8_t pin = pinnedPpcForGuest(BlockRegCache::CPSR_IDX);
+    if (pin >= 0) {
+        if (writtenPpc != (uint8_t)pin) *p++ = JitPpc::mr((uint8_t)pin, writtenPpc);
+        return;
+    }
     if (s_regCache.active && s_regCache.guestToPpc[BlockRegCache::CPSR_IDX] >= 0) {
         uint8_t ppc = (uint8_t)s_regCache.guestToPpc[BlockRegCache::CPSR_IDX];
         if (writtenPpc != ppc) *p++ = JitPpc::mr(ppc, writtenPpc);
@@ -2704,6 +2815,10 @@ static uint32_t s_emitGlobalCyclesAddr = 0;
 // code, and only the emulation thread runs it); 4(R1) cannot be used, the helper owns it.
 static uint32_t s_slowSave[2];
 void ArmPpcJit::ensureSlowTramp(Interpreter *cpu) {
+#if NOODS_JIT_PINNED
+    static_assert(offsetof(Interpreter, registersUsr) == JIT_PIN_OFF_USR, "jit_bridge.S registersUsr offset mismatch");
+    static_assert(offsetof(Interpreter, cpsr) == JIT_PIN_OFF_CPSR, "jit_bridge.S cpsr offset mismatch");
+#endif
     s_activeCore = cpu->core;
     if (s_slowTramp) return;
     const int16_t offR15   = (int16_t)(offsetof(Interpreter, registersUsr) + 15 * 4);
@@ -2731,8 +2846,10 @@ void ArmPpcJit::ensureSlowTramp(Interpreter *cpu) {
     *p++ = JitPpc::lwz(JitPpc::R10, JitPpc::R31, offPcDat);
     *p++ = JitPpc::stw(JitPpc::R10, JitPpc::R1, 12);
     *p++ = JitPpc::stw(JitPpc::R0, JitPpc::R31, offR15);
+    emitFlushPinned(p);
     *p++ = JitPpc::mtctr(JitPpc::R12);
     *p++ = JitPpc::bctrl();
+    emitReloadPinned(p);
     *p++ = JitPpc::lis(JitPpc::R9, sHi);
     *p++ = JitPpc::lwz(JitPpc::R11, JitPpc::R9, (int16_t)(sLo + 4));
     *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R9, sLo);
@@ -2750,6 +2867,21 @@ void ArmPpcJit::ensureSlowTramp(Interpreter *cpu) {
     poolWordsUsed += words;
     flushCodeRange(start, words * sizeof(uint32_t));
     s_slowTramp = start;
+#if NOODS_JIT_PINNED
+    alignCodePool();
+    uint32_t *exitStart = codePool + poolWordsUsed;
+    uint32_t *ep = exitStart;
+    emitFlushPinned(ep);
+    *ep++ = JitPpc::lwz(JitPpc::R0, JitPpc::R1, JIT_LR_SAVE_OFF);
+    *ep++ = JitPpc::mtlr(JitPpc::R0);
+    *ep++ = JitPpc::lmw(JIT_SAVE_FIRST_REG, JitPpc::R1, JIT_SAVE_OFF);
+    *ep++ = JitPpc::addi(JitPpc::R1, JitPpc::R1, JIT_FRAME_SIZE);
+    *ep++ = JitPpc::blr();
+    size_t exitWords = (size_t)(ep - exitStart);
+    poolWordsUsed += exitWords;
+    flushCodeRange(exitStart, exitWords * sizeof(uint32_t));
+    s_jitExit = exitStart;
+#endif
 #if NOODS_JIT_SHARED_SMC
     alignCodePool();
     start = codePool + poolWordsUsed;
@@ -3123,8 +3255,12 @@ void ArmPpcJit::ensureSlowTramp(Interpreter *cpu) {
         *p++ = JitPpc::lwz(JitPpc::R6, JitPpc::R31, (int16_t)offsetof(Interpreter, irf));
         *p++ = JitPpc::and_(JitPpc::R6, JitPpc::R6, JitPpc::R7, true);
         uint32_t *bIeSafe2 = p++; // beq storeIe
+#if NOODS_JIT_PINNED
+        *p++ = JitPpc::andi_rc(JitPpc::R0, PINNED_CPSR_PPC, 0x80u);
+#else
         *p++ = JitPpc::lwz(JitPpc::R6, JitPpc::R31, (int16_t)offsetof(Interpreter, cpsr));
         *p++ = JitPpc::andi_rc(JitPpc::R0, JitPpc::R6, 0x80u);
+#endif
         uint32_t *mIePend = p++; // beq miss (IRQ enabled and pending)
         *bIeSafe1 = JitPpc::beq((int16_t)((p - bIeSafe1) * 4));
         *bIeSafe2 = JitPpc::beq((int16_t)((p - bIeSafe2) * 4));
@@ -3831,9 +3967,14 @@ void ArmPpcJit::emitLinkStub(Interpreter *cpu, bool thumb) {
         *p++ = srwi(R9, R6, 28);
         *p++ = cmpwi(0, R9, 14);
         uint32_t *const bAl = p++;
+#if NOODS_JIT_PINNED
+        *p++ = slwi(R9, R9, 4);
+        *p++ = rlwimi(R9, PINNED_CPSR_PPC, 4, 28, 31);
+#else
         *p++ = lwz(R11, R31, (int16_t)offsetof(Interpreter, cpsr));
         *p++ = slwi(R9, R9, 4);
         *p++ = rlwimi(R9, R11, 4, 28, 31);
+#endif
         *p++ = addis(R9, R9, hi(&Interpreter::condition[0]));
         *p++ = lbz(R9, R9, lo(&Interpreter::condition[0]));
         *p++ = cmpwi(0, R9, 1); fail(0);
@@ -3873,8 +4014,12 @@ void ArmPpcJit::emitLinkStub(Interpreter *cpu, bool thumb) {
         *p++ = srwi(R0, R10, 12);
         *p++ = cmpw(0, R9, R0);
         bMpuSlow = p++;                      // bne mpuSlow (out of line)
+#if NOODS_JIT_PINNED
+        *p++ = andi_rc(R9, PINNED_CPSR_PPC, 0x1F);
+#else
         *p++ = lwz(R9, R31, (int16_t)offsetof(Interpreter, cpsr));
         *p++ = andi_rc(R9, R9, 0x1F);
+#endif
         *p++ = cmpwi(0, R9, 0x10); fail(1);  // user mode: dispatcher takes its slow path
     }
     mpuOkTarget = p;
@@ -3926,8 +4071,12 @@ void ArmPpcJit::emitLinkStub(Interpreter *cpu, bool thumb) {
         *p++ = lis(R9, hi(&core->cp15.mpuFastPriv));
         *p++ = lbz(R9, R9, lo(&core->cp15.mpuFastPriv));
         *p++ = cmpwi(0, R9, 0); fail(1);
+#if NOODS_JIT_PINNED
+        *p++ = andi_rc(R9, PINNED_CPSR_PPC, 0x1F);
+#else
         *p++ = lwz(R9, R31, (int16_t)offsetof(Interpreter, cpsr));
         *p++ = andi_rc(R9, R9, 0x1F);
+#endif
         *p++ = cmpwi(0, R9, 0x10); fail(1);
         *p++ = lis(R6, hi(&core->cp15.pageGen));
         *p++ = lwz(R6, R6, lo(&core->cp15.pageGen));
@@ -3969,11 +4118,7 @@ void ArmPpcJit::emitLinkStub(Interpreter *cpu, bool thumb) {
     *p++ = addi(R5, R10, (int16_t)step);
     *p++ = stw(R5, R31, offR15);
     *p++ = stw(R4, R31, offPcDat);
-    *p++ = lwz(R0, R1, JIT_LR_SAVE_OFF);
-    *p++ = mtlr(R0);
-    *p++ = lmw(JIT_SAVE_FIRST_REG, R1, JIT_SAVE_OFF);
-    *p++ = addi(R1, R1, JIT_FRAME_SIZE);
-    *p++ = blr();
+    emitExitReturn(p, true);
     (void)gba;
     const size_t words = (size_t)(p - start);
     poolWordsUsed += words;
@@ -4056,7 +4201,11 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
     *p++ = lwz(R5, R31, offR15);
     *p++ = lwz(R6, R31, offPipe0);
     *p++ = lwz(R7, R31, (int16_t)(offPipe0 + 4));
+#if NOODS_JIT_PINNED
+    *p++ = mr(R9, PINNED_CPSR_PPC);
+#else
     *p++ = lwz(R9, R31, (int16_t)offsetof(Interpreter, cpsr));
+#endif
     *p++ = andi_rc(R10, R9, 0x20);
     uint32_t *const bArm = p++;
     // Thumb
@@ -4202,11 +4351,7 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
         const int16_t d = (int16_t)((p - fails[i]) * 4);
         *fails[i] = failKind[i] == 0 ? bne(d) : failKind[i] == 1 ? beq(d) : failKind[i] == 2 ? bgt(d) : failKind[i] == 3 ? bge(d) : blt(d);
     }
-    *p++ = lwz(R0, R1, JIT_LR_SAVE_OFF);
-    *p++ = mtlr(R0);
-    *p++ = lmw(JIT_SAVE_FIRST_REG, R1, JIT_SAVE_OFF);
-    *p++ = addi(R1, R1, JIT_FRAME_SIZE);
-    *p++ = blr();
+    emitExitReturn(p, true);
     // ARM7 dynamic link routine (s_dynStub7, DS mode, half-speed shift=1, no MPU)
     uint32_t *const start7 = p;
     uint32_t *fails7[32]; int failKind7[32]; int nf7 = 0;
@@ -4226,7 +4371,11 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
     *p++ = lwz(R5, R31, offR15);
     *p++ = lwz(R6, R31, offPipe0);
     *p++ = lwz(R7, R31, (int16_t)(offPipe0 + 4));
+#if NOODS_JIT_PINNED
+    *p++ = mr(R9, PINNED_CPSR_PPC);
+#else
     *p++ = lwz(R9, R31, (int16_t)offsetof(Interpreter, cpsr));
+#endif
     *p++ = andi_rc(R10, R9, 0x20);
     uint32_t *const bArm7 = p++;
     *p++ = addi(R10, R5, 2);
@@ -4330,11 +4479,7 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
         const int16_t d = (int16_t)((p - fails7[i]) * 4);
         *fails7[i] = failKind7[i] == 0 ? bne(d) : failKind7[i] == 1 ? beq(d) : failKind7[i] == 2 ? bgt(d) : failKind7[i] == 3 ? bge(d) : blt(d);
     }
-    *p++ = lwz(R0, R1, JIT_LR_SAVE_OFF);
-    *p++ = mtlr(R0);
-    *p++ = lmw(JIT_SAVE_FIRST_REG, R1, JIT_SAVE_OFF);
-    *p++ = addi(R1, R1, JIT_FRAME_SIZE);
-    *p++ = blr();
+    emitExitReturn(p, true);
 
     const size_t words = (size_t)(p - start);
     poolWordsUsed += words;
@@ -4427,13 +4572,7 @@ bool ArmPpcJit::emitInlineBranchArm(uint32_t *&p, Interpreter *cpu, uint32_t opc
         } else {
             *p++ = JitPpc::li(JitPpc::R3, (int16_t)baseCycles);
         }
-        if (helperInBlock) {
-            *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R1, JIT_LR_SAVE_OFF);
-            *p++ = JitPpc::mtlr(JitPpc::R0);
-        }
-        *p++ = JitPpc::lmw(JIT_SAVE_FIRST_REG, JitPpc::R1, JIT_SAVE_OFF);
-        *p++ = JitPpc::addi(JitPpc::R1, JitPpc::R1, JIT_FRAME_SIZE);
-        *p++ = JitPpc::blr();
+        emitExitReturn(p, helperInBlock);
     };
 
     if (cond == 0xEu) {
@@ -4463,12 +4602,8 @@ bool ArmPpcJit::emitInlineBranchArm(uint32_t *&p, Interpreter *cpu, uint32_t opc
             s_cr6Ready = false;
         } else {
             s_cr6Ready = false;
-            uint8_t cpsrReg = JitPpc::R6;
-            if (s_regCache.active && s_regCache.guestToPpc[BlockRegCache::CPSR_IDX] >= 0) {
-                cpsrReg = (uint8_t)s_regCache.guestToPpc[BlockRegCache::CPSR_IDX];
-            } else {
-                *p++ = JitPpc::lwz(JitPpc::R6, JitPpc::R31, offCpsr);
-            }
+            (void)offCpsr;
+            uint8_t cpsrReg = cpsrOrLoad(p, JitPpc::R6);
             *p++ = JitPpc::mtcrf(0x80u, cpsrReg);
             bool okCond = emitCondTest(p, cond, bFalse, brBi, brTrueWhenSet);
             assert(okCond);
@@ -4552,13 +4687,7 @@ bool ArmPpcJit::emitInlineBranchThumb(uint32_t *&p, Interpreter *cpu, uint16_t o
         } else {
             *p++ = JitPpc::li(JitPpc::R3, (int16_t)baseCycles);
         }
-        if (helperInBlock) {
-            *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R1, JIT_LR_SAVE_OFF);
-            *p++ = JitPpc::mtlr(JitPpc::R0);
-        }
-        *p++ = JitPpc::lmw(JIT_SAVE_FIRST_REG, JitPpc::R1, JIT_SAVE_OFF);
-        *p++ = JitPpc::addi(JitPpc::R1, JitPpc::R1, JIT_FRAME_SIZE);
-        *p++ = JitPpc::blr();
+        emitExitReturn(p, helperInBlock);
     };
 
     if (isUncond) {
@@ -4583,12 +4712,8 @@ bool ArmPpcJit::emitInlineBranchThumb(uint32_t *&p, Interpreter *cpu, uint16_t o
         s_cr6Ready = false;
     } else {
         if (!fallThrough) s_cr6Ready = false;
-        uint8_t cpsrReg = JitPpc::R6;
-        if (s_regCache.active && s_regCache.guestToPpc[BlockRegCache::CPSR_IDX] >= 0) {
-            cpsrReg = (uint8_t)s_regCache.guestToPpc[BlockRegCache::CPSR_IDX];
-        } else {
-            *p++ = JitPpc::lwz(JitPpc::R6, JitPpc::R31, offCpsr);
-        }
+        (void)offCpsr;
+        uint8_t cpsrReg = cpsrOrLoad(p, JitPpc::R6);
         *p++ = JitPpc::mtcrf(0x80u, cpsrReg);
         bool okCond = emitCondTest(p, cond, bFalse, brBi, brTrueWhenSet);
         assert(okCond);
@@ -4631,24 +4756,19 @@ bool ArmPpcJit::emitInlineBxArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode,
     const int16_t offCpsr  = (int16_t)offsetof(Interpreter, cpsr);
     const uint32_t offReadMap = (uint32_t)(offsetof(Core, memory) + (cpu->arm7 ? offsetof(Memory, readMap7) : offsetof(Memory, readMap9A)));
 
+    (void)offCpsr;
     auto emitRet = [&](int cycles) {
         *p++ = JitPpc::li(JitPpc::R3, (int16_t)cycles);
         if (emitDynLink(p)) return;
-        if (helperInBlock) {
-            *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R1, JIT_LR_SAVE_OFF);
-            *p++ = JitPpc::mtlr(JitPpc::R0);
-        }
-        *p++ = JitPpc::lmw(JIT_SAVE_FIRST_REG, JitPpc::R1, JIT_SAVE_OFF);
-        *p++ = JitPpc::addi(JitPpc::R1, JitPpc::R1, JIT_FRAME_SIZE);
-        *p++ = JitPpc::blr();
+        emitExitReturn(p, helperInBlock);
     };
 
     uint32_t *bNotTaken = nullptr;
     uint8_t bxBi = 0;
     bool bxTrueWhenSet = true;
     if (cond != 0xEu) {
-        *p++ = JitPpc::lwz(JitPpc::R6, JitPpc::R31, offCpsr);
-        *p++ = JitPpc::mtcrf(0x80u, JitPpc::R6);
+        uint8_t cr = cpsrOrLoad(p, JitPpc::R6);
+        *p++ = JitPpc::mtcrf(0x80u, cr);
         bool okCond = emitCondTest(p, cond, bNotTaken, bxBi, bxTrueWhenSet);
         assert(okCond);
         (void)okCond;
@@ -4682,9 +4802,11 @@ bool ArmPpcJit::emitInlineBxArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode,
     fixSlow(0); // beq slow
 
     // Update CPSR.T bit from bit 0 of target
-    *p++ = JitPpc::lwz(JitPpc::R9, JitPpc::R31, offCpsr);
-    emitInsertBit(p, JitPpc::R9, JitPpc::R8, 5, 0);
-    *p++ = JitPpc::stw(JitPpc::R9, JitPpc::R31, offCpsr);
+    {
+        uint8_t cr = cpsrOrLoad(p, JitPpc::R9);
+        emitInsertBit(p, cr, JitPpc::R8, 5, 0);
+        commitCpsr(p, cr);
+    }
 
     *p++ = JitPpc::andi_rc(JitPpc::R0, JitPpc::R8, 1u);
     uint32_t *bThumbTarget = p++;
@@ -4725,15 +4847,19 @@ bool ArmPpcJit::emitInlineBxArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode,
         else if (slowKind[i] == 2) *slowFix[i] = JitPpc::blt(d);
         else *slowFix[i] = JitPpc::bgt(d);
     }
-    *p++ = JitPpc::lwz(JitPpc::R9, JitPpc::R31, offCpsr);
-    emitInsertBit(p, JitPpc::R9, JitPpc::R8, 5, 0);
-    *p++ = JitPpc::stw(JitPpc::R9, JitPpc::R31, offCpsr);
+    {
+        uint8_t cr = cpsrOrLoad(p, JitPpc::R9);
+        emitInsertBit(p, cr, JitPpc::R8, 5, 0);
+        commitCpsr(p, cr);
+    }
+    emitFlushPinned(p);
     *p++ = JitPpc::stw(JitPpc::R8, JitPpc::R31, offR15);
     *p++ = JitPpc::mr(JitPpc::R3, JitPpc::R31);
     *p++ = JitPpc::li(JitPpc::R4, 0x0F); // bxReg with Rm = R15 already written to registersUsr[15]!
     emitLoadImm32(p, JitPpc::R12, (uint32_t)resolveArmHandler(0xE12FFF1Fu));
     *p++ = JitPpc::mtctr(JitPpc::R12);
     *p++ = JitPpc::bctrl();
+    emitReloadPinned(p);
     *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R1, JIT_LR_SAVE_OFF);
     *p++ = JitPpc::mtlr(JitPpc::R0);
     emitRet(prefixCycles + 3);
@@ -4770,16 +4896,11 @@ bool ArmPpcJit::emitInlineBxThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcod
     const int16_t offCpsr  = (int16_t)offsetof(Interpreter, cpsr);
     const uint32_t offReadMap = (uint32_t)(offsetof(Core, memory) + (cpu->arm7 ? offsetof(Memory, readMap7) : offsetof(Memory, readMap9A)));
 
+    (void)offCpsr;
     auto emitRet = [&](int cycles) {
         *p++ = JitPpc::li(JitPpc::R3, (int16_t)cycles);
         if (emitDynLink(p)) return;
-        if (helperInBlock) {
-            *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R1, JIT_LR_SAVE_OFF);
-            *p++ = JitPpc::mtlr(JitPpc::R0);
-        }
-        *p++ = JitPpc::lmw(JIT_SAVE_FIRST_REG, JitPpc::R1, JIT_SAVE_OFF);
-        *p++ = JitPpc::addi(JitPpc::R1, JitPpc::R1, JIT_FRAME_SIZE);
-        *p++ = JitPpc::blr();
+        emitExitReturn(p, helperInBlock);
     };
 
     if (rs == 15) emitLoadImm32(p, JitPpc::R8, (brAddr + 4u) & ~3u); // Thumb BX PC reads aligned PC!
@@ -4807,9 +4928,11 @@ bool ArmPpcJit::emitInlineBxThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcod
     *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
     fixSlow(0);
 
-    *p++ = JitPpc::lwz(JitPpc::R9, JitPpc::R31, offCpsr);
-    emitInsertBit(p, JitPpc::R9, JitPpc::R8, 5, 0);
-    *p++ = JitPpc::stw(JitPpc::R9, JitPpc::R31, offCpsr);
+    {
+        uint8_t cr = cpsrOrLoad(p, JitPpc::R9);
+        emitInsertBit(p, cr, JitPpc::R8, 5, 0);
+        commitCpsr(p, cr);
+    }
 
     *p++ = JitPpc::andi_rc(JitPpc::R0, JitPpc::R8, 1u);
     uint32_t *bArmTarget = p++;
@@ -4849,15 +4972,19 @@ bool ArmPpcJit::emitInlineBxThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcod
         else if (slowKind[i] == 2) *slowFix[i] = JitPpc::blt(d);
         else *slowFix[i] = JitPpc::bgt(d);
     }
-    *p++ = JitPpc::lwz(JitPpc::R9, JitPpc::R31, offCpsr);
-    emitInsertBit(p, JitPpc::R9, JitPpc::R8, 5, 0);
-    *p++ = JitPpc::stw(JitPpc::R9, JitPpc::R31, offCpsr);
+    {
+        uint8_t cr = cpsrOrLoad(p, JitPpc::R9);
+        emitInsertBit(p, cr, JitPpc::R8, 5, 0);
+        commitCpsr(p, cr);
+    }
+    emitFlushPinned(p);
     *p++ = JitPpc::stw(JitPpc::R8, JitPpc::R31, offR15);
     *p++ = JitPpc::mr(JitPpc::R3, JitPpc::R31);
     *p++ = JitPpc::li(JitPpc::R4, 0x0F); // bxReg with Rm = R15 already written to registersUsr[15]!
     emitLoadImm32(p, JitPpc::R12, (uint32_t)resolveArmHandler(0xE12FFF1Fu));
     *p++ = JitPpc::mtctr(JitPpc::R12);
     *p++ = JitPpc::bctrl();
+    emitReloadPinned(p);
     *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R1, JIT_LR_SAVE_OFF);
     *p++ = JitPpc::mtlr(JitPpc::R0);
     emitRet(prefixCycles + 3);
@@ -4892,13 +5019,7 @@ bool ArmPpcJit::emitPopPcTerminatorThumb(uint32_t *&p, Interpreter *cpu, uint16_
     auto emitReturn = [&](int32_t cyc, bool skipDyn) {
         *p++ = JitPpc::li(JitPpc::R3, (int16_t)cyc);
         if (!skipDyn && emitDynLink(p)) return;
-        if (helperInBlock) {
-            *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R1, JIT_LR_SAVE_OFF);
-            *p++ = JitPpc::mtlr(JitPpc::R0);
-        }
-        *p++ = JitPpc::lmw(JIT_SAVE_FIRST_REG, JitPpc::R1, JIT_SAVE_OFF);
-        *p++ = JitPpc::addi(JitPpc::R1, JitPpc::R1, JIT_FRAME_SIZE);
-        *p++ = JitPpc::blr();
+        emitExitReturn(p, helperInBlock);
     };
 
     // Load SP (R13) into R3, check word alignment & single 4 KB page
@@ -4976,6 +5097,7 @@ bool ArmPpcJit::emitPopPcTerminatorThumb(uint32_t *&p, Interpreter *cpu, uint16_
         else if (slowKind[i] == 2) *slowFix[i] = JitPpc::blt(d);
         else *slowFix[i] = JitPpc::bgt(d);
     }
+    emitFlushPinned(p);
     emitLoadImm32(p, JitPpc::R5, r15Instr);
     *p++ = JitPpc::stw(JitPpc::R5, JitPpc::R31, offR15);
     *p++ = JitPpc::mr(JitPpc::R3, JitPpc::R31);
@@ -5012,6 +5134,7 @@ bool ArmPpcJit::emitPcDestLoadTerminatorArm(uint32_t *&p, Interpreter *cpu, uint
     const int16_t offCpsr  = (int16_t)offsetof(Interpreter, cpsr);
     const uint32_t offReadMap = (uint32_t)(offsetof(Core, memory) + (cpu->arm7 ? offsetof(Memory, readMap7) : offsetof(Memory, readMap9A)));
 
+    (void)offCpsr;
     auto emitReturn = [&](int cycles, bool addToR3) {
         if (addToR3) {
             if (cycles != 0) *p++ = JitPpc::addi(JitPpc::R3, JitPpc::R3, (int16_t)cycles);
@@ -5019,13 +5142,7 @@ bool ArmPpcJit::emitPcDestLoadTerminatorArm(uint32_t *&p, Interpreter *cpu, uint
             *p++ = JitPpc::li(JitPpc::R3, (int16_t)cycles);
         }
         if (emitDynLink(p)) return;
-        if (helperInBlock) {
-            *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R1, JIT_LR_SAVE_OFF);
-            *p++ = JitPpc::mtlr(JitPpc::R0);
-        }
-        *p++ = JitPpc::lmw(JIT_SAVE_FIRST_REG, JitPpc::R1, JIT_SAVE_OFF);
-        *p++ = JitPpc::addi(JitPpc::R1, JitPpc::R1, JIT_FRAME_SIZE);
-        *p++ = JitPpc::blr();
+        emitExitReturn(p, helperInBlock);
     };
 
     // Forward branches into the interpreter-handler path (kind: 0 = beq, 1 = bne, 2 = blt, 3 = bgt)
@@ -5038,14 +5155,15 @@ bool ArmPpcJit::emitPcDestLoadTerminatorArm(uint32_t *&p, Interpreter *cpu, uint
     uint8_t pcBi = 0;
     bool pcTrueWhenSet = true;
     if (cond != 0xEu) {
-        *p++ = JitPpc::lwz(JitPpc::R6, JitPpc::R31, offCpsr);
-        *p++ = JitPpc::mtcrf(0x80u, JitPpc::R6);
+        uint8_t cr = cpsrOrLoad(p, JitPpc::R6);
+        *p++ = JitPpc::mtcrf(0x80u, cr);
         bool okCond = emitCondTest(p, cond, bNotTaken, pcBi, pcTrueWhenSet);
         assert(okCond);
         (void)okCond;
     }
 
     if (isSubsPcLr4) {
+        emitFlushPinned(p);
         emitLoadImm32(p, JitPpc::R0, r15Instr);
         *p++ = JitPpc::stw(JitPpc::R0, JitPpc::R31, offR15);
         *p++ = JitPpc::mr(JitPpc::R3, JitPpc::R31);
@@ -5053,6 +5171,7 @@ bool ArmPpcJit::emitPcDestLoadTerminatorArm(uint32_t *&p, Interpreter *cpu, uint
         emitLoadImm32(p, JitPpc::R12, (uint32_t)resolveArmHandler(opcode));
         *p++ = JitPpc::mtctr(JitPpc::R12);
         *p++ = JitPpc::bctrl();
+        emitReloadPinned(p);
         *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R1, JIT_LR_SAVE_OFF);
         *p++ = JitPpc::mtlr(JitPpc::R0);
         emitReturn(prefixCycles, true);
@@ -5106,13 +5225,7 @@ bool ArmPpcJit::emitPcDestLoadTerminatorArm(uint32_t *&p, Interpreter *cpu, uint
             *p++ = JitPpc::stw(JitPpc::R6, JitPpc::R31, offPipe0);
             *p++ = JitPpc::stw(JitPpc::R7, JitPpc::R31, offPipe1);
             *p++ = JitPpc::li(JitPpc::R3, (int16_t)(prefixCycles + ppCycles));
-            if (helperInBlock) {
-                *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R1, JIT_LR_SAVE_OFF);
-                *p++ = JitPpc::mtlr(JitPpc::R0);
-            }
-            *p++ = JitPpc::lmw(JIT_SAVE_FIRST_REG, JitPpc::R1, JIT_SAVE_OFF);
-            *p++ = JitPpc::addi(JitPpc::R1, JitPpc::R1, JIT_FRAME_SIZE);
-            *p++ = JitPpc::blr();
+            emitExitReturn(p, helperInBlock);
         }
     } else if (isLdmPc) {
         const uint16_t regMask = (uint16_t)(opcode & 0xFFFFu);
@@ -5256,10 +5369,12 @@ bool ArmPpcJit::emitPcDestLoadTerminatorArm(uint32_t *&p, Interpreter *cpu, uint
     if (!cpu->arm7) {
         // Latch the THUMB bit from bit 0; a THUMB target needs the interpreter's 16-bit refill
         *p++ = JitPpc::rlwinm(JitPpc::R10, JitPpc::R8, 5, 5, 5);
-        *p++ = JitPpc::lwz(JitPpc::R9, JitPpc::R31, offCpsr);
-        *p++ = JitPpc::rlwinm(JitPpc::R9, JitPpc::R9, 0, 27, 25);          // clear T bit
-        *p++ = JitPpc::or_(JitPpc::R9, JitPpc::R9, JitPpc::R10);
-        *p++ = JitPpc::stw(JitPpc::R9, JitPpc::R31, offCpsr);
+        {
+            uint8_t cr = cpsrOrLoad(p, JitPpc::R9);
+            *p++ = JitPpc::rlwinm(cr, cr, 0, 27, 25);                      // clear T bit
+            *p++ = JitPpc::or_(cr, cr, JitPpc::R10);
+            commitCpsr(p, cr);
+        }
         *p++ = JitPpc::andi_rc(JitPpc::R10, JitPpc::R8, 1);
         fixSlow(1);
     }
@@ -5294,6 +5409,7 @@ bool ArmPpcJit::emitPcDestLoadTerminatorArm(uint32_t *&p, Interpreter *cpu, uint
 
     // Slow path: the interpreter handler performs the whole instruction (load, R15, THUMB bit, refill)
     uint32_t *slow = p;
+    emitFlushPinned(p);
     emitLoadImm32(p, JitPpc::R0, r15Instr);
     *p++ = JitPpc::stw(JitPpc::R0, JitPpc::R31, offR15);
     *p++ = JitPpc::mr(JitPpc::R3, JitPpc::R31);
@@ -5301,6 +5417,7 @@ bool ArmPpcJit::emitPcDestLoadTerminatorArm(uint32_t *&p, Interpreter *cpu, uint
     emitLoadImm32(p, JitPpc::R12, (uint32_t)resolveArmHandler(opcode));
     *p++ = JitPpc::mtctr(JitPpc::R12);
     *p++ = JitPpc::bctrl();
+    emitReloadPinned(p);
     *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R1, JIT_LR_SAVE_OFF);                        // bctrl clobbered LR
     *p++ = JitPpc::mtlr(JitPpc::R0);
     emitReturn(prefixCycles, true);                                        // R3 = handler cycles (5)
@@ -5761,6 +5878,7 @@ bool ArmPpcJit::emitNativePushPop(uint32_t *&p, Interpreter *cpu, uint16_t regMa
     }
     if (userBank) {
         s_regCache.emitFlushDirty(p);
+        emitFlushPinned(p);
     }
     // Require word alignment & all m words inside the same 2 KB codeLineBits / 4 KB page window!
     *p++ = JitPpc::andi_rc(JitPpc::R0, addrReg, 3u);
@@ -5933,6 +6051,7 @@ bool ArmPpcJit::emitNativePushPop(uint32_t *&p, Interpreter *cpu, uint16_t regMa
     }
     if (userBank && isLoad) {
         s_regCache.emitReloadAll(p);
+        emitReloadPinned(p);
     }
 
     outCycles = isLoad ? (m + (cpu->arm7 ? 2 : (m < 2))) : (m + (cpu->arm7 || m < 2));
@@ -7406,9 +7525,7 @@ void *ArmPpcJit::compileStub(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
                                  : emitNativeArm(p, cpu, opcode, nativeCycles));
     if (ok) {
         *p++ = JitPpc::li(JitPpc::R3, (int16_t)nativeCycles);
-        *p++ = JitPpc::lmw(JIT_SAVE_FIRST_REG, JitPpc::R1, JIT_SAVE_OFF);
-        *p++ = JitPpc::addi(JitPpc::R1, JitPpc::R1, JIT_FRAME_SIZE);
-        *p++ = JitPpc::blr();
+        emitExitReturn(p, false);
 
         size_t words = (size_t)(p - start);
         assert(words <= MAX_STUB_WORDS);
@@ -7432,6 +7549,9 @@ void *ArmPpcJit::compileStub(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
     //   r4 = opcode (already fetched in Interpreter::runOpcode)
     //   bctrl resolved Interpreter handler (or fallback helper)
     //   bctr  jit_exit
+    // Another compiled block may link directly into this 1-op fallback stub,
+    // so flush pinned regs before calling the C++ handler (jit_exit does not flush).
+    emitFlushPinned(p);
     *p++ = JitPpc::mr(JitPpc::R3, JitPpc::R31);
     emitLoadImm32(p, JitPpc::R4, thumb ? (uint32_t)(uint16_t)opcode : opcode);
     uintptr_t helperAddr = thumb ? resolveThumbHandler((uint16_t)opcode)
@@ -8478,8 +8598,8 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
     s_regCache.offRegs   = (int16_t)offsetof(Interpreter, registers);
     s_regCache.offCpsr   = (int16_t)offsetof(Interpreter, cpsr);
     ensureSpace(MAX_BLOCK_WORDS + 1024);
+    ensureSlowTramp(cpu); // v1.121 (also emits s_jitExit)
     if (NOODS_LINK_DYN && s_linkOn && !cpu->core->gbaMode && !s_dynStub) emitDynStub(cpu); // v1.119
-    ensureSlowTramp(cpu); // v1.121
     if (s_linkOn) emitLinkStub(cpu, thumb); // v1.121
     alignCodePool();
     uint32_t *start = codePool + poolWordsUsed;
@@ -8496,6 +8616,7 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
     }
 
     if (firstIsLoad) {
+        emitFlushPinned(p);
         *p++ = JitPpc::mr(JitPpc::R3, JitPpc::R31);
         emitLoadImm32(p, JitPpc::R4, thumb ? (uint32_t)(uint16_t)opcode0 : opcode0);
         uintptr_t loadHelper = thumb ? resolveThumbHandler((uint16_t)opcode0)
@@ -8503,6 +8624,7 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         emitLoadImm32(p, JitPpc::R12, (uint32_t)loadHelper);
         *p++ = JitPpc::mtctr(JitPpc::R12);
         *p++ = JitPpc::bctrl();
+        emitReloadPinned(p);
     }
 
     bool anyChecked = false;
@@ -8539,9 +8661,11 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
                 *p++ = JitPpc::li(JitPpc::R5, (int16_t)spinRd);
                 emitLoadImm32(p, JitPpc::R6, spinK);
                 *p++ = JitPpc::li(JitPpc::R7, (int16_t)spinCond);
+                emitFlushPinned(p);
                 emitLoadImm32(p, JitPpc::R12, (uint32_t)(uintptr_t)&ArmPpcJit::spinFastForward);
                 *p++ = JitPpc::mtctr(JitPpc::R12);
                 *p++ = JitPpc::bctrl();
+                emitReloadPinned(p);
                 *p++ = JitPpc::add(JitPpc::R29, JitPpc::R29, JitPpc::R3);   // iterations done
                 *p++ = JitPpc::subf(JitPpc::R30, JitPpc::R3, JitPpc::R30);  // iterations left (>= 1)
             }
@@ -8591,9 +8715,11 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
             helperInBlock = true;
             *p++ = JitPpc::mr(JitPpc::R3, JitPpc::R31);
             emitLoadImm32(p, JitPpc::R4, (uint32_t)(uintptr_t)pollDesc);
+            emitFlushPinned(p);
             emitLoadImm32(p, JitPpc::R12, (uint32_t)(uintptr_t)&ArmPpcJit::pollFastForward);
             *p++ = JitPpc::mtctr(JitPpc::R12);
             *p++ = JitPpc::bctrl();
+            emitReloadPinned(p);
         }
     }
 
@@ -8613,8 +8739,15 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
     uint8_t availHoistRegs[MAX_HOIST_SLOTS];
     int maxConcurrentHoist = 0;
     availHoistRegs[maxConcurrentHoist++] = JitPpc::R10;
+#if NOODS_JIT_PINNED
+    const int freeForR27 = (BlockRegCache::FIRST_PPC + BlockRegCache::MAX_SLOTS - 1 == JitPpc::R27) ? (BlockRegCache::MAX_SLOTS - 1) : 99;
+    const int freeForR26 = (BlockRegCache::FIRST_PPC <= JitPpc::R26) ? (JitPpc::R26 - BlockRegCache::FIRST_PPC) : -1;
+    if (!s_regCache.active || s_regCache.slotCount <= freeForR27) availHoistRegs[maxConcurrentHoist++] = JitPpc::R27;
+    if (freeForR26 >= 0 && (!s_regCache.active || s_regCache.slotCount <= freeForR26)) availHoistRegs[maxConcurrentHoist++] = JitPpc::R26;
+#else
     if (!s_regCache.active || s_regCache.slotCount <= 7) availHoistRegs[maxConcurrentHoist++] = JitPpc::R27;
     if (!s_regCache.active || s_regCache.slotCount <= 6) availHoistRegs[maxConcurrentHoist++] = JitPpc::R26;
+#endif
 
     HoistSeg hoistSegs[24];
     int hoistSegCnt = 0;
@@ -8818,12 +8951,7 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
                 s_cr6Ready = false;
             } else {
                 s_cr6Ready = false;
-                uint8_t guardCpsrReg = JitPpc::R3;
-                if (s_regCache.active && s_regCache.guestToPpc[BlockRegCache::CPSR_IDX] >= 0) {
-                    guardCpsrReg = (uint8_t)s_regCache.guestToPpc[BlockRegCache::CPSR_IDX];
-                } else {
-                    *p++ = JitPpc::lwz(JitPpc::R3, JitPpc::R31, (int16_t)offsetof(Interpreter, cpsr));
-                }
+                uint8_t guardCpsrReg = cpsrOrLoad(p, JitPpc::R3);
                 *p++ = JitPpc::mtcrf(0x80u, guardCpsrReg);
                 if (!emitCondTest(p, fusedTailCond, fusedNotTakenSlot, fusedBi, fusedTrueWhenSet)) {
                     return false;
@@ -8839,12 +8967,7 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
                 // and any helper call inside the block (a load slow path, a shift
                 // helper, ...) silently destroys a cached tag; a stale tag means a
                 // guarded instruction runs when it must not. Two words per group.
-                uint8_t guardCpsrReg = JitPpc::R3;
-                if (s_regCache.active && s_regCache.guestToPpc[BlockRegCache::CPSR_IDX] >= 0) {
-                    guardCpsrReg = (uint8_t)s_regCache.guestToPpc[BlockRegCache::CPSR_IDX];
-                } else {
-                    *p++ = JitPpc::lwz(JitPpc::R3, JitPpc::R31, (int16_t)offsetof(Interpreter, cpsr));
-                }
+                uint8_t guardCpsrReg = cpsrOrLoad(p, JitPpc::R3);
                 *p++ = JitPpc::mtcrf(0x80u, guardCpsrReg);     // CR0 = {N,Z,C,V}
                 uint32_t *slot = nullptr;
                 uint8_t bi = 0;
@@ -8936,11 +9059,7 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
             *p++ = JitPpc::stw(JitPpc::R6, JitPpc::R31, offPipe0);
             *p++ = JitPpc::stw(JitPpc::R7, JitPpc::R31, offPipe1);
             *p++ = JitPpc::li(JitPpc::R3, (int16_t)prefixCycles);
-            *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R1, JIT_LR_SAVE_OFF);
-            *p++ = JitPpc::mtlr(JitPpc::R0);
-            *p++ = JitPpc::lmw(JIT_SAVE_FIRST_REG, JitPpc::R1, JIT_SAVE_OFF);
-            *p++ = JitPpc::addi(JitPpc::R1, JitPpc::R1, JIT_FRAME_SIZE);
-            *p++ = JitPpc::blr();
+            emitExitReturn(p, true);
             *bCont = JitPpc::bne((int16_t)((p - bCont) * 4));
         }
 #if NOODS_V181_COND
@@ -8996,11 +9115,14 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
                                                  : (void *)&ArmPpcJit::execBranchArm);
         if (NOODS_BLOCK_LINK && NOODS_LINK_DYN && s_dynLinkOn && (cpu->arm7 ? s_dynStub7 : s_dynStub)) {
             // v1.119: call the branch helper, then try to enter the target block directly
+            emitFlushPinned(p);
             emitLoadImm32(p, JitPpc::R12, (uint32_t)helperAddr);
             *p++ = JitPpc::mtctr(JitPpc::R12);
             *p++ = JitPpc::bctrl();
+            emitReloadPinned(p);
             emitDynLink(p);
         } else {
+        emitFlushPinned(p);
         if (helperInBlock) {
             *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R1, JIT_LR_SAVE_OFF);
             *p++ = JitPpc::mtlr(JitPpc::R0);
@@ -9037,13 +9159,7 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
             *p++ = JitPpc::stw(JitPpc::R6, JitPpc::R31, offPipe0);
             *p++ = JitPpc::stw(JitPpc::R7, JitPpc::R31, offPipe1);
             if (!headArm7Mul) *p++ = JitPpc::li(JitPpc::R3, (int16_t)prefixCycles);
-            if (helperInBlock) {
-                *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R1, JIT_LR_SAVE_OFF);
-                *p++ = JitPpc::mtlr(JitPpc::R0);
-            }
-            *p++ = JitPpc::lmw(JIT_SAVE_FIRST_REG, JitPpc::R1, JIT_SAVE_OFF);
-            *p++ = JitPpc::addi(JitPpc::R1, JitPpc::R1, JIT_FRAME_SIZE);
-            *p++ = JitPpc::blr();
+            emitExitReturn(p, helperInBlock);
         }
     }
 
