@@ -285,33 +285,33 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop) {
     delete[] buffers.hiRes3D;
 
     if (Settings::screenGhost) {
-#if NOODS_TEST_MOVE_GHOST
-        // Test-only: lazy zero-filled history; must retain state across cores.
+        // Lazy-allocate ghosting history in MEM2 so 1.5 MiB of MEM1 stays free for the JIT pool.
+        extern void *Noods_MEM2_Alloc(size_t size);
         static uint32_t *prev = nullptr;
         static bool attempted = false;
         if (!attempted) {
             attempted = true;
-            prev = static_cast<uint32_t *>(calloc(256u * 192u * 8u, sizeof(uint32_t)));
-            SYS_Report("[NOODS] TEST_GHOST_ALLOC ptr=%p bytes=%u\n", prev, 256u * 192u * 8u * 4u);
+            const size_t prevBytes = 256u * 192u * 8u * sizeof(uint32_t);
+            prev = static_cast<uint32_t *>(Noods_MEM2_Alloc(prevBytes));
+            if (prev) {
+                memset(prev, 0, prevBytes);
+            } else {
+                prev = static_cast<uint32_t *>(calloc(256u * 192u * 8u, sizeof(uint32_t)));
+            }
         }
         if (prev) {
-#else
-        static uint32_t prev[256 * 192 * 8];
-#endif
-        uint32_t width = (gbaCrop ? 240 : 256) << (Settings::highRes3D || Settings::screenFilter == 1);
-        uint32_t height = (gbaCrop ? 160 : (192 * 2)) << (Settings::highRes3D || Settings::screenFilter == 1);
-        uint32_t size = width * height;
+            uint32_t width = (gbaCrop ? 240 : 256) << (Settings::highRes3D || Settings::screenFilter == 1);
+            uint32_t height = (gbaCrop ? 160 : (192 * 2)) << (Settings::highRes3D || Settings::screenFilter == 1);
+            uint32_t size = width * height;
 
-        for (uint32_t i = 0; i < size; i++) {
-            uint8_t r = (((prev[i] >> 0) & 0xFF) + ((out[i] >> 0) & 0xFF)) >> 1;
-            uint8_t g = (((prev[i] >> 8) & 0xFF) + ((out[i] >> 8) & 0xFF)) >> 1;
-            uint8_t b = (((prev[i] >> 16) & 0xFF) + ((out[i] >> 16) & 0xFF)) >> 1;
-            prev[i] = out[i];
-            out[i] = 0xFF000000 | (b << 16) | (g << 8) | r;
+            for (uint32_t i = 0; i < size; i++) {
+                uint8_t r = (((prev[i] >> 0) & 0xFF) + ((out[i] >> 0) & 0xFF)) >> 1;
+                uint8_t g = (((prev[i] >> 8) & 0xFF) + ((out[i] >> 8) & 0xFF)) >> 1;
+                uint8_t b = (((prev[i] >> 16) & 0xFF) + ((out[i] >> 16) & 0xFF)) >> 1;
+                prev[i] = out[i];
+                out[i] = 0xFF000000 | (b << 16) | (g << 8) | r;
+            }
         }
-#if NOODS_TEST_MOVE_GHOST
-        } // A failed test allocation skips ghosting; never a release candidate as-is.
-#endif
     }
 
     PPCIrqState st = PPCIrqLockByMsr();
