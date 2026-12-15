@@ -403,6 +403,7 @@ uint32_t g_gx3dTexAllocFail = 0;
 uint32_t g_gxDirect3DStats[4]; // [0]=directFrames, [1]=hwShadowFrames, [2]=lazyUnpacks, [3]=directPresentFrames
 void Gpu3DRenderer::ensureCpuUnpacked() {
     if (hwFrame && !hwCpuUnpacked && hwDirectTex) {
+        ensureFb0();
         DCInvalidateRange(hwDirectTex, 256 * 192 * 4);
         unpackEfbRgba8(hwDirectTex, framebuffer[0], hwLineAlphaClass);
         hwCpuUnpacked = true;
@@ -922,6 +923,7 @@ int Gpu3DRenderer::gxGetTexture(_Polygon *p) {
 // is set, and the pixel does not belong to a polygon with the same ID (so an object does not
 // shadow itself). A pixel takes one shadow per ID.
 __attribute__((noinline)) void Gpu3DRenderer::gxDrawShadows() {
+    ensureFb0();
     Gpu3D &g3 = core->gpu3D;
     uint32_t *const fb = framebuffer[0];
     if (!s_shadowIdInit) {
@@ -1353,7 +1355,9 @@ void Gpu3DRenderer::drawFrameGx() {
         GX_DrawDone();
         Wii_GxUnlock();
 #endif
-        unpackEfbRgba8(dstCopyBuf, framebuffer[0], hwLineAlphaClass);
+        ensureFb0();
+        ensureFb0();
+    unpackEfbRgba8(dstCopyBuf, framebuffer[0], hwLineAlphaClass);
         hwDirectTex = nullptr; hwCpuUnpacked = true;
         PPCIrqState st = PPCIrqLockByMsr();
         for (int i = 0; i < 192 * 2; i++)
@@ -1409,6 +1413,7 @@ void Gpu3DRenderer::drawFrameGx() {
         const uint32_t color = BIT(26) | rgba5ToRgba6(clearColor & 0x7FFFu) |
                                ((a5 ? a5 * 2u + 1u : 0u) << 18);
         const uint8_t cls = ((color & 0xFC0000u) == 0u) ? 0u : (((color & 0xFC0000u) == 0xFC0000u) ? 1u : 2u);
+        ensureFb0();
         for (int y = 0; y < 192; ++y) {
             for (int x = 0; x < 256; ++x)
                 framebuffer[0][y * 512 + x] = color;
@@ -2532,6 +2537,7 @@ void Gpu3DRenderer::drawFrameGx() {
     hwCpuUnpacked = false;
     ++g_gxDirect3DStats[0];
 #else
+    ensureFb0();
     unpackEfbRgba8(dstCopyBuf, framebuffer[0], hwLineAlphaClass);
     hwDirectTex = nullptr;
     hwClearOpaque = (clearA8 == 0xFF);
@@ -2563,6 +2569,7 @@ void Gpu3DRenderer::drawFrameGxHwTnl() {
         const uint32_t color = BIT(26) | rgba5ToRgba6(clearColor & 0x7FFFu) |
                                ((a5 ? a5 * 2u + 1u : 0u) << 18);
         const uint8_t cls = ((color & 0xFC0000u) == 0u) ? 0u : (((color & 0xFC0000u) == 0xFC0000u) ? 1u : 2u);
+        ensureFb0();
         for (int y = 0; y < 192; ++y) {
             for (int x = 0; x < 256; ++x)
                 framebuffer[0][y * 512 + x] = color;
@@ -3098,6 +3105,7 @@ void Gpu3DRenderer::drawFrameGxHwTnl() {
     hwCpuUnpacked = false;
     ++g_gxDirect3DStats[0];
 #else
+    ensureFb0();
     unpackEfbRgba8(dstCopyBuf, framebuffer[0], hwLineAlphaClass);
     hwDirectTex = nullptr;
     hwClearOpaque = (clearA8 == 0xFF);

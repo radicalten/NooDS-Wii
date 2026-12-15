@@ -161,12 +161,44 @@ Gpu3DRenderer::~Gpu3DRenderer() {
             threadStacks[i] = nullptr;
         }
     }
+    for (int i = 0; i < 2; i++) {
+        if (framebuffer[i]) { free(framebuffer[i]); framebuffer[i] = nullptr; }
+        if (depthBuffer[i]) { free(depthBuffer[i]); depthBuffer[i] = nullptr; }
+        if (attribBuffer[i]) { free(attribBuffer[i]); attribBuffer[i] = nullptr; }
+    }
+    if (stencilBuffer) { free(stencilBuffer); stencilBuffer = nullptr; }
+    if (linePolyIndices) { free(linePolyIndices); linePolyIndices = nullptr; }
 #if NOODS_V161_GX_OVERLAY
     s_gxOverlayValid = false;
     s_gxOverlayCachedRuns = 0;
     g_gxOverlayActive = 0;
     g_gxOverlayRunCount = 0;
 #endif
+}
+
+void Gpu3DRenderer::ensureFb0() {
+    if (__builtin_expect(framebuffer[0] != nullptr, 1)) return;
+    framebuffer[0] = (uint32_t*)calloc(SW_PIXEL_COUNT, sizeof(uint32_t));
+    if (!framebuffer[0]) Noods_FatalOom("gpu3d_fb0", SW_PIXEL_COUNT * sizeof(uint32_t));
+}
+
+void Gpu3DRenderer::ensureSwBuffers() {
+    ensureFb0();
+    if (__builtin_expect(depthBuffer[0] != nullptr, 1)) return;
+    framebuffer[1] = (uint32_t*)calloc(SW_PIXEL_COUNT, sizeof(uint32_t));
+    if (!framebuffer[1]) Noods_FatalOom("gpu3d_fb1", SW_PIXEL_COUNT * sizeof(uint32_t));
+    depthBuffer[0] = (int32_t*)calloc(SW_PIXEL_COUNT, sizeof(int32_t));
+    if (!depthBuffer[0]) Noods_FatalOom("gpu3d_depth0", SW_PIXEL_COUNT * sizeof(int32_t));
+    depthBuffer[1] = (int32_t*)calloc(SW_PIXEL_COUNT, sizeof(int32_t));
+    if (!depthBuffer[1]) Noods_FatalOom("gpu3d_depth1", SW_PIXEL_COUNT * sizeof(int32_t));
+    attribBuffer[0] = (uint32_t*)calloc(SW_PIXEL_COUNT, sizeof(uint32_t));
+    if (!attribBuffer[0]) Noods_FatalOom("gpu3d_attrib0", SW_PIXEL_COUNT * sizeof(uint32_t));
+    attribBuffer[1] = (uint32_t*)calloc(SW_PIXEL_COUNT, sizeof(uint32_t));
+    if (!attribBuffer[1]) Noods_FatalOom("gpu3d_attrib1", SW_PIXEL_COUNT * sizeof(uint32_t));
+    stencilBuffer = (uint8_t*)calloc(SW_PIXEL_COUNT, sizeof(uint8_t));
+    if (!stencilBuffer) Noods_FatalOom("gpu3d_stencil", SW_PIXEL_COUNT * sizeof(uint8_t));
+    linePolyIndices = (int(*)[256])calloc(384u * 256u, sizeof(int));
+    if (!linePolyIndices) Noods_FatalOom("gpu3d_linePolyIndices", 384u * 256u * sizeof(int));
 }
 
 void Gpu3DRenderer::saveState(FILE *file) {
@@ -267,6 +299,7 @@ uint32_t Gpu3DRenderer::rgba5ToRgba6(uint32_t color) {
 uint32_t *Gpu3DRenderer::getLine(int line) {
     if (hwFrame && activeThreads == 0 && !resShift) {
         ensureCpuUnpacked();
+        ensureFb0();
         return &framebuffer[0][line * 512];
     }
     if (resShift) {
@@ -327,6 +360,7 @@ uint32_t *Gpu3DRenderer::getLine1(int line) {
         currentReady = ready[line];
         PPCIrqUnlockByMsr(st);
     }
+    ensureFb0();
     return &framebuffer[0][line * 256 * 2];
 }
 
@@ -394,7 +428,15 @@ void Gpu3DRenderer::drawScanline(int line) {
         }
         return;
     }
+    // If 3D is first enabled mid-frame (line > 0) before line 0 has run with
+    // GX hardware 3D enabled, avoid allocating the 4.31 MiB software 3D buffers
+    // for uninitialized pre-frame scanlines.
+    if (line > 0 && depthBuffer[0] == nullptr &&
+        Settings::gx3D && !Settings::highRes3D && activeThreads == 0 && !Settings::threaded3D) {
+        return;
+    }
     if (line == 0) {
+        ensureSwBuffers();
         hwDirectTex = nullptr;
         hwCpuUnpacked = true;
         // Calculate the scanline bounds for each polygon
@@ -621,6 +663,7 @@ void Gpu3DRenderer::applyGxDelta() {
     const int draw1 = (y1 < 192) ? y1 + 1 : 192; // exclusive
     ++g_gxDeltaStats[0];
     g_gxDeltaStats[2] += (uint32_t)criticalPolys;
+    ensureSwBuffers();
     memcpy(s_gxDeltaBackup, framebuffer[0], sizeof(s_gxDeltaBackup));
 
     // Prepare the same immutable polygon list for the reference rasterizer.
@@ -805,6 +848,7 @@ void Gpu3DRenderer::drawThreaded(int thread) {
 }
 
 void Gpu3DRenderer::drawScanline1(int line) {
+    ensureSwBuffers();
     V180_PROFILE_SCOPE(3);
     uint32_t color = BIT(26) | rgba5ToRgba6(((clearColor & 0x001F0000) >> 1) | (clearColor & 0x00007FFF));
     int32_t depth = (clearDepth == 0x7FFF) ? 0xFFFFFF : (clearDepth << 9);
