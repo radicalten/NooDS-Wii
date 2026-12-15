@@ -93,6 +93,8 @@ void Wii_MenuSetEnabled(bool enabled, bool hud);
 void Wii_MenuText(int row, int style, const char* fmt, ...);
 void Wii_MenuTitle(int row, const char* left, const char* right);
 void Wii_MenuItem(int row, bool selected, bool dim, const char* label, const char* value);
+// Tab names side by side from column 1; active is the open one.
+void Wii_MenuTabs(int row, const char* const* names, int count, int active);
 void Wii_MenuHud(const char* fmt, ...);
 
 #endif // WII_VIDEO_H

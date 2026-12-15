@@ -177,7 +177,6 @@ static void FocusBrowserOnLastGame() {
 static bool showSettingsMenu      = false;
 static volatile bool frameskipUserSet = false;
 static int  settingsMenuIndex     = 0;
-static int  settingsDisplayOffset = 0;
 
 static int s_quitGameSentinel = 0;
 static int s_quitToHomeSentinel = 0;
@@ -221,11 +220,13 @@ static const char* const s_filterNames[] = {
     "Sharp", "Smooth"
 };
 
-// Entries with no value are group headings; the cursor steps over them.
+// Entries with no value start a tab and name it; the cursor steps over them.
 static const SettingsEntry s_settingsTable[] = {
+    { "GAME",            nullptr,                 0,  nullptr,       0 },
     { "Quit Game",       &s_quitGameSentinel,     1,  nullptr,       0 },
     { "Quit to Wii Menu",&s_quitToHomeSentinel,   1,  nullptr,       0 },
-    { "SCREENS",         nullptr,                 0,  nullptr,       0 },
+    { "Stylus Edge Clamp",&Settings::stylusEdgeClamp, 2, s_toggleNames, 2 },
+    { "SCREEN",          nullptr,                 0,  nullptr,       0 },
     { "Screen Layout",   &Settings::screenLayout, 8,  s_layoutNames, 8 },
     { "Screen Rotation", &Settings::screenRotate, 4,  s_rotateNames, 4 },
     { "Corner",          &Settings::cornerPos,    4,  s_cornerNames, 4 },
@@ -236,12 +237,10 @@ static const SettingsEntry s_settingsTable[] = {
     { "Screen 2 Size",   &Settings::screen2Size,  10, s_sizeNames,   10 },
     { "Screen Gap",      &Settings::wiiScreenGap, 5,  s_gapNames,    5 },
     { "Screen Filter",   &Settings::screenFilter, 2,  s_filterNames, 2 },
-    { "DISPLAY",         nullptr,                 0,  nullptr,       0 },
+    { "VIDEO",           nullptr,                 0,  nullptr,       0 },
     { "Video Mode",      &Settings::videoMode,    2,  s_videoModeNames, 2 },
     { "Hide Status Line",&s_hideTopMenu,          2,  s_toggleNames, 2 },
-    { "CONTROLS",        nullptr,                 0,  nullptr,       0 },
-    { "Stylus Edge Clamp",&Settings::stylusEdgeClamp, 2, s_toggleNames, 2 },
-    { "EMULATION",       nullptr,                 0,  nullptr,       0 },
+    { "EMU",             nullptr,                 0,  nullptr,       0 },
     { "ARM JIT",         &Settings::armJit,       2,  s_toggleNames, 2 },
     // v1p171: relaxed GBA timing. Off by default; on trades cycle-exactness
     // (and mGBA suite accuracy) for roughly 2x speed in GBA games.
@@ -258,7 +257,9 @@ static const SettingsEntry s_settingsTable[] = {
 static const int s_settingsCount =
     (int)(sizeof(s_settingsTable) / sizeof(s_settingsTable[0]));
 
-static const int SETTINGS_VISIBLE = 12;   // menu rows 1-12
+static const int SETTINGS_VISIBLE  = 10;  // menu rows 3-12
+static const int SETTINGS_MAX_TABS = 8;
+// The five tab names fill row 1 edge to edge, so a new tab needs a short name.
 
 // One line under the list saying what the selected setting does (32 characters at most).
 static const char* SettingsHelp(const SettingsEntry& e) {
@@ -327,25 +328,56 @@ static int NextSelectableSettings(int start, int dir) {
     return idx;
 }
 
-static void ClampSettingsScroll() {
-    if (settingsMenuIndex < settingsDisplayOffset)
-        settingsDisplayOffset = settingsMenuIndex;
-    if (settingsMenuIndex >= settingsDisplayOffset + SETTINGS_VISIBLE)
-        settingsDisplayOffset = settingsMenuIndex - SETTINGS_VISIBLE + 1;
-    // Keep a group's heading in view above its first setting.
-    if (settingsMenuIndex > 0 && settingsDisplayOffset == settingsMenuIndex &&
-        !s_settingsTable[settingsMenuIndex - 1].value)
-        settingsDisplayOffset--;
+// Which tab an entry is on: the number of headings at or above it, less one.
+static int SettingsTabOf(int idx) {
+    int tab = -1;
+    for (int i = 0; i <= idx && i < s_settingsCount; i++)
+        if (!s_settingsTable[i].value) tab++;
+    return tab < 0 ? 0 : tab;
+}
+
+static int SettingsTabCount() {
+    int n = 0;
+    for (int i = 0; i < s_settingsCount; i++)
+        if (!s_settingsTable[i].value) n++;
+    return n;
+}
+
+// The heading that starts a tab.
+static int SettingsTabHeading(int tab) {
+    for (int i = 0, t = -1; i < s_settingsCount; i++)
+        if (!s_settingsTable[i].value && ++t == tab) return i;
+    return 0;
+}
+
+static int SettingsIndexOf(const int* value) {
+    for (int i = 0; i < s_settingsCount; i++)
+        if (s_settingsTable[i].value == value) return i;
+    return NextSelectableSettings(0, +1);
+}
+
+// Each tab keeps its own place, so going back to a tab lands where you left it.
+static int s_settingsTabCursor[SETTINGS_MAX_TABS] = { -1, -1, -1, -1, -1, -1, -1, -1 };
+
+static void SwitchSettingsTab(int dir) {
+    const int count = SettingsTabCount();
+    if (count <= 1) return;
+    int tab = (SettingsTabOf(settingsMenuIndex) + dir) % count;
+    if (tab < 0) tab += count;
+    const int saved = (tab < SETTINGS_MAX_TABS) ? s_settingsTabCursor[tab] : -1;
+    if (saved >= 0 && saved < s_settingsCount && SettingsTabOf(saved) == tab && s_settingsTable[saved].value)
+        settingsMenuIndex = saved;
+    else
+        settingsMenuIndex = NextSelectableSettings(SettingsTabHeading(tab), +1);
 }
 
 static void OpenSettingsMenu() {
     s_hideTopMenu    = 0;
     Wii_MenuSetEnabled(true, false);
     showSettingsMenu = true;
-    // Start on row 0 ("Quit Game -> [Browse]") when a game is running, or row 1 ("Hide Top Menu") from browser.
-    if (settingsMenuIndex < 0 || settingsMenuIndex >= s_settingsCount)
-        settingsMenuIndex = romLoaded ? 0 : 1;
-    ClampSettingsScroll();
+    if (settingsMenuIndex < 0 || settingsMenuIndex >= s_settingsCount ||
+        !s_settingsTable[settingsMenuIndex].value)
+        settingsMenuIndex = SettingsIndexOf(romLoaded ? &s_quitGameSentinel : &s_quitToHomeSentinel);
 }
 
 static void StepSettingsEntry(int idx, int dir) {
@@ -1938,26 +1970,21 @@ static void HandleSettingsInput(const ControllerState& cs)
         settingsScrollHoldTimer = 0;
     }
 
+    // Up and down run on past the end of a tab into the next one, so a Wii Remote
+    // with nothing else plugged in can still reach every tab.
     if (doUp)
         settingsMenuIndex = NextSelectableSettings(settingsMenuIndex, -1);
     if (doDown)
         settingsMenuIndex = NextSelectableSettings(settingsMenuIndex, +1);
 
-    ClampSettingsScroll();
-
-    // Page up / down with shoulder triggers (L / R / ZL / ZR).
-    bool pageUp   = cs.classicLDown || cs.gcAnalogLDown || (pressed & WPAD_CLASSIC_BUTTON_ZL);
-    bool pageDown = cs.classicRDown || cs.gcAnalogRDown || (pressed & WPAD_CLASSIC_BUTTON_ZR);
-
-    if (pageUp) {
-        for (int i = 0; i < SETTINGS_VISIBLE; i++)
-            settingsMenuIndex = NextSelectableSettings(settingsMenuIndex, -1);
-        ClampSettingsScroll();
-    }
-    if (pageDown) {
-        for (int i = 0; i < SETTINGS_VISIBLE; i++)
-            settingsMenuIndex = NextSelectableSettings(settingsMenuIndex, +1);
-        ClampSettingsScroll();
+    // The shoulder buttons (L / R / ZL / ZR) change tab.
+    bool tabBack = cs.classicLDown || cs.gcAnalogLDown || (pressed & WPAD_CLASSIC_BUTTON_ZL);
+    bool tabNext = cs.classicRDown || cs.gcAnalogRDown || (pressed & WPAD_CLASSIC_BUTTON_ZR);
+    if (tabBack)      SwitchSettingsTab(-1);
+    else if (tabNext) SwitchSettingsTab(+1);
+    {
+        const int tab = SettingsTabOf(settingsMenuIndex);
+        if (tab < SETTINGS_MAX_TABS) s_settingsTabCursor[tab] = settingsMenuIndex;
     }
 
     bool confirmAction = (pressed & (WPAD_BUTTON_A | WPAD_BUTTON_2 | WPAD_CLASSIC_BUTTON_A))
@@ -2003,48 +2030,49 @@ static void ClearMenuRows(int from, int to) {
 
 // ---------------------------------------------------------------------------
 // DrawSettingsOverlay
-// Row 0    : title bar with the place in the list
-// Rows 1-12: group headings and settings
-// Row 13   : more above / below
+// Row 0    : title bar with the open tab's name
+// Row 1    : the tabs
+// Rows 3-12: the open tab's settings
 // Row 14   : what the selected setting does
 // Row 15   : button hints
 // ---------------------------------------------------------------------------
 static void DrawSettingsOverlay() {
-    int total = 0, position = 0;
-    for (int i = 0; i < s_settingsCount; i++) {
-        if (!s_settingsTable[i].value) continue;
-        total++;
-        if (i <= settingsMenuIndex) position++;
-    }
-    char where[16];
-    snprintf(where, sizeof(where), "%d/%d", position, total);
-    Wii_MenuTitle(0, "SETTINGS", where);
+    const char* tabNames[SETTINGS_MAX_TABS];
+    int tabCount = 0;
+    for (int i = 0; i < s_settingsCount && tabCount < SETTINGS_MAX_TABS; i++)
+        if (!s_settingsTable[i].value) tabNames[tabCount++] = s_settingsTable[i].label;
 
+    const int tab     = SettingsTabOf(settingsMenuIndex);
+    const int heading = SettingsTabHeading(tab);
+    int first = heading + 1, end = first;
+    while (end < s_settingsCount && s_settingsTable[end].value) end++;
+
+    // A tab longer than the space scrolls to keep the cursor in view.
+    int offset = 0;
+    if (settingsMenuIndex - first >= SETTINGS_VISIBLE)
+        offset = settingsMenuIndex - first - SETTINGS_VISIBLE + 1;
+
+    Wii_MenuTitle(0, "SETTINGS", tab < tabCount ? tabNames[tab] : "");
+    Wii_MenuTabs(1, tabNames, tabCount, tab);
+    Wii_MenuText(2, MENU_TEXT, "");
     for (int line = 0; line < SETTINGS_VISIBLE; line++) {
-        const int idx = settingsDisplayOffset + line;
-        if (idx >= s_settingsCount) {
-            Wii_MenuText(1 + line, MENU_TEXT, "");
+        const int idx = first + offset + line;
+        if (idx >= end) {
+            Wii_MenuText(3 + line, MENU_TEXT, "");
             continue;
         }
         const SettingsEntry& e = s_settingsTable[idx];
-        if (!e.value) {
-            Wii_MenuText(1 + line, MENU_HEADER, "%s", e.label);
-            continue;
-        }
         std::string val = SettingsEntryValue(e);
-        Wii_MenuItem(1 + line, idx == settingsMenuIndex, SettingsEntryDim(e),
+        Wii_MenuItem(3 + line, idx == settingsMenuIndex, SettingsEntryDim(e),
                      e.label, val.c_str());
     }
-
-    const bool above = settingsDisplayOffset > 0;
-    const bool below = settingsDisplayOffset + SETTINGS_VISIBLE < s_settingsCount;
-    Wii_MenuText(13, MENU_DIM, "%s", below ? "v MORE BELOW" : (above ? "^ MORE ABOVE" : ""));
+    Wii_MenuText(13, MENU_TEXT, "");
 
     const SettingsEntry& cur = s_settingsTable[settingsMenuIndex];
     Wii_MenuText(14, MENU_VALUE, "%s", SettingsHelp(cur));
     const bool action = (cur.value == &s_quitGameSentinel || cur.value == &s_quitToHomeSentinel);
-    Wii_MenuText(15, MENU_HINT, "%s", action ? "A SELECT          B SAVE + CLOSE"
-                                             : "</> CHANGE        B SAVE + CLOSE");
+    Wii_MenuText(15, MENU_HINT, "%s", action ? "L/R TAB   A SELECT   B CLOSE"
+                                             : "L/R TAB   </> CHANGE   B CLOSE");
 }
 
 static void ScanWiiInputs() {
@@ -2238,7 +2266,7 @@ static void ScanWiiInputs() {
         if (CheckSettingsCombo(cs)
          || (pressed & (WPAD_CLASSIC_BUTTON_X | WPAD_BUTTON_MINUS | WPAD_CLASSIC_BUTTON_MINUS))
          || (gcPressed & PAD_BUTTON_X)) {
-            settingsMenuIndex = 1; // Default to Skip Frames when opened in browser
+            settingsMenuIndex = SettingsIndexOf(&s_quitToHomeSentinel);
             OpenSettingsMenu();
         }
     }
@@ -2378,8 +2406,7 @@ static void ScanWiiInputs() {
         // Open Settings while in-game via B+PLUS / MINUS+PLUS / B+START
         // (even when the top-left menu is hidden — unhides & reopens it immediately!).
         if (CheckSettingsCombo(cs)) {
-            settingsMenuIndex     = 0; // Start right on "Quit Game -> [Browse]" for instant game switching!
-            settingsDisplayOffset = 0;
+            settingsMenuIndex = SettingsIndexOf(&s_quitGameSentinel); // instant game switching
             OpenSettingsMenu();
         }
     }

@@ -561,6 +561,26 @@ void Wii_MenuItem(int row, bool selected, bool dim, const char* label, const cha
     MenuSetRow(row, chars, fg, bg);
 }
 
+// A row of tabs on the title colour; the open tab is a yellow block with dark letters.
+void Wii_MenuTabs(int row, const char* const* names, int count, int active) {
+    char chars[MENU_COLS];
+    u16  fg[MENU_COLS], bg[MENU_COLS];
+    memset(chars, ' ', sizeof(chars));
+    for (int i = 0; i < MENU_COLS; i++) { fg[i] = kMenuHint; bg[i] = kMenuTitleBg; }
+    int col = 1;
+    for (int t = 0; t < count && col < MENU_COLS; t++) {
+        const int w = (int)strlen(names[t]) + 2;
+        const bool on = (t == active);
+        for (int k = 0; k < w && col + k < MENU_COLS; k++) {
+            bg[col + k] = on ? kMenuSelBg : kMenuTitleBg;
+            fg[col + k] = on ? kMenuDark  : kMenuHint;
+        }
+        MenuPut(chars, fg, col + 1, names[t], on ? kMenuDark : kMenuHint, MENU_COLS);
+        col += w;
+    }
+    MenuSetRow(row, chars, fg, bg);
+}
+
 // The in-game line: no panel, just a dark strip behind the words themselves.
 void Wii_MenuHud(const char* fmt, ...) {
     char text[MENU_COLS * 2];
