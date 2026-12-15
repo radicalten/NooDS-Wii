@@ -217,6 +217,7 @@ private:
     bool clipDirty = false;
     uint8_t clipSmall = 2; // v1.117: 1 = upper rows small for 16-bit, 3 = small for < clipMaxCoord, 2 = recheck
     uint32_t clipMaxCoord = 0;
+    uint32_t clipColMax[4] = {};
 
     Matrix projection, projectionStack;
     Matrix coordinate, coordinateStack[32];
@@ -261,7 +262,15 @@ private:
     int32_t specLR[4] = {}, specLG[4] = {}, specLB[4] = {};
     int32_t diffLR[4] = {}, diffLG[4] = {}, diffLB[4] = {};
     int32_t ambLR[4] = {}, ambLG[4] = {}, ambLB[4] = {};
+    int32_t lightBaseR[4] = {}, lightBaseG[4] = {}, lightBaseB[4] = {};
+    uint32_t lightBaseColor[4] = {};
+    int8_t normalFastIdx = -1;
+    int32_t fastLvX = 0, fastLvY = 0, fastLvZ = 0;
+    int32_t fastDiffR = 0, fastDiffG = 0, fastDiffB = 0;
+    int32_t fastBaseR = 0, fastBaseG = 0, fastBaseB = 0;
+    uint32_t fastBaseColor = 0;
     void rebuildLightCache();
+    __attribute__((noinline)) void normalCmdSlow(uint32_t param);
 
     uint16_t viewport[4] = { 0, 0, 256, 192 };
     uint16_t viewportNext[4] = { 0, 0, 256, 192 };
@@ -281,6 +290,7 @@ private:
     void processVertices(bool skipZ = false);
     void addVertex();
     __attribute__((noinline)) void updateClipMatrix();
+    __attribute__((noinline)) void addVertexSlow(Vertex &v, int32_t x, int32_t y, int32_t z);
     __attribute__((noinline)) void texCoordMode3(Vertex &v, int32_t x, int32_t y, int32_t z);
     void addPolygon();
     __attribute__((noinline)) void clipAndStorePolygon(Vertex *unclipped, uint32_t anyOut, uint8_t size);
