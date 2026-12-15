@@ -232,10 +232,11 @@ static bool tile565Dirty(const uint32_t *__restrict__ src, uint8_t *__restrict__
 
 bool Gpu::getFrameTex565(uint8_t *top, uint8_t *bottom, uint32_t *slotTopGen, uint32_t *slotBotGen, bool *topDirty, bool *botDirty,
                          uint32_t *slotTopStrips, uint32_t *slotBotStrips, uint32_t *topDirtyRange, uint32_t *botDirtyRange,
-                         Direct3DInfo *direct3DOut) {
+                         Direct3DInfo *direct3DOut, DirectM5Info *directM5Out) {
     if (!ready)
         return false;
     if (direct3DOut) *direct3DOut = Direct3DInfo{};
+    if (directM5Out) *directM5Out = DirectM5Info{};
     Buffers &buffers = framebuffers.front();
     bool td = true, bd = true;
     if (topDirtyRange) *topDirtyRange = 48u;
@@ -244,8 +245,13 @@ bool Gpu::getFrameTex565(uint8_t *top, uint8_t *bottom, uint32_t *slotTopGen, ui
         const int topIdx = buffers.topIsA ? 0 : 1;
         const int botIdx = buffers.topIsA ? 1 : 0;
         const bool directA = core->gpu2D[0].isDirectGx3DFrame() && (core->gpu3DRenderer.getDirectTex() != nullptr);
-        const bool topDirect = directA && (topIdx == 0);
-        const bool botDirect = directA && (botIdx == 0);
+        const bool directB = core->gpu2D[1].isDirectGxM5Frame();
+        const bool topDirect = (directA && (topIdx == 0)) || (directB && (topIdx == 1));
+        const bool botDirect = (directA && (botIdx == 0)) || (directB && (botIdx == 1));
+        if (directB && directM5Out) {
+            core->gpu2D[1].prepareDirectGxM5(*directM5Out);
+            directM5Out->screenIdx = buffers.topIsA ? 1 : 0;
+        }
         if (directA && direct3DOut) {
             direct3DOut->tex3d = core->gpu3DRenderer.getDirectTex();
             direct3DOut->texGen = core->gpu3DRenderer.getDirectTexGen();
@@ -331,9 +337,14 @@ void Gpu::peekFrame(uint32_t *out) {
     }
     const bool topIsA = (powCnt1 & BIT(15)) != 0;
     const bool directA = core->gpu2D[0].isDirectGx3DFrame() && (core->gpu3DRenderer.getDirectTex() != nullptr);
+    const bool directB = core->gpu2D[1].isDirectGxM5Frame();
     const uint32_t *top = core->gpu2D[topIsA ? 0 : 1].getFramebuffer();
     const uint32_t *bot = core->gpu2D[topIsA ? 1 : 0].getFramebuffer();
-    auto emitScreen = [&](uint32_t *dst, const uint32_t *src, bool isDirectA) {
+    auto emitScreen = [&](uint32_t *dst, const uint32_t *src, bool isDirectA, bool isDirectB) {
+        if (isDirectB) {
+            core->gpu2D[1].composeDirectGxM5ForPeek(dst);
+            return;
+        }
         if (!isDirectA) {
             for (int i = 0; i < 256 * 192; i++) dst[i] = rgb6ToRgb8(src[i]);
             return;
@@ -357,8 +368,8 @@ void Gpu::peekFrame(uint32_t *out) {
             }
         }
     };
-    emitScreen(out, top, directA && topIsA);
-    emitScreen(out + 256 * 192, bot, directA && !topIsA);
+    emitScreen(out, top, directA && topIsA, directB && !topIsA);
+    emitScreen(out + 256 * 192, bot, directA && !topIsA, directB && topIsA);
 }
 
 bool Gpu::getFrame(uint32_t *out, bool gbaCrop) {

@@ -48,6 +48,9 @@ public:
     bool hasDirectGx3DBehind() const { return directGx3DFrame && directGx3DHasBehind; }
     const uint32_t *getPre3DCache() const { return pre3dCache; }
     uint32_t getPre3DBehindGen() const { return pre3dBehindGen; }
+    bool isDirectGxM5Frame() const { return directGxM5Frame; }
+    void prepareDirectGxM5(Gpu::DirectM5Info &out);
+    void composeDirectGxM5ForPeek(uint32_t *outRgb8);
     uint32_t *getRawLine() { return layers[0]; }
 
     uint32_t readDispCnt() { return dispCnt; }
@@ -218,6 +221,34 @@ private:
     bool directGx3DLineZero[192] = {};
     uint32_t directGx3DBackdrop = 0;
     void backfillDirectGx3D(int upToLine);
+    bool directGxM5Frame = false;
+    bool directGxM5LineZero[192] = {};
+    uint32_t directGxM5DispCnt = 0;
+    uint16_t directGxM5BgCnt[2] = {};
+    uint32_t directGxM5Backdrop = 0;
+    uint32_t directGxM5VramGen = 0;
+    uint32_t directGxM5PalGen = 0;
+    int8_t directGxM5MinBgPrio = 4;
+    int32_t directGxM5StartX[2] = {};
+    int32_t directGxM5StartY[2] = {};
+    int16_t directGxM5PA[2] = {};
+    int16_t directGxM5PB[2] = {};
+    int16_t directGxM5PC[2] = {};
+    int16_t directGxM5PD[2] = {};
+    struct DirectM5TexKey {
+        uint32_t dispCntBits = 0;
+        uint16_t bgCnt = 0;
+        uint32_t vramBgGen = 0;
+        uint32_t palGen = 0;
+        bool valid = false;
+        bool operator==(const DirectM5TexKey &o) const {
+            return valid && o.valid && dispCntBits == o.dispCntBits && bgCnt == o.bgCnt &&
+                   vramBgGen == o.vramBgGen && palGen == o.palGen;
+        }
+    };
+    DirectM5TexKey directGxM5TexKey[2] = {};
+    uint32_t directGxM5TexGen[2] = {};
+    void backfillDirectGxM5(int upToLine, bool prioReason = false);
     uint16_t pre3dOutBright[192] = {};
     uint64_t pre3dSlot0Mask[192] = {};
     uint32_t lastSeenSlot0Gen = 0;

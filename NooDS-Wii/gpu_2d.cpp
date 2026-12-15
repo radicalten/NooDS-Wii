@@ -53,7 +53,21 @@
 #define NOODS_AFFINE_FAST 1
 #endif
 #include <cstring>
+#include <malloc.h>
+#ifdef __wii__
+extern "C" {
+#include <ogc/cache.h>
+#include <ogc/system.h>
+}
+#endif
 #include "core.h"
+
+#ifndef NOODS_GX_DIRECT_M5
+#define NOODS_GX_DIRECT_M5 1
+#endif
+
+// [0]=frames, [1]=fallbacks, [2]=bakes, [3]=presents, [4]=prioBackfills
+uint32_t g_gxDirectM5Stats[5] = {};
 
 
 
@@ -139,6 +153,10 @@ void Gpu2D::loadState(FILE *file) {
     memset(pre3dOutDirect, 0, sizeof(pre3dOutDirect));
     memset(directGx3DLineZero, 0, sizeof(directGx3DLineZero));
     directGx3DFrame = false;
+    memset(directGxM5LineZero, 0, sizeof(directGxM5LineZero));
+    directGxM5Frame = false;
+    directGxM5TexKey[0].valid = false;
+    directGxM5TexKey[1].valid = false;
     memset(pre3dOutPure2D, 0, sizeof(pre3dOutPure2D));
     memset(mode5BgValid, 0, sizeof(mode5BgValid));
     objMaskGen = 0;
@@ -778,6 +796,284 @@ void Gpu2D::backfillDirectGx3D(int upToLine) {
     fbGen++;
 }
 
+static uint8_t *allocDirectM5Tex(int slot) {
+    static uint8_t *s_buf[2] = { nullptr, nullptr };
+    if (s_buf[slot]) return s_buf[slot];
+    const size_t sz = 512u * 512u * 2u;
+#ifdef __wii__
+    uint8_t *lo = (uint8_t*)SYS_GetArena2Lo();
+    uint8_t *hi = (uint8_t*)SYS_GetArena2Hi();
+    uintptr_t aligned = ((uintptr_t)lo + 31u) & ~(uintptr_t)31u;
+    if (aligned + sz <= (uintptr_t)hi) {
+        SYS_SetArena2Lo((void*)(aligned + sz));
+        s_buf[slot] = (uint8_t*)aligned;
+        return s_buf[slot];
+    }
+#endif
+    s_buf[slot] = (uint8_t*)memalign(32, sz);
+    return s_buf[slot];
+}
+
+void Gpu2D::backfillDirectGxM5(int upToLine, bool prioReason) {
+    if (!directGxM5Frame) return;
+    directGxM5Frame = false;
+    ++g_gxDirectM5Stats[1];
+    if (prioReason) ++g_gxDirectM5Stats[4];
+    if (upToLine <= 0) return;
+
+    const int savedX[2] = { internalX[0], internalX[1] };
+    const int savedY[2] = { internalY[0], internalY[1] };
+    const uint32_t savedDispCnt = dispCnt;
+    const uint16_t savedBgCnt[2] = { bgCnt[2], bgCnt[3] };
+    const int16_t savedPA[2] = { bgPA[0], bgPA[1] };
+    const int16_t savedPB[2] = { bgPB[0], bgPB[1] };
+    const int16_t savedPC[2] = { bgPC[0], bgPC[1] };
+    const int16_t savedPD[2] = { bgPD[0], bgPD[1] };
+
+    dispCnt = directGxM5DispCnt;
+    bgCnt[2] = directGxM5BgCnt[0];
+    bgCnt[3] = directGxM5BgCnt[1];
+    for (int k = 0; k < 2; k++) {
+        internalX[k] = directGxM5StartX[k];
+        internalY[k] = directGxM5StartY[k];
+        bgPA[k] = directGxM5PA[k];
+        bgPB[k] = directGxM5PB[k];
+        bgPC[k] = directGxM5PC[k];
+        bgPD[k] = directGxM5PD[k];
+    }
+    const uint32_t backdrop5 = U8TO16(palette, 0) & ~BIT(15);
+    const bool savedL1 = l1Needed;
+    l1Needed = false;
+    for (int y = 0; y < upToLine; y++) {
+        for (int i = 0; i < 256; i++) layers[0][i] = backdrop5;
+        memset(priorities[0], 4, sizeof(priorities[0]));
+        bgOverwriteAll = true;
+        if (dispCnt & BIT(11)) drawExtended(3, y);
+        bgOverwriteAll = !(dispCnt & BIT(11)) || ((bgCnt[2] & 3) <= (bgCnt[3] & 3));
+        if (dispCnt & BIT(10)) drawExtended(2, y);
+        bgOverwriteAll = false;
+        uint32_t *const dst = &framebuffer[y * 256];
+        const uint32_t *const l0 = layers[0];
+        for (int x = 0; x < 256; x++) {
+            const uint32_t ov = dst[x];
+            dst[x] = (ov & BIT(31)) ? (ov & ~BIT(31)) : rgb5ToRgb6(l0[x]);
+        }
+        directGxM5LineZero[y] = false;
+        fbStripGen[y >> 2]++;
+    }
+    l1Needed = savedL1;
+    dispCnt = savedDispCnt;
+    bgCnt[2] = savedBgCnt[0];
+    bgCnt[3] = savedBgCnt[1];
+    for (int k = 0; k < 2; k++) {
+        internalX[k] = savedX[k];
+        internalY[k] = savedY[k];
+        bgPA[k] = savedPA[k];
+        bgPB[k] = savedPB[k];
+        bgPC[k] = savedPC[k];
+        bgPD[k] = savedPD[k];
+    }
+    fbGen++;
+}
+
+void Gpu2D::prepareDirectGxM5(Gpu::DirectM5Info &out) {
+    out = Gpu::DirectM5Info{};
+    if (!directGxM5Frame) return;
+    ++g_gxDirectM5Stats[0];
+    out.backdropRgb6 = directGxM5Backdrop;
+    uint8_t **const map = core->memory.readMap9A;
+
+    for (int k = 0; k < 2; k++) {
+        const int bg = k + 2;
+        if (!(directGxM5DispCnt & BIT(8 + bg))) continue;
+        const uint16_t cnt = directGxM5BgCnt[k];
+        uint16_t w = 0, h = 0;
+        if (cnt & BIT(7)) {
+            static const uint16_t sizes[] = { 128, 128, 256, 256, 512, 256, 512, 512 };
+            const uint16_t *sz = &sizes[(cnt >> 13) & 6];
+            w = sz[0]; h = sz[1];
+        } else {
+            w = h = (uint16_t)(128u << ((cnt >> 14) & 3));
+        }
+
+        uint8_t *tex = allocDirectM5Tex(k);
+        if (!tex) continue;
+
+        DirectM5TexKey key;
+        key.dispCntBits = directGxM5DispCnt & 0x7FF80000u;
+        key.bgCnt = cnt;
+        key.vramBgGen = directGxM5VramGen;
+        key.palGen = directGxM5PalGen;
+        key.valid = true;
+
+        if (!(directGxM5TexKey[k] == key)) {
+            ++g_gxDirectM5Stats[2];
+            uint16_t *const dst16 = (uint16_t*)tex;
+            const unsigned tilesX = w >> 2;
+            if (cnt & BIT(7)) {
+                const uint32_t dataBase = bgVramAddr + ((cnt << 6) & 0x7C000);
+                const bool direct = (cnt & BIT(2)) != 0;
+                const unsigned xShift = (unsigned)__builtin_ctz((unsigned)w);
+                if (direct) {
+                    for (unsigned ty = 0; ty < (unsigned)(h >> 2); ty++) {
+                        for (unsigned tx = 0; tx < tilesX; tx++) {
+                            uint16_t *tileDst = dst16 + ((ty * tilesX + tx) << 4);
+                            for (unsigned py = 0; py < 4; py++) {
+                                const uint32_t rowAddr = dataBase + ((((ty << 2) + py) << xShift) + (tx << 2)) * 2u;
+                                const uint8_t *p = map[rowAddr >> 12];
+                                for (unsigned px = 0; px < 4; px++) {
+                                    const uint16_t v = p ? U8TO16(p, (rowAddr & 0xFFFu) + px * 2u) : fastRead16(rowAddr + px * 2u);
+                                    tileDst[(py << 2) + px] = (v & BIT(15)) ? NoodsGx::paletteRgb5A3(v, false) : 0u;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    for (unsigned ty = 0; ty < (unsigned)(h >> 2); ty++) {
+                        for (unsigned tx = 0; tx < tilesX; tx++) {
+                            uint16_t *tileDst = dst16 + ((ty * tilesX + tx) << 4);
+                            for (unsigned py = 0; py < 4; py++) {
+                                const uint32_t rowAddr = dataBase + (((ty << 2) + py) << xShift) + (tx << 2);
+                                const uint8_t *p = map[rowAddr >> 12];
+                                for (unsigned px = 0; px < 4; px++) {
+                                    const uint8_t idx = p ? p[(rowAddr & 0xFFFu) + px] : fastRead8(rowAddr + px);
+                                    tileDst[(py << 2) + px] = idx ? NoodsGx::paletteRgb5A3(U8TO16(palette, idx * 2u), false) : 0u;
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                const uint32_t tileBase = bgVramAddr + ((cnt << 3) & 0x0F800) + ((directGxM5DispCnt >> 11) & 0x70000);
+                const uint32_t indexBase = bgVramAddr + ((cnt << 12) & 0x3C000) + ((directGxM5DispCnt >> 8) & 0x70000);
+                const bool extEnabled = (directGxM5DispCnt & BIT(30)) != 0;
+                const uint8_t *const ext = extPalettes[bg];
+                const unsigned mapTiles = w >> 3;
+                for (unsigned my = 0; my < mapTiles; my++) {
+                    const uint32_t tileRowAddr = tileBase + (my * mapTiles) * 2u;
+                    for (unsigned mx = 0; mx < mapTiles; mx++) {
+                        const uint32_t tAddr = tileRowAddr + mx * 2u;
+                        const uint8_t *tp = map[tAddr >> 12];
+                        const uint16_t tile = tp ? U8TO16(tp, tAddr & 0xFFFu) : fastRead16(tAddr);
+                        const uint8_t *palPtr = extEnabled ? (ext ? (ext + ((tile >> 3) & 0x1E00)) : nullptr) : palette;
+                        const uint32_t charAddr = indexBase + ((tile & 0x3FFu) << 6);
+                        const bool xFlip = (tile & BIT(10)) != 0;
+                        const bool yFlip = (tile & BIT(11)) != 0;
+
+                        uint16_t *const q00 = dst16 + (((my * 2u)     * tilesX + (mx * 2u))     << 4);
+                        uint16_t *const q10 = dst16 + (((my * 2u)     * tilesX + (mx * 2u + 1)) << 4);
+                        uint16_t *const q01 = dst16 + (((my * 2u + 1) * tilesX + (mx * 2u))     << 4);
+                        uint16_t *const q11 = dst16 + (((my * 2u + 1) * tilesX + (mx * 2u + 1)) << 4);
+
+                        if (!palPtr) {
+                            memset(q00, 0, 32); memset(q10, 0, 32);
+                            memset(q01, 0, 32); memset(q11, 0, 32);
+                            continue;
+                        }
+                        for (unsigned py = 0; py < 8; py++) {
+                            const unsigned sy = yFlip ? (7u - py) : py;
+                            const uint32_t rAddr = charAddr + (sy << 3);
+                            const uint8_t *rp = map[rAddr >> 12];
+                            const uint8_t *rowPx = rp ? (rp + (rAddr & 0xFFFu)) : nullptr;
+                            uint16_t *const dL = ((py < 4) ? q00 : q01) + ((py & 3u) << 2);
+                            uint16_t *const dR = ((py < 4) ? q10 : q11) + ((py & 3u) << 2);
+                            for (unsigned px = 0; px < 4; px++) {
+                                const unsigned sxL = xFlip ? (7u - px) : px;
+                                const uint8_t idxL = rowPx ? rowPx[sxL] : fastRead8(rAddr + sxL);
+                                dL[px] = idxL ? NoodsGx::paletteRgb5A3(U8TO16(palPtr, idxL * 2u), false) : 0u;
+
+                                const unsigned sxR = xFlip ? (3u - px) : (px + 4u);
+                                const uint8_t idxR = rowPx ? rowPx[sxR] : fastRead8(rAddr + sxR);
+                                dR[px] = idxR ? NoodsGx::paletteRgb5A3(U8TO16(palPtr, idxR * 2u), false) : 0u;
+                            }
+                        }
+                    }
+                }
+            }
+#ifdef __wii__
+            DCFlushRange(tex, (size_t)w * (size_t)h * 2u);
+#endif
+            directGxM5TexKey[k] = key;
+            ++directGxM5TexGen[k];
+        }
+
+        Gpu::DirectM5Layer &L = out.layers[k];
+        L.tex = tex;
+        L.texGen = directGxM5TexGen[k];
+        L.width = w;
+        L.height = h;
+        L.startX = directGxM5StartX[k];
+        L.startY = directGxM5StartY[k];
+        L.pa = directGxM5PA[k];
+        L.pb = directGxM5PB[k];
+        L.pc = directGxM5PC[k];
+        L.pd = directGxM5PD[k];
+        L.prio = (uint8_t)(cnt & 3u);
+        L.wrap = (cnt & BIT(13)) != 0;
+    }
+}
+
+void Gpu2D::composeDirectGxM5ForPeek(uint32_t *outRgb8) {
+    const int savedX[2] = { internalX[0], internalX[1] };
+    const int savedY[2] = { internalY[0], internalY[1] };
+    const uint32_t savedDispCnt = dispCnt;
+    const uint16_t savedBgCnt[2] = { bgCnt[2], bgCnt[3] };
+    const int16_t savedPA[2] = { bgPA[0], bgPA[1] };
+    const int16_t savedPB[2] = { bgPB[0], bgPB[1] };
+    const int16_t savedPC[2] = { bgPC[0], bgPC[1] };
+    const int16_t savedPD[2] = { bgPD[0], bgPD[1] };
+    const bool savedL1 = l1Needed;
+
+    dispCnt = directGxM5DispCnt;
+    bgCnt[2] = directGxM5BgCnt[0];
+    bgCnt[3] = directGxM5BgCnt[1];
+    for (int k = 0; k < 2; k++) {
+        internalX[k] = directGxM5StartX[k];
+        internalY[k] = directGxM5StartY[k];
+        bgPA[k] = directGxM5PA[k];
+        bgPB[k] = directGxM5PB[k];
+        bgPC[k] = directGxM5PC[k];
+        bgPD[k] = directGxM5PD[k];
+    }
+    const uint32_t backdrop5 = U8TO16(palette, 0) & ~BIT(15);
+    l1Needed = false;
+    auto rgb6ToRgb8Local = [](uint32_t c) -> uint32_t {
+        uint8_t r = ((c >>  0) & 0x3F) * 255 / 63;
+        uint8_t g = ((c >>  6) & 0x3F) * 255 / 63;
+        uint8_t b = ((c >> 12) & 0x3F) * 255 / 63;
+        return (0xFFu << 24) | ((uint32_t)b << 16) | ((uint32_t)g << 8) | r;
+    };
+    for (int y = 0; y < 192; y++) {
+        for (int i = 0; i < 256; i++) layers[0][i] = backdrop5;
+        memset(priorities[0], 4, sizeof(priorities[0]));
+        bgOverwriteAll = true;
+        if (dispCnt & BIT(11)) drawExtended(3, y);
+        bgOverwriteAll = !(dispCnt & BIT(11)) || ((bgCnt[2] & 3) <= (bgCnt[3] & 3));
+        if (dispCnt & BIT(10)) drawExtended(2, y);
+        bgOverwriteAll = false;
+        const uint32_t *const srow = &framebuffer[y * 256];
+        const uint32_t *const l0 = layers[0];
+        uint32_t *const drow = &outRgb8[y * 256];
+        for (int x = 0; x < 256; x++) {
+            const uint32_t ov = srow[x];
+            const uint32_t c6 = (ov & BIT(31)) ? (ov & ~BIT(31)) : rgb5ToRgb6(l0[x]);
+            drow[x] = rgb6ToRgb8Local(c6);
+        }
+    }
+    l1Needed = savedL1;
+    dispCnt = savedDispCnt;
+    bgCnt[2] = savedBgCnt[0];
+    bgCnt[3] = savedBgCnt[1];
+    for (int k = 0; k < 2; k++) {
+        internalX[k] = savedX[k];
+        internalY[k] = savedY[k];
+        bgPA[k] = savedPA[k];
+        bgPB[k] = savedPB[k];
+        bgPC[k] = savedPC[k];
+        bgPD[k] = savedPD[k];
+    }
+}
+
 void Gpu2D::drawScanline(int line) {
     V180_PROFILE_SCOPE(0);
     V180_PROFILE_INC(12);
@@ -808,6 +1104,150 @@ void Gpu2D::drawScanline(int line) {
             directGx3DBackdrop = rgb5ToRgb6(U8TO16(palette, 0) & ~BIT(15));
         }
     }
+
+#if NOODS_GX_DIRECT_M5
+    if (engine == 1) {
+        const uint8_t m5RawBld = (bldCnt >> 6) & 0x3;
+        const bool m5NoT1 = (bldCnt & 0x003F) == 0;
+        const bool m5NoT2 = (bldCnt & 0x3F00) == 0;
+        const uint8_t m5Bld = (m5NoT1 || (m5RawBld >= 2 && bldY == 0) || (m5RawBld == 1 && m5NoT2)) ? 0 : m5RawBld;
+        if (line == 0) {
+            directGxM5Frame = false;
+            if (!Settings::highRes3D && !Settings::screenGhost && !Settings::threaded2D &&
+                Settings::screenFilter != 1 && !core->gbaMode &&
+                dispMode == 1 && bgMode == 5 && !rawNeeded && noMasterBright &&
+                !(dispCnt & 0xE000) && m5Bld == 0 && !(dispCnt & 0x0300) && ((dispCnt & 0x0C00) != 0)) {
+                bool ok = true;
+                int8_t minPrio = 4;
+                for (int b = 2; b <= 3; b++) {
+                    if (!(dispCnt & BIT(8 + b))) continue;
+                    if (bgCnt[b] & BIT(6)) { ok = false; break; }
+                    if (!(bgCnt[b] & BIT(7)) && (((bgCnt[b] >> 14) & 3) == 3)) { ok = false; break; }
+                    const int8_t pr = (int8_t)(bgCnt[b] & 3);
+                    if (pr < minPrio) minPrio = pr;
+                }
+                if (ok) {
+                    directGxM5Frame = true;
+                    directGxM5DispCnt = dispCnt & ~BIT(12);
+                    directGxM5BgCnt[0] = bgCnt[2];
+                    directGxM5BgCnt[1] = bgCnt[3];
+                    directGxM5Backdrop = rgb5ToRgb6(U8TO16(palette, 0) & ~BIT(15));
+                    directGxM5VramGen = core->memory.vramBgGen[1];
+                    directGxM5PalGen = core->memory.palGen[1];
+                    directGxM5MinBgPrio = minPrio;
+                    for (int k = 0; k < 2; k++) {
+                        directGxM5StartX[k] = internalX[k];
+                        directGxM5StartY[k] = internalY[k];
+                        directGxM5PA[k] = bgPA[k];
+                        directGxM5PB[k] = bgPB[k];
+                        directGxM5PC[k] = bgPC[k];
+                        directGxM5PD[k] = bgPD[k];
+                    }
+                }
+            }
+        }
+        if (directGxM5Frame) {
+            bool ok = (dispMode == 1 && bgMode == 5 && !rawNeeded && noMasterBright &&
+                       (dispCnt & ~BIT(12)) == directGxM5DispCnt && m5Bld == 0 &&
+                       bgCnt[2] == directGxM5BgCnt[0] && bgCnt[3] == directGxM5BgCnt[1] &&
+                       core->memory.vramBgGen[1] == directGxM5VramGen &&
+                       core->memory.palGen[1] == directGxM5PalGen);
+            if (ok && (dispCnt & BIT(10))) {
+                ok = (bgPA[0] == directGxM5PA[0] && bgPB[0] == directGxM5PB[0] &&
+                      bgPC[0] == directGxM5PC[0] && bgPD[0] == directGxM5PD[0] &&
+                      internalX[0] == directGxM5StartX[0] + line * directGxM5PB[0] &&
+                      internalY[0] == directGxM5StartY[0] + line * directGxM5PD[0]);
+            }
+            if (ok && (dispCnt & BIT(11))) {
+                ok = (bgPA[1] == directGxM5PA[1] && bgPB[1] == directGxM5PB[1] &&
+                      bgPC[1] == directGxM5PC[1] && bgPD[1] == directGxM5PD[1] &&
+                      internalX[1] == directGxM5StartX[1] + line * directGxM5PB[1] &&
+                      internalY[1] == directGxM5StartY[1] + line * directGxM5PD[1]);
+            }
+            if (!ok) {
+                backfillDirectGxM5(line, false);
+            } else {
+                bool lineMayHaveObj = false;
+                if (dispCnt & BIT(12)) {
+                    if (NOODS_OBJ_MASK && (unsigned)line < 192u) {
+                        const uint32_t gen = core->memory.oamEngGen[1];
+                        if (objMaskGen != gen) {
+                            objMaskGen = gen;
+                            buildObjectMask();
+                        }
+                        lineMayHaveObj = (objMask[line][0] | objMask[line][1] | objMask[line][2] | objMask[line][3]) != 0;
+                    } else {
+                        lineMayHaveObj = true;
+                    }
+                }
+                objectLineCount = lineMayHaveObj ? buildObjectLineDs(line) : 0;
+                objectLineHasWin = false;
+                winMaskValid = false;
+                has3DTranslucent = false;
+                l1Needed = false;
+                if (objectLineCount == 0) {
+                    if (!directGxM5LineZero[line]) {
+                        memset(&framebuffer[line * 256], 0, 256 * sizeof(uint32_t));
+                        directGxM5LineZero[line] = true;
+                        lineCacheValid[line] = false;
+                        fbGen++;
+                        fbStripGen[line >> 2]++;
+                    }
+                    if (dispCnt & BIT(10)) { internalX[0] += bgPB[0]; internalY[0] += bgPD[0]; }
+                    if (dispCnt & BIT(11)) { internalX[1] += bgPB[1]; internalY[1] += bgPD[1]; }
+                    return;
+                }
+                memset(priorities[0], 4, sizeof(priorities[0]));
+                blendBitsNeeded = false;
+                objWinAllOn = true;
+                drawObjects<0>(line, false);
+                objWinAllOn = false;
+                blendBitsNeeded = true;
+                if (!m5NoT2 && objDrewSemi) {
+                    backfillDirectGxM5(line, false);
+                } else {
+                    const int oMin = objMinX, oMax = objMaxX;
+                    bool prioConflict = false;
+                    const int8_t *const p0 = priorities[0];
+                    const int8_t minP = directGxM5MinBgPrio;
+                    for (int i = oMin; i < oMax; i++) {
+                        if (p0[i] < 4 && p0[i] >= minP) { prioConflict = true; break; }
+                    }
+                    if (prioConflict) {
+                        backfillDirectGxM5(line, true);
+                    } else {
+                        uint32_t *const dst = &framebuffer[line * 256];
+                        if (oMin >= oMax) {
+                            if (!directGxM5LineZero[line]) {
+                                memset(dst, 0, 256 * sizeof(uint32_t));
+                                directGxM5LineZero[line] = true;
+                                lineCacheValid[line] = false;
+                                fbGen++;
+                                fbStripGen[line >> 2]++;
+                            }
+                        } else {
+                            if (!directGxM5LineZero[line]) {
+                                if (oMin > 0) memset(dst, 0, (size_t)oMin * sizeof(uint32_t));
+                                if (oMax < 256) memset(dst + oMax, 0, (size_t)(256 - oMax) * sizeof(uint32_t));
+                            }
+                            const uint32_t *const l0 = layers[0];
+                            for (int i = oMin; i < oMax; i++) {
+                                dst[i] = (p0[i] < 4) ? (BIT(31) | rgb5ToRgb6(l0[i])) : 0u;
+                            }
+                            directGxM5LineZero[line] = false;
+                            lineCacheValid[line] = false;
+                            fbGen++;
+                            fbStripGen[line >> 2]++;
+                        }
+                        if (dispCnt & BIT(10)) { internalX[0] += bgPB[0]; internalY[0] += bgPD[0]; }
+                        if (dispCnt & BIT(11)) { internalX[1] += bgPB[1]; internalY[1] += bgPD[1]; }
+                        return;
+                    }
+                }
+            }
+        }
+    }
+#endif
 
     // Tier 1: Full-scanline dirty cache for static Mode 0 and Mode 5 non-3D lines without windows.
     bool saveLineCache = false;

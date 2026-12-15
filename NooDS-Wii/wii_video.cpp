@@ -729,6 +729,13 @@ void Wii_VideoSetDirect3D(const void* tex3d, uint32_t texGen, int screenIdx, uin
     s_d3dOpaque = opaque3d;
 }
 extern uint32_t g_gxDirect3DStats[4];
+extern uint32_t g_gxDirectM5Stats[5];
+static WiiDirectM5Info s_dm5 = { {}, -1, 0 };
+static GXTexObj s_dm5TexObj[2];
+void Wii_VideoSetDirectM5(const WiiDirectM5Info* info) {
+    if (info && (info->screenIdx == 0 || info->screenIdx == 1)) s_dm5 = *info;
+    else s_dm5.screenIdx = -1;
+}
 
 void Wii_VideoRender(const uint32_t* srcTop, const uint32_t* srcBottom,
                      bool gbaMode, bool uploadTextures) {
@@ -741,14 +748,19 @@ void Wii_VideoRender(const uint32_t* srcTop, const uint32_t* srcBottom,
     static const void *s_lastTop = nullptr;
     static int s_lastD3DScreen = -1;
     static uint32_t s_lastD3DGen = 0;
+    static int s_lastDM5Screen = -1;
+    static uint32_t s_lastDM5Gen = 0;
     const bool useDirect3D = s_preTiled && !gbaMode && srcTop && srcBottom && s_d3dTex && (s_d3dScreen == 0 || s_d3dScreen == 1);
+    const bool useDirectM5 = s_preTiled && !gbaMode && srcTop && srcBottom && (s_dm5.screenIdx == 0 || s_dm5.screenIdx == 1);
+    const uint32_t dm5Gen = s_dm5.layers[0].texGen ^ (s_dm5.layers[1].texGen << 16);
 
     // v1.112: the emulator thread already produced the two textures; just point at them.
     if (s_preTiled && !gbaMode && srcTop && srcBottom) {
-        const u8 topFmt = (useDirect3D && s_d3dScreen == 0) ? GX_TF_RGB5A3 : GX_TF_RGB565;
-        const u8 botFmt = (useDirect3D && s_d3dScreen == 1) ? GX_TF_RGB5A3 : GX_TF_RGB565;
+        const u8 topFmt = ((useDirect3D && s_d3dScreen == 0) || (useDirectM5 && s_dm5.screenIdx == 0)) ? GX_TF_RGB5A3 : GX_TF_RGB565;
+        const u8 botFmt = ((useDirect3D && s_d3dScreen == 1) || (useDirectM5 && s_dm5.screenIdx == 1)) ? GX_TF_RGB5A3 : GX_TF_RGB565;
         if (uploadTextures || !s_lastPreTiled || srcTop != s_lastTop || filterMode != s_lastFilterMode ||
-            (useDirect3D ? s_d3dScreen : -1) != s_lastD3DScreen || (useDirect3D && (s_d3dTexGen ^ (s_d3dBehindGen << 16)) != s_lastD3DGen)) {
+            (useDirect3D ? s_d3dScreen : -1) != s_lastD3DScreen || (useDirect3D && (s_d3dTexGen ^ (s_d3dBehindGen << 16)) != s_lastD3DGen) ||
+            (useDirectM5 ? s_dm5.screenIdx : -1) != s_lastDM5Screen || (useDirectM5 && dm5Gen != s_lastDM5Gen)) {
             GX_InitTexObj(&wiiVid.texObjTop, (void*)srcTop, scrW, scrH, topFmt, GX_CLAMP, GX_CLAMP, GX_FALSE);
             GX_InitTexObjFilterMode(&wiiVid.texObjTop, filterMode, filterMode);
             GX_InitTexObj(&wiiVid.texObjBottom, (void*)srcBottom, scrW, scrH, botFmt, GX_CLAMP, GX_CLAMP, GX_FALSE);
@@ -762,9 +774,22 @@ void Wii_VideoRender(const uint32_t* srcTop, const uint32_t* srcBottom,
                 }
                 s_lastD3DGen = s_d3dTexGen ^ (s_d3dBehindGen << 16);
             }
+            if (useDirectM5) {
+                for (int k = 0; k < 2; k++) {
+                    if (s_dm5.layers[k].tex) {
+                        const u8 wrapMode = s_dm5.layers[k].wrap ? GX_REPEAT : GX_CLAMP;
+                        GX_InitTexObj(&s_dm5TexObj[k], (void*)s_dm5.layers[k].tex,
+                                      s_dm5.layers[k].width, s_dm5.layers[k].height,
+                                      GX_TF_RGB5A3, wrapMode, wrapMode, GX_FALSE);
+                        GX_InitTexObjFilterMode(&s_dm5TexObj[k], GX_NEAR, GX_NEAR);
+                    }
+                }
+                s_lastDM5Gen = dm5Gen;
+            }
             GX_InvalidateTexAll();
             s_lastTop = srcTop;
             s_lastD3DScreen = useDirect3D ? s_d3dScreen : -1;
+            s_lastDM5Screen = useDirectM5 ? s_dm5.screenIdx : -1;
         }
         s_lastPreTiled = true;
         s_lastFilterMode = filterMode;
@@ -863,15 +888,127 @@ void Wii_VideoRender(const uint32_t* srcTop, const uint32_t* srcBottom,
         DrawScreenQuad(overlayTex, x1, y1, x2, y2, true);
         GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
     };
+    auto drawDirectM5Screen = [&](GXTexObj *overlayTex, f32 x1, f32 y1, f32 x2, f32 y2) {
+        ++g_gxDirectM5Stats[3];
+        // 1. Solid backdrop quad
+        const u8 br = (u8)(((s_dm5.backdropRgb6 & 0x3Fu) * 255u) / 63u);
+        const u8 bg = (u8)((((s_dm5.backdropRgb6 >> 6) & 0x3Fu) * 255u) / 63u);
+        const u8 bb = (u8)((((s_dm5.backdropRgb6 >> 12) & 0x3Fu) * 255u) / 63u);
+        GX_SetNumChans(1);
+        GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_REG, GX_SRC_VTX, GX_LIGHTNULL, GX_DF_NONE, GX_AF_NONE);
+        GX_SetNumTexGens(0);
+        GX_SetNumTevStages(1);
+        GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+        GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+        GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+        GX_Begin(GX_QUADS, GX_VTXFMT0, 4);
+            GX_Position3f32(x1, y1, 0.0f); GX_Color4u8(br, bg, bb, 0xFF); GX_TexCoord2f32(0.0f, 0.0f);
+            GX_Position3f32(x2, y1, 0.0f); GX_Color4u8(br, bg, bb, 0xFF); GX_TexCoord2f32(1.0f, 0.0f);
+            GX_Position3f32(x2, y2, 0.0f); GX_Color4u8(br, bg, bb, 0xFF); GX_TexCoord2f32(1.0f, 1.0f);
+            GX_Position3f32(x1, y2, 0.0f); GX_Color4u8(br, bg, bb, 0xFF); GX_TexCoord2f32(0.0f, 1.0f);
+        GX_End();
+
+        // 2. Affine BG2 / BG3 layers back-to-front
+        int order[2];
+        if (s_dm5.layers[1].prio >= s_dm5.layers[0].prio) { order[0] = 1; order[1] = 0; }
+        else { order[0] = 0; order[1] = 1; }
+
+        struct M5Vert { f32 cx, cy, u, v; };
+        auto clipPlane = [](const M5Vert *in, int nIn, M5Vert *out, auto eval) -> int {
+            if (nIn < 3) return 0;
+            int nOut = 0;
+            M5Vert prev = in[nIn - 1];
+            f32 prevD = eval(prev);
+            for (int i = 0; i < nIn; i++) {
+                const M5Vert cur = in[i];
+                const f32 curD = eval(cur);
+                if (curD >= 0.0f) {
+                    if (prevD < 0.0f) {
+                        const f32 t = prevD / (prevD - curD);
+                        out[nOut++] = { prev.cx + t * (cur.cx - prev.cx), prev.cy + t * (cur.cy - prev.cy),
+                                        prev.u  + t * (cur.u  - prev.u),  prev.v  + t * (cur.v  - prev.v) };
+                    }
+                    out[nOut++] = cur;
+                } else if (prevD >= 0.0f) {
+                    const f32 t = prevD / (prevD - curD);
+                    out[nOut++] = { prev.cx + t * (cur.cx - prev.cx), prev.cy + t * (cur.cy - prev.cy),
+                                    prev.u  + t * (cur.u  - prev.u),  prev.v  + t * (cur.v  - prev.v) };
+                }
+                prev = cur;
+                prevD = curD;
+            }
+            return nOut;
+        };
+
+        GX_SetAlphaCompare(GX_GREATER, 0, GX_AOP_AND, GX_ALWAYS, 0);
+        GX_SetNumTexGens(1);
+        GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
+        GX_SetNumTevStages(1);
+        GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
+        GX_SetTevOp(GX_TEVSTAGE0, GX_REPLACE);
+        GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+
+        for (int oi = 0; oi < 2; oi++) {
+            const int k = order[oi];
+            const WiiDirectM5Layer &L = s_dm5.layers[k];
+            if (!L.tex || !L.width || !L.height) continue;
+
+            const f32 inv256 = 1.0f / 256.0f;
+            const f32 pa = (f32)L.pa, pb = (f32)L.pb, pc = (f32)L.pc, pd = (f32)L.pd;
+            const f32 sx = (f32)L.startX + 0.5f;
+            const f32 sy = (f32)L.startY + 0.5f;
+            auto makeV = [&](f32 cx, f32 cy) -> M5Vert {
+                return { cx, cy,
+                         (sx + (cx - 0.5f) * pa + (cy - 0.5f) * pb) * inv256,
+                         (sy + (cx - 0.5f) * pc + (cy - 0.5f) * pd) * inv256 };
+            };
+            M5Vert bufA[12], bufB[12];
+            bufA[0] = makeV(0.0f,   0.0f);
+            bufA[1] = makeV(256.0f, 0.0f);
+            bufA[2] = makeV(256.0f, 192.0f);
+            bufA[3] = makeV(0.0f,   192.0f);
+            int n = 4;
+            const M5Vert *verts = bufA;
+            if (!L.wrap) {
+                const f32 fW = (f32)L.width, fH = (f32)L.height;
+                n = clipPlane(bufA, n, bufB, [](const M5Vert &v) { return v.u; });
+                n = clipPlane(bufB, n, bufA, [fW](const M5Vert &v) { return fW - v.u; });
+                n = clipPlane(bufA, n, bufB, [](const M5Vert &v) { return v.v; });
+                n = clipPlane(bufB, n, bufA, [fH](const M5Vert &v) { return fH - v.v; });
+            }
+            if (n < 3) continue;
+
+            GX_LoadTexObj(&s_dm5TexObj[k], GX_TEXMAP0);
+            const f32 invW = 1.0f / (f32)L.width;
+            const f32 invH = 1.0f / (f32)L.height;
+            const f32 sxScale = (x2 - x1) * (1.0f / 256.0f);
+            const f32 syScale = (y2 - y1) * (1.0f / 192.0f);
+            GX_Begin(GX_TRIANGLEFAN, GX_VTXFMT0, (u16)n);
+            for (int i = 0; i < n; i++) {
+                GX_Position3f32(x1 + verts[i].cx * sxScale, y1 + verts[i].cy * syScale, 0.0f);
+                GX_Color4u8(0xFF, 0xFF, 0xFF, 0xFF);
+                GX_TexCoord2f32(verts[i].u * invW, verts[i].v * invH);
+            }
+            GX_End();
+        }
+
+        // 3. Front OBJ RGB5A3 overlay
+        DrawScreenQuad(overlayTex, x1, y1, x2, y2, true);
+        GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
+    };
     if (rects.topVis) {
         if (useDirect3D && s_d3dScreen == 0)
             drawDirect3DScreen(&wiiVid.texObjTop, rects.topX1, rects.topY1, rects.topX2, rects.topY2);
+        else if (useDirectM5 && s_dm5.screenIdx == 0)
+            drawDirectM5Screen(&wiiVid.texObjTop, rects.topX1, rects.topY1, rects.topX2, rects.topY2);
         else
             DrawScreenQuad(&wiiVid.texObjTop, rects.topX1, rects.topY1, rects.topX2, rects.topY2, false);
     }
     if (!gbaMode && rects.botVis) {
         if (useDirect3D && s_d3dScreen == 1)
             drawDirect3DScreen(&wiiVid.texObjBottom, rects.botX1, rects.botY1, rects.botX2, rects.botY2);
+        else if (useDirectM5 && s_dm5.screenIdx == 1)
+            drawDirectM5Screen(&wiiVid.texObjBottom, rects.botX1, rects.botY1, rects.botX2, rects.botY2);
         else
             DrawScreenQuad(&wiiVid.texObjBottom, rects.botX1, rects.botY1, rects.botX2, rects.botY2, false);
     }
