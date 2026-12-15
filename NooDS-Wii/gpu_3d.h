@@ -336,6 +336,7 @@ private:
     int32_t fastDiffR = 0, fastDiffG = 0, fastDiffB = 0;
     int32_t fastBaseR = 0, fastBaseG = 0, fastBaseB = 0;
     uint32_t fastBaseColor = 0;
+    uint32_t fastBaseRgb8 = 0;
     void rebuildLightCache();
     __attribute__((noinline)) void normalCmdSlow(uint32_t param);
 
@@ -362,10 +363,13 @@ private:
     uint16_t hwPosCur = 0;
     uint8_t hwProjCur = 0;
     uint8_t hwVpCur = 0;
-    uint32_t hwLastColor = 0xFFFFFFFFu;
-    uint32_t hwLastRgb8 = 0;
+    uint32_t hwCurRgb8 = 0;
+    uint32_t hwCurRgba = 0xFFu;
+    uint32_t hwCurST = 0;
+    HwBatch *hwCurBatch = nullptr;
     uint8_t hwBatchAlpha8 = 0xFF;
     uint8_t hwFallbackNextFrames = 0;
+    uint8_t hwFastVtx = 0;
     bool hwTnlActive = false;
     bool hwTnlFailed = false;
     bool hwBatchOpen = false;
@@ -381,7 +385,7 @@ private:
     bool snapshotHwPos();
     bool snapshotHwProj();
     bool snapshotHwVp();
-    void addVertexHw();
+    __attribute__((noinline)) void addVertexHw();
 #endif
 
     static uint32_t rgb5ToRgb6(uint16_t color);
