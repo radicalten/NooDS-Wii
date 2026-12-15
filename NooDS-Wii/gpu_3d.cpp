@@ -750,18 +750,25 @@ void Gpu3D::processVertices(bool skipZ) {
 #if NOODS_GX_HW_TNL
 void Gpu3D::initHwTnlBuffers() {
     if (hwVerts1) return;
-    hwVerts1   = (HwVertex*)Noods_MEM2_Alloc(HW_MAX_VERTS * sizeof(HwVertex));
-    hwVerts2   = (HwVertex*)Noods_MEM2_Alloc(HW_MAX_VERTS * sizeof(HwVertex));
-    hwBatches1 = (HwBatch*)Noods_MEM2_Alloc(HW_MAX_BATCHES * sizeof(HwBatch));
-    hwBatches2 = (HwBatch*)Noods_MEM2_Alloc(HW_MAX_BATCHES * sizeof(HwBatch));
+    static_assert(HW_MAX_VERTS * sizeof(HwVertex) <= sizeof(vertices1), "hwVerts exceeds vertices1");
+    static_assert(HW_MAX_BATCHES * sizeof(HwBatch) <= sizeof(polygons1), "hwBatches exceeds polygons1");
+    // Alias HW T&L vertex and batch buffers directly onto vertices1/2 and polygons1/2
+    // so HW T&L adds only ~201 KiB of MEM2 (matrices + viewports) and never starves
+    // runtime save/heap allocations on large 256 MiB ROMs like Pokemon Black.
+    hwVerts1   = reinterpret_cast<HwVertex*>(vertices1);
+    hwVerts2   = reinterpret_cast<HwVertex*>(vertices2);
+    hwBatches1 = reinterpret_cast<HwBatch*>(polygons1);
+    hwBatches2 = reinterpret_cast<HwBatch*>(polygons2);
     hwPosMtx1  = (HwPosMtx*)Noods_MEM2_Alloc(HW_MAX_POS_MTX * sizeof(HwPosMtx));
     hwPosMtx2  = (HwPosMtx*)Noods_MEM2_Alloc(HW_MAX_POS_MTX * sizeof(HwPosMtx));
     hwProjMtx1 = (HwProjMtx*)Noods_MEM2_Alloc(HW_MAX_PROJ_MTX * sizeof(HwProjMtx));
     hwProjMtx2 = (HwProjMtx*)Noods_MEM2_Alloc(HW_MAX_PROJ_MTX * sizeof(HwProjMtx));
     hwVp1      = (HwViewport*)Noods_MEM2_Alloc(HW_MAX_VIEWPORTS * sizeof(HwViewport));
     hwVp2      = (HwViewport*)Noods_MEM2_Alloc(HW_MAX_VIEWPORTS * sizeof(HwViewport));
-    hwVertsIn = hwVerts1;     hwVertsOut = hwVerts2;
-    hwBatchesIn = hwBatches1; hwBatchesOut = hwBatches2;
+    hwVertsIn   = reinterpret_cast<HwVertex*>(verticesIn);
+    hwVertsOut  = reinterpret_cast<HwVertex*>(verticesOut);
+    hwBatchesIn = reinterpret_cast<HwBatch*>(polygonsIn);
+    hwBatchesOut= reinterpret_cast<HwBatch*>(polygonsOut);
     hwPosMtxIn = hwPosMtx1;   hwPosMtxOut = hwPosMtx2;
     hwProjMtxIn = hwProjMtx1; hwProjMtxOut = hwProjMtx2;
     hwVpIn = hwVp1;           hwVpOut = hwVp2;
@@ -1052,8 +1059,12 @@ void Gpu3D::swapBuffers() {
         if (hwBatchOpen && hwBatchCountIn > 0 && hwBatchesIn[hwBatchCountIn - 1].vertCount == 0)
             hwBatchCountIn--;
         if (!hwTnlFailed) {
-            SWAP(hwVertsOut, hwVertsIn);
-            SWAP(hwBatchesOut, hwBatchesIn);
+            SWAP(verticesOut, verticesIn);
+            SWAP(polygonsOut, polygonsIn);
+            hwVertsIn   = reinterpret_cast<HwVertex*>(verticesIn);
+            hwVertsOut  = reinterpret_cast<HwVertex*>(verticesOut);
+            hwBatchesIn = reinterpret_cast<HwBatch*>(polygonsIn);
+            hwBatchesOut= reinterpret_cast<HwBatch*>(polygonsOut);
             SWAP(hwPosMtxOut, hwPosMtxIn);
             SWAP(hwProjMtxOut, hwProjMtxIn);
             SWAP(hwVpOut, hwVpIn);
@@ -1139,6 +1150,12 @@ void Gpu3D::swapBuffers() {
     polygonCountOut = polygonCountIn;
     polygonCountIn = 0;
 #if NOODS_GX_HW_TNL
+    if (hwVerts1) {
+        hwVertsIn   = reinterpret_cast<HwVertex*>(verticesIn);
+        hwVertsOut  = reinterpret_cast<HwVertex*>(verticesOut);
+        hwBatchesIn = reinterpret_cast<HwBatch*>(polygonsIn);
+        hwBatchesOut= reinterpret_cast<HwBatch*>(polygonsOut);
+    }
     resetHwTnlFrame();
 #endif
 
