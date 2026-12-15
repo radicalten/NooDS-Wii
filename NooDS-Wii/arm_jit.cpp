@@ -3990,16 +3990,13 @@ void ArmPpcJit::emitLinkStub(Interpreter *cpu, bool thumb) {
     *p++ = cmpw(0, R9, R11); fail(0);
     *p++ = lhz(R11, R8, 26);                 // prefixCycles | loopCycles << 8
     uint32_t *bLoopSlow = nullptr;
-    uint32_t *bMpuSlow = nullptr;
-    uint32_t *mpuOkTarget = nullptr;
     if (kind == 0 || kind == 2) {
-        *p++ = andi_rc(R0, R11, 0xFF);
-        if (shift) *p++ = slwi(R0, R0, shift);
-        *p++ = add(R9, R12, R0);
+        *p++ = cmplwi(0, R11, 255);
+        bLoopSlow = p++;                     // bgt loopSlow (out of line, loopCycles != 0)
+        if (shift) *p++ = slwi(R11, R11, shift);
+        *p++ = add(R9, R12, R11);
         *p++ = cmplw(0, R9, R5); fail(3);    // prefix must fit before linkLimit
-        *p++ = srwi(R11, R11, 8, true);      // R11 = loopCycles, CR0 = (loopCycles == 0)
         *p++ = li(R30, 1);
-        bLoopSlow = p++;                     // bne loopSlow (out of line)
     } else {
         *p++ = cmplwi(0, R11, 255); fail(2); // GBA/lockstep: loop blocks use dispatcher
         if (shift) *p++ = slwi(R11, R11, shift);
@@ -4008,21 +4005,7 @@ void ArmPpcJit::emitLinkStub(Interpreter *cpu, bool thumb) {
         *p++ = li(R30, 1);
     }
     uint32_t *loopOkTarget = p;
-    if (!arm7) {
-        *p++ = lis(R9, hi(&core->cp15.execOkPrivPage));
-        *p++ = lwz(R9, R9, lo(&core->cp15.execOkPrivPage));
-        *p++ = srwi(R0, R10, 12);
-        *p++ = cmpw(0, R9, R0);
-        bMpuSlow = p++;                      // bne mpuSlow (out of line)
-#if NOODS_JIT_PINNED
-        *p++ = andi_rc(R9, PINNED_CPSR_PPC, 0x1F);
-#else
-        *p++ = lwz(R9, R31, (int16_t)offsetof(Interpreter, cpsr));
-        *p++ = andi_rc(R9, R9, 0x1F);
-#endif
-        *p++ = cmpwi(0, R9, 0x10); fail(1);  // user mode: dispatcher takes its slow path
-    }
-    mpuOkTarget = p;
+
     // Every test passed: commit and enter the target block.
     *p++ = lis(R9, hi(&core->globalCycles));
     *p++ = stw(R12, R9, lo(&core->globalCycles));
@@ -4037,7 +4020,13 @@ void ArmPpcJit::emitLinkStub(Interpreter *cpu, bool thumb) {
     *p++ = mtctr(R12);
     *p++ = bctr();
     if (bLoopSlow) {
-        *bLoopSlow = bne((int16_t)((p - bLoopSlow) * 4));
+        *bLoopSlow = bgt((int16_t)((p - bLoopSlow) * 4));
+        *p++ = andi_rc(R0, R11, 0xFF);
+        if (shift) *p++ = slwi(R0, R0, shift);
+        *p++ = add(R9, R12, R0);
+        *p++ = cmplw(0, R9, R5); fail(3);
+        *p++ = srwi(R11, R11, 8);
+        *p++ = li(R30, 1);
         *p++ = cmplwi(0, R11, 2);
         uint32_t *bSmallLoop = p++;          // blt fail (loopCyc < 2 -> dispatcher)
         fails[nf] = bSmallLoop; failKind[nf++] = 4; // 4 = blt
@@ -4062,43 +4051,7 @@ void ArmPpcJit::emitLinkStub(Interpreter *cpu, bool thumb) {
         *p++ = li(R30, 4096);
         *p++ = b((int32_t)((loopOkTarget - p) * 4));
     }
-    if (bMpuSlow) {
-        *bMpuSlow = bne((int16_t)((p - bMpuSlow) * 4));
-        *p++ = lis(R9, hi(&core->cp15.mpuRestricted));
-        *p++ = lbz(R9, R9, lo(&core->cp15.mpuRestricted));
-        *p++ = cmpwi(0, R9, 0);
-        *p++ = beq((int16_t)((mpuOkTarget - p) * 4));
-        *p++ = lis(R9, hi(&core->cp15.mpuFastPriv));
-        *p++ = lbz(R9, R9, lo(&core->cp15.mpuFastPriv));
-        *p++ = cmpwi(0, R9, 0); fail(1);
-#if NOODS_JIT_PINNED
-        *p++ = andi_rc(R9, PINNED_CPSR_PPC, 0x1F);
-#else
-        *p++ = lwz(R9, R31, (int16_t)offsetof(Interpreter, cpsr));
-        *p++ = andi_rc(R9, R9, 0x1F);
-#endif
-        *p++ = cmpwi(0, R9, 0x10); fail(1);
-        *p++ = lis(R6, hi(&core->cp15.pageGen));
-        *p++ = lwz(R6, R6, lo(&core->cp15.pageGen));
-        *p++ = cmpwi(0, R6, 0); fail(1);
-        *p++ = slwi(R7, R0, 1);
-        *p++ = lhzx(R6, R6, R7);
-        *p++ = lis(R7, hi(&core->cp15.mpuGen));
-        *p++ = lhz(R7, R7, lo(&core->cp15.mpuGen));
-        *p++ = cmpw(0, R6, R7); fail(0);
-        *p++ = lis(R6, hi(&core->cp15.pagePerm));
-        *p++ = lwz(R6, R6, lo(&core->cp15.pagePerm));
-        *p++ = lbzx(R6, R6, R0);
-        *p++ = andi_rc(R6, R6, 0x04); fail(1);
-        *p++ = lis(R6, hi(&core->cp15.execOkPage));
-        *p++ = stw(R0, R6, lo(&core->cp15.execOkPage));
-        *p++ = li(R7, 1);
-        *p++ = lis(R6, hi(&core->cp15.execOkPriv));
-        *p++ = stw(R7, R6, lo(&core->cp15.execOkPriv));
-        *p++ = lis(R6, hi(&core->cp15.execOkPrivPage));
-        *p++ = stw(R0, R6, lo(&core->cp15.execOkPrivPage));
-        *p++ = b((int32_t)((mpuOkTarget - p) * 4));
-    }
+
     {
         *bWay1 = bne((int16_t)((p - bWay1) * 4));
         const uint32_t tblBase = (uint32_t)(uintptr_t)(arm7 ? blockTable[1] : (kind == 0 ? blockTable[2] : blockTable[0]));
@@ -4264,30 +4217,21 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
     *p++ = lwz(R0, R8, 20);
     *p++ = cmpw(0, R0, R10); fail(0);
     *p++ = lhz(R11, R8, 26);
-    *p++ = andi_rc(R0, R11, 0xFF);
-    *p++ = add(R10, R28, R0);
-    *p++ = cmplw(0, R10, R29); fail(3);
-    *p++ = srwi(R11, R11, 8, true);
-    *p++ = li(R30, 1);
+    *p++ = cmplwi(0, R11, 255);
     uint32_t *const bLoop9 = p++;
+    *p++ = add(R10, R28, R11);
+    *p++ = cmplw(0, R10, R29); fail(3);
+    *p++ = li(R30, 1);
     uint32_t *const loopOk9 = p;
 
-    // 4. Single-load MPU execute permission check (out-of-line slow path on page change or !mpuRestricted)
-    *p++ = lis(R10, hi(&core->cp15.execOkPrivPage));
-    *p++ = lwz(R10, R10, lo(&core->cp15.execOkPrivPage));
-    *p++ = srwi(R0, R5, 12);
-    *p++ = cmpw(0, R10, R0);
-    uint32_t *const bMpuSlow9 = p++;
-    *p++ = andi_rc(R10, R9, 0x1F);
-    *p++ = cmpwi(0, R10, 0x10); fail(1);
-    uint32_t *const mpuOk9 = p;
+
 
     // 5. Commit and jump directly to target block!
     *p++ = lis(R7, hi(&core->globalCycles));
     *p++ = stw(R28, R7, lo(&core->globalCycles));
     *p++ = stw(R28, R31, (int16_t)offsetof(Interpreter, cycles));
-    *p++ = lwz(R5, R31, offR15);
-    *p++ = add(R5, R5, R12);
+    *p++ = slwi(R0, R12, 1);
+    *p++ = add(R5, R5, R0);
     *p++ = stw(R5, R31, offR15);
     *p++ = add(R4, R4, R12);
     *p++ = stw(R4, R31, offPcDat);
@@ -4297,7 +4241,12 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
     *p++ = mtctr(R12);
     *p++ = bctr();
 
-    *bLoop9 = bne((int16_t)((p - bLoop9) * 4));
+    *bLoop9 = bgt((int16_t)((p - bLoop9) * 4));
+    *p++ = andi_rc(R0, R11, 0xFF);
+    *p++ = add(R10, R28, R0);
+    *p++ = cmplw(0, R10, R29); fail(3);
+    *p++ = srwi(R11, R11, 8);
+    *p++ = li(R30, 1);
     *p++ = cmplwi(0, R11, 2); fail(4);
     *p++ = subf(R10, R28, R29);
     *p++ = cmplwi(0, R10, 1);
@@ -4316,36 +4265,7 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
     *p++ = li(R30, 4096);
     *p++ = b((int32_t)((loopOk9 - p) * 4));
 
-    *bMpuSlow9 = bne((int16_t)((p - bMpuSlow9) * 4));
-    *p++ = lis(R10, hi(&core->cp15.mpuRestricted));
-    *p++ = lbz(R10, R10, lo(&core->cp15.mpuRestricted));
-    *p++ = cmpwi(0, R10, 0);
-    *p++ = beq((int16_t)((mpuOk9 - p) * 4));
-    *p++ = lis(R10, hi(&core->cp15.mpuFastPriv));
-    *p++ = lbz(R10, R10, lo(&core->cp15.mpuFastPriv));
-    *p++ = cmpwi(0, R10, 0); fail(1);
-    *p++ = andi_rc(R10, R9, 0x1F);
-    *p++ = cmpwi(0, R10, 0x10); fail(1);
-    *p++ = lis(R6, hi(&core->cp15.pageGen));
-    *p++ = lwz(R6, R6, lo(&core->cp15.pageGen));
-    *p++ = cmpwi(0, R6, 0); fail(1);
-    *p++ = slwi(R7, R0, 1);
-    *p++ = lhzx(R6, R6, R7);
-    *p++ = lis(R7, hi(&core->cp15.mpuGen));
-    *p++ = lhz(R7, R7, lo(&core->cp15.mpuGen));
-    *p++ = cmpw(0, R6, R7); fail(0);
-    *p++ = lis(R6, hi(&core->cp15.pagePerm));
-    *p++ = lwz(R6, R6, lo(&core->cp15.pagePerm));
-    *p++ = lbzx(R6, R6, R0);
-    *p++ = andi_rc(R6, R6, 0x04); fail(1);
-    *p++ = lis(R6, hi(&core->cp15.execOkPage));
-    *p++ = stw(R0, R6, lo(&core->cp15.execOkPage));
-    *p++ = li(R7, 1);
-    *p++ = lis(R6, hi(&core->cp15.execOkPriv));
-    *p++ = stw(R7, R6, lo(&core->cp15.execOkPriv));
-    *p++ = lis(R6, hi(&core->cp15.execOkPrivPage));
-    *p++ = stw(R0, R6, lo(&core->cp15.execOkPrivPage));
-    *p++ = b((int32_t)((mpuOk9 - p) * 4));
+
 
     for (int i = 0; i < nf; i++) {
         const int16_t d = (int16_t)((p - fails[i]) * 4);
@@ -4431,20 +4351,19 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
     *p++ = lwz(R0, R8, 20);
     *p++ = cmpw(0, R0, R10); fail7(0);
     *p++ = lhz(R11, R8, 26);
-    *p++ = andi_rc(R0, R11, 0xFF);
-    *p++ = slwi(R0, R0, 1);
+    *p++ = cmplwi(0, R11, 255);
+    uint32_t *const bLoop7 = p++;
+    *p++ = slwi(R0, R11, 1);
     *p++ = add(R10, R28, R0);
     *p++ = cmplw(0, R10, R29); fail7(3);
-    *p++ = srwi(R11, R11, 8, true);
     *p++ = li(R30, 1);
-    uint32_t *const bLoop7 = p++;
     uint32_t *const loopOk7 = p;
 
     *p++ = lis(R7, hi(&core->globalCycles));
     *p++ = stw(R28, R7, lo(&core->globalCycles));
     *p++ = stw(R28, R31, (int16_t)offsetof(Interpreter, cycles));
-    *p++ = lwz(R5, R31, offR15);
-    *p++ = add(R5, R5, R12);
+    *p++ = slwi(R0, R12, 1);
+    *p++ = add(R5, R5, R0);
     *p++ = stw(R5, R31, offR15);
     *p++ = add(R4, R4, R12);
     *p++ = stw(R4, R31, offPcDat);
@@ -4454,7 +4373,13 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
     *p++ = mtctr(R12);
     *p++ = bctr();
 
-    *bLoop7 = bne((int16_t)((p - bLoop7) * 4));
+    *bLoop7 = bgt((int16_t)((p - bLoop7) * 4));
+    *p++ = andi_rc(R0, R11, 0xFF);
+    *p++ = slwi(R0, R0, 1);
+    *p++ = add(R10, R28, R0);
+    *p++ = cmplw(0, R10, R29); fail7(3);
+    *p++ = srwi(R11, R11, 8);
+    *p++ = li(R30, 1);
     *p++ = cmplwi(0, R11, 2); fail7(4);
     *p++ = subf(R10, R28, R29);
     *p++ = addi(R10, R10, 1);
@@ -9863,6 +9788,21 @@ int ArmPpcJit::executeThumb(Interpreter *cpu, uint32_t opcode, uint32_t remIndep
     PROF_MARK(1);
     return jit_enter(entry.code, cpu, 1u);
 #endif
+}
+
+void ArmPpcJit::invalidateMpuExec() {
+    if (!initialized) return;
+    for (size_t w = 0; w < PAGE_EPOCH_SIZE / 32; ++w) {
+        uint32_t bits = pageHasBlockBits[0][w];
+        if (!bits) continue;
+        pageHasBlockBits[0][w] = 0;
+        while (bits) {
+            unsigned b = (unsigned)__builtin_ctz(bits);
+            bits &= bits - 1u;
+            size_t p = (w << 5) | b;
+            if (++pageEpoch[0][p] == 0) pageEpoch[0][p] = 1;
+        }
+    }
 }
 
 void ArmPpcJit::invalidateAddr(bool arm7, uint32_t addr) {

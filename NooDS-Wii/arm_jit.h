@@ -473,6 +473,7 @@ public:
     static void invalidateAddr(bool arm7, uint32_t addr);
     static void invalidateRange(bool arm7, uint32_t startAddr, uint32_t endAddr);
     static void invalidateMapRange(bool arm7, uint32_t startAddr, uint32_t endAddr);
+    static void invalidateMpuExec();
     static void invalidateSharedAddr(uint32_t addr);
     static void invalidateCpu(bool arm7);
     static void invalidateAll();

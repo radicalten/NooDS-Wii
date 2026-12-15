@@ -19,6 +19,7 @@
 */
 
 #include "core.h"
+#include "arm_jit.h"
 #include <cstring>
 #if NOODS_MPU_CACHE_VERIFY
 uint32_t g_mpuPageCacheStats[3];
@@ -125,6 +126,9 @@ uint8_t Cp15::fillPagePermSlow(uint32_t page) {
 }
 
 void Cp15::updateMpuState() {
+#if NOODS_JIT
+    ArmPpcJit::invalidateMpuExec();
+#endif
     execOkPage = 0xFFFFFFFFu;
     execOkPrivPage = 0xFFFFFFFFu;
     if (++mpuGen == 0) {
