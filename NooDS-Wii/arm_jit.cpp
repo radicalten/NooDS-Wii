@@ -5099,7 +5099,10 @@ bool ArmPpcJit::emitPcDestLoadTerminatorArm(uint32_t *&p, Interpreter *cpu, uint
         emitReloadPinned(p);
         *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R1, JIT_LR_SAVE_OFF);
         *p++ = JitPpc::mtlr(JitPpc::R0);
-        emitReturn(prefixCycles, true);
+        // SUBS PC, LR, #4 restores CPSR from SPSR (may enter User mode / change MPU perms):
+        // exit cleanly to dispatcher instead of chaining through s_dynStub.
+        if (prefixCycles != 0) *p++ = JitPpc::addi(JitPpc::R3, JitPpc::R3, (int16_t)prefixCycles);
+        emitExitReturn(p, false);
         return true;
     } else if (isAddPcLsl) {
         emitLoadGuestReg(p, JitPpc::R8, (uint8_t)(opcode & 0xFu));
