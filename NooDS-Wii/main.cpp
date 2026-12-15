@@ -194,7 +194,17 @@ static const char* const s_frameskipNames[] = {
     "None", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "15", "20", "30"
 };
 static const char* const s_layoutNames[] = {
-    "Vertical", "Side-Side", "HybridTop", "HybridBot", "Scr1 Only", "Scr2 Only"
+    "Vertical", "Side-Side", "HybridTop", "HybridBot", "Scr1 Only", "Scr2 Only",
+    "Top+Corner", "Bot+Corner"
+};
+static const char* const s_rotateNames[] = {
+    "None", "Right", "Upside Down", "Left"
+};
+static const char* const s_cornerNames[] = {
+    "Bottom Right", "Bottom Left", "Top Right", "Top Left"
+};
+static const char* const s_cornerSizeNames[] = {
+    "0.50x", "0.75x", "1.00x"
 };
 static const char* const s_sizeNames[] = {
     "Auto", "0.50x", "0.75x", "1.00x", "1.25x", "1.50x", "1.75x", "2.00x", "2.50x", "Off"
@@ -216,7 +226,10 @@ static const SettingsEntry s_settingsTable[] = {
     { "Fast GBA Timing", &Settings::gbaFastTiming, 2, s_toggleNames, 2 },
     { "Audio Emulation", &Settings::emulateAudio, 2,  s_toggleNames, 2 },
     { "Skip Frames",     &Settings::frameskip,    Settings::FRAMESKIP_COUNT, s_frameskipNames, Settings::FRAMESKIP_COUNT },
-    { "Screen Layout",   &Settings::screenLayout, 6,  s_layoutNames, 6 },
+    { "Screen Layout",   &Settings::screenLayout, 8,  s_layoutNames, 8 },
+    { "Screen Rotation", &Settings::screenRotate, 4,  s_rotateNames, 4 },
+    { "Corner",          &Settings::cornerPos,    4,  s_cornerNames, 4 },
+    { "Corner Size",     &Settings::cornerSize,   3,  s_cornerSizeNames, 3 },
     { "Screen 1 Size",   &Settings::screen1Size,  10, s_sizeNames,   10 },
     { "Screen 2 Size",   &Settings::screen2Size,  10, s_sizeNames,   10 },
     { "Swap Screens",    &Settings::screenSwap,   2,  s_toggleNames, 2 },
@@ -556,6 +569,9 @@ static void InitializeSettings() {
     Settings::cheatsFolder = 1;
     Settings::screenFilter = 0;
     Settings::screenLayout = 0;
+    Settings::screenRotate = 0;
+    Settings::cornerPos    = 0;
+    Settings::cornerSize   = 1;
     Settings::screen1Size  = 0;
     Settings::screen2Size  = 0;
     Settings::screenSwap   = 0;
@@ -2230,15 +2246,12 @@ static void ScanWiiInputs() {
         int16_t touchY = 0;
 
         if (g_cursorShow) {
-            if (touchVis) {
+            // In a corner layout the upper screen can sit on top of the lower one; a press
+            // there lands on the upper screen, so it doesn't touch.
+            if (touchVis && !Wii_TouchOccluded(g_cursorX, g_cursorY)) {
                 bool inside = (g_cursorX >= dsLeft  && g_cursorX <= dsRight &&
                                g_cursorY >= dsTop   && g_cursorY <= dsBottom);
-                if (inside) {
-                    touchX = (int16_t)(((g_cursorX - dsLeft) /
-                                        (dsRight  - dsLeft)) * 256.0f);
-                    touchY = (int16_t)(((g_cursorY - dsTop)  /
-                                        (dsBottom - dsTop))  * 192.0f);
-                } else if (isTouching && Settings::stylusEdgeClamp) {
+                if (inside || (isTouching && Settings::stylusEdgeClamp)) {
                     // Clamp off-screen press to nearest edge (cyan square outside → touch at boundary)
                     float cx = g_cursorX;
                     if (cx < dsLeft)  cx = dsLeft;
@@ -2246,13 +2259,18 @@ static void ScanWiiInputs() {
                     float cy = g_cursorY;
                     if (cy < dsTop)    cy = dsTop;
                     else if (cy > dsBottom) cy = dsBottom;
-                    float fx = (cx - dsLeft) / (dsRight  - dsLeft) * 256.0f;
-                    float fy = (cy - dsTop)  / (dsBottom - dsTop)  * 192.0f;
+                    // Across and down the screen as drawn, turned back into the DS screen's own
+                    // directions when the screens are rotated.
+                    float su, sv;
+                    Wii_TouchToDS((cx - dsLeft) / (dsRight - dsLeft),
+                                  (cy - dsTop)  / (dsBottom - dsTop), &su, &sv);
+                    float fx = su * 256.0f;
+                    float fy = sv * 192.0f;
                     if (fx < 0.0f) fx = 0.0f; else if (fx > 255.0f) fx = 255.0f;
                     if (fy < 0.0f) fy = 0.0f; else if (fy > 191.0f) fy = 191.0f;
                     touchX = (int16_t)fx;
                     touchY = (int16_t)fy;
-                    // keep isTouching = true (clamped touch)
+                    // keep isTouching (a press outside is clamped to the edge)
                 } else {
                     isTouching = false;
                 }

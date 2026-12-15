@@ -348,7 +348,8 @@ void Wii_VideoInit() {
     GX_SetClipMode(GX_CLIP_ENABLE);
     GX_SetZMode(GX_FALSE, GX_ALWAYS, GX_FALSE);
 
-    guOrtho(perspective, 0, rmode->efbHeight, 0, rmode->fbWidth, 0, 300);
+    // Draw in a 640x480 space on every TV mode; the viewport maps it onto the EFB's lines.
+    guOrtho(perspective, 0, VIRTUAL_HEIGHT, 0, VIRTUAL_WIDTH, 0, 300);
     GX_LoadProjectionMtx(perspective, GX_ORTHOGRAPHIC);
 
     guMtxIdentity(modelView);
@@ -506,9 +507,18 @@ static void Wii_DebugOverlayFlush() {
     }
 }
 
+// Texture corners for the quad's top-left, top-right, bottom-right and bottom-left,
+// for each rotation (0 none, 1 a quarter turn clockwise, 2 half a turn, 3 a quarter turn back).
+static const f32 kRotTex[4][4][2] = {
+    { {0,0}, {1,0}, {1,1}, {0,1} },
+    { {0,1}, {0,0}, {1,0}, {1,1} },
+    { {1,1}, {0,1}, {0,0}, {1,0} },
+    { {1,0}, {1,1}, {0,1}, {0,0} },
+};
+
 static void DrawScreenQuad(GXTexObj* texObj,
                             f32 x1, f32 y1, f32 x2, f32 y2,
-                            bool isOverlay) {
+                            bool isOverlay, int rotation = 0) {
     GX_LoadTexObj(texObj, GX_TEXMAP0);
 
     GX_SetNumChans(1);
@@ -527,18 +537,62 @@ static void DrawScreenQuad(GXTexObj* texObj,
         GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
     }
 
+    const f32 (*t)[2] = kRotTex[rotation & 3];
     GX_Begin(GX_QUADS, GX_VTXFMT0, 4);
-        GX_Position3f32(x1, y1, 0.0f); GX_Color4u8(0xFF,0xFF,0xFF,0xFF); GX_TexCoord2f32(0.0f, 0.0f);
-        GX_Position3f32(x2, y1, 0.0f); GX_Color4u8(0xFF,0xFF,0xFF,0xFF); GX_TexCoord2f32(1.0f, 0.0f);
-        GX_Position3f32(x2, y2, 0.0f); GX_Color4u8(0xFF,0xFF,0xFF,0xFF); GX_TexCoord2f32(1.0f, 1.0f);
-        GX_Position3f32(x1, y2, 0.0f); GX_Color4u8(0xFF,0xFF,0xFF,0xFF); GX_TexCoord2f32(0.0f, 1.0f);
+        GX_Position3f32(x1, y1, 0.0f); GX_Color4u8(0xFF,0xFF,0xFF,0xFF); GX_TexCoord2f32(t[0][0], t[0][1]);
+        GX_Position3f32(x2, y1, 0.0f); GX_Color4u8(0xFF,0xFF,0xFF,0xFF); GX_TexCoord2f32(t[1][0], t[1][1]);
+        GX_Position3f32(x2, y2, 0.0f); GX_Color4u8(0xFF,0xFF,0xFF,0xFF); GX_TexCoord2f32(t[2][0], t[2][1]);
+        GX_Position3f32(x1, y2, 0.0f); GX_Color4u8(0xFF,0xFF,0xFF,0xFF); GX_TexCoord2f32(t[3][0], t[3][1]);
+    GX_End();
+}
+
+// A flat colour rectangle (used for the frame round a screen in a corner).
+static void DrawColorQuad(f32 x1, f32 y1, f32 x2, f32 y2, u8 r, u8 g, u8 b, u8 a) {
+    GX_SetNumChans(1);
+    GX_SetChanCtrl(GX_COLOR0A0,
+                   GX_DISABLE, GX_SRC_REG, GX_SRC_VTX,
+                   GX_LIGHTNULL, GX_DF_NONE, GX_AF_NONE);
+    GX_SetNumTexGens(0);
+    GX_SetNumTevStages(1);
+    GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+    GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+    if (a == 0xFF) GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+    else           GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+    GX_Begin(GX_QUADS, GX_VTXFMT0, 4);
+        GX_Position3f32(x1, y1, 0.0f); GX_Color4u8(r,g,b,a); GX_TexCoord2f32(0.0f, 0.0f);
+        GX_Position3f32(x2, y1, 0.0f); GX_Color4u8(r,g,b,a); GX_TexCoord2f32(0.0f, 0.0f);
+        GX_Position3f32(x2, y2, 0.0f); GX_Color4u8(r,g,b,a); GX_TexCoord2f32(0.0f, 0.0f);
+        GX_Position3f32(x1, y2, 0.0f); GX_Color4u8(r,g,b,a); GX_TexCoord2f32(0.0f, 0.0f);
     GX_End();
 }
 
 static struct {
     f32  left, top, right, bottom;
     bool visible;
-} s_lastTouchRect = { 192.0f, 241.0f, 448.0f, 433.0f, true };
+    // Upper screen drawn over the lower one (corner layouts); touches there don't reach it.
+    f32  occLeft, occTop, occRight, occBottom;
+    bool occluded;
+    int  rotation;
+} s_lastTouchRect = { 192.0f, 241.0f, 448.0f, 433.0f, true, 0, 0, 0, 0, false, 0 };
+
+bool Wii_TouchOccluded(float x, float y) {
+    return s_lastTouchRect.occluded &&
+           x >= s_lastTouchRect.occLeft && x <= s_lastTouchRect.occRight &&
+           y >= s_lastTouchRect.occTop  && y <= s_lastTouchRect.occBottom;
+}
+
+// u, v: 0..1 across and down the lower screen as drawn. Out: 0..1 across and down the DS screen.
+void Wii_TouchToDS(float u, float v, float* outS, float* outT) {
+    float s = u, t = v;
+    switch (s_lastTouchRect.rotation & 3) {
+        case 1: s = v;        t = 1.0f - u; break;
+        case 2: s = 1.0f - u; t = 1.0f - v; break;
+        case 3: s = 1.0f - v; t = u;        break;
+        default: break;
+    }
+    *outS = s;
+    *outT = t;
+}
 
 bool Wii_GetTouchScreenRect(float* outLeft, float* outTop,
                             float* outRight, float* outBottom) {
@@ -554,7 +608,21 @@ struct WiiScreenRects {
     bool topVis;
     f32  botX1, botY1, botX2, botY2;
     bool botVis;
+    int  rotation;   // both DS screens turn the same way
+    bool topLast;    // draw the upper screen after the lower one (it sits on top of it)
+    bool frame;      // dark frame under the screen in a corner
+    f32  frX1, frY1, frX2, frY2;
 };
+
+// Safe-area insets for things placed at the edge of the picture: most CRTs hide about 5% of
+// each side, so a screen in a corner stays this far in from the edge of the 640x480 space.
+static const float kSafeX = 32.0f;
+static const float kSafeY = 24.0f;
+
+// Scale for a screen shown alone at "Auto": fills the picture in 480i; in 240p it stays at 2x,
+// so every DS line lands on exactly one TV line.
+static float AutoFullScale(bool lowRes) { return lowRes ? 2.0f : 2.5f; }
+static bool s_is240p = false;
 
 static void Wii_ComputeScreenRects(int fbW, int fbH, bool gbaMode, WiiScreenRects* out) {
     static const float kSizeScales[10] = {
@@ -569,13 +637,15 @@ static void Wii_ComputeScreenRects(int fbW, int fbH, bool gbaMode, WiiScreenRect
         2.50f, // 8: 2.50x
         -1.0f  // 9: Off
     };
-    static const int kGapPixels[5] = { 0, 2, 8, 16, 32 };
+    static const int   kGapPixels[5]    = { 0, 2, 8, 16, 32 };
+    static const float kCornerScales[3] = { 0.50f, 0.75f, 1.00f };
 
     int s1     = (Settings::screen1Size  >= 0 && Settings::screen1Size  <= 9) ? Settings::screen1Size  : 0;
     int s2     = (Settings::screen2Size  >= 0 && Settings::screen2Size  <= 9) ? Settings::screen2Size  : 0;
-    int layout = (Settings::screenLayout >= 0 && Settings::screenLayout <= 5) ? Settings::screenLayout : 0;
+    int layout = (Settings::screenLayout >= 0 && Settings::screenLayout <= 7) ? Settings::screenLayout : 0;
     int swap   = (Settings::screenSwap != 0) ? 1 : 0;
     int gap    = kGapPixels[(Settings::wiiScreenGap >= 0 && Settings::wiiScreenGap <= 4) ? Settings::wiiScreenGap : 1];
+    int rot    = Settings::screenRotate & 3;
 
     memset(out, 0, sizeof(*out));
 
@@ -597,6 +667,47 @@ static void Wii_ComputeScreenRects(int fbW, int fbH, bool gbaMode, WiiScreenRect
         return;
     }
 
+    // A screen turned a quarter is 192 wide and 256 tall.
+    const float SW = (rot & 1) ? (float)NDS_SCREEN_HEIGHT : (float)NDS_SCREEN_WIDTH;
+    const float SH = (rot & 1) ? (float)NDS_SCREEN_WIDTH  : (float)NDS_SCREEN_HEIGHT;
+    out->rotation = rot;
+
+    // Corner layouts: one screen as big as it fits, the other small in a corner on top of it.
+    // Swap trades which one is big.
+    if (layout == 6 || layout == 7) {
+        bool bigIsTop = ((layout == 6) != (swap != 0));
+        float big = (float)fbW / SW;
+        if ((float)fbH / SH < big) big = (float)fbH / SH;
+        if (!(rot & 1) && big > AutoFullScale(s_is240p)) big = AutoFullScale(s_is240p);
+        float bw = SW * big, bh = SH * big;
+        f32 bx = ((float)fbW - bw) * 0.5f, by = ((float)fbH - bh) * 0.5f;
+
+        int cs = (Settings::cornerSize >= 0 && Settings::cornerSize <= 2) ? Settings::cornerSize : 1;
+        float sw = SW * kCornerScales[cs], sh = SH * kCornerScales[cs];
+        int cp = Settings::cornerPos & 3;            // 0 BR, 1 BL, 2 TR, 3 TL
+        bool right  = (cp == 0 || cp == 2);
+        bool bottom = (cp == 0 || cp == 1);
+        float left  = (bx > kSafeX) ? bx : kSafeX;
+        float top   = (by > kSafeY) ? by : kSafeY;
+        float rEdge = (bx + bw < (float)fbW - kSafeX) ? bx + bw : (float)fbW - kSafeX;
+        float bEdge = (by + bh < (float)fbH - kSafeY) ? by + bh : (float)fbH - kSafeY;
+        f32 sx = right  ? rEdge - sw : left;
+        f32 sy = bottom ? bEdge - sh : top;
+
+        f32 *bigR   = bigIsTop ? &out->topX1 : &out->botX1;
+        f32 *smallR = bigIsTop ? &out->botX1 : &out->topX1;
+        bigR[0] = bx;   bigR[1] = by;   bigR[2] = bx + bw; bigR[3] = by + bh;
+        smallR[0] = sx; smallR[1] = sy; smallR[2] = sx + sw; smallR[3] = sy + sh;
+        out->topVis  = true;
+        out->botVis  = true;
+        out->topLast = !bigIsTop;
+        // Frame thick enough to cover two lines even in 240p.
+        out->frame = true;
+        out->frX1 = sx - 4.0f;      out->frY1 = sy - 4.0f;
+        out->frX2 = sx + sw + 4.0f; out->frY2 = sy + sh + 4.0f;
+        return;
+    }
+
     bool vis1 = (s1 != 9) && (layout != 5);
     bool vis2 = (s2 != 9) && (layout != 4);
     if (!vis1 && !vis2) {
@@ -613,9 +724,9 @@ static void Wii_ComputeScreenRects(int fbW, int fbH, bool gbaMode, WiiScreenRect
             sOpt    = onlyTop ? s1 : s2;
             if (sOpt == 9) sOpt = 0;
         }
-        float sc = (sOpt == 0) ? 2.50f : kSizeScales[sOpt];
-        float w  = (float)NDS_SCREEN_WIDTH  * sc;
-        float h  = (float)NDS_SCREEN_HEIGHT * sc;
+        float sc = (sOpt == 0) ? AutoFullScale(s_is240p) : kSizeScales[sOpt];
+        float w  = SW * sc;
+        float h  = SH * sc;
         float fit = 1.0f;
         if (w > (float)fbW) fit = (float)fbW / w;
         if (h * fit > (float)fbH) fit = (float)fbH / h;
@@ -636,7 +747,7 @@ static void Wii_ComputeScreenRects(int fbW, int fbH, bool gbaMode, WiiScreenRect
     // Dual-screen modes: compute desired scales for Screen 1 (Top) and Screen 2 (Bottom).
     float auto1 = 1.0f, auto2 = 1.0f;
     if (layout == 1) { // Side-by-Side
-        auto1 = auto2 = ((float)fbW - (float)gap) / (2.0f * (float)NDS_SCREEN_WIDTH);
+        auto1 = auto2 = ((float)fbW - (float)gap) / (2.0f * SW);
     } else if (layout == 2) { // Hybrid (Big Screen 1 on Left, Compact Screen 2 on Right)
         auto1 = 1.75f;
         auto2 = 0.70f;
@@ -648,13 +759,16 @@ static void Wii_ComputeScreenRects(int fbW, int fbH, bool gbaMode, WiiScreenRect
     float sc1 = (s1 == 0) ? auto1 : kSizeScales[s1];
     float sc2 = (s2 == 0) ? auto2 : kSizeScales[s2];
 
-    float w1 = (float)NDS_SCREEN_WIDTH  * sc1;
-    float h1 = (float)NDS_SCREEN_HEIGHT * sc1;
-    float w2 = (float)NDS_SCREEN_WIDTH  * sc2;
-    float h2 = (float)NDS_SCREEN_HEIGHT * sc2;
+    float w1 = SW * sc1;
+    float h1 = SH * sc1;
+    float w2 = SW * sc2;
+    float h2 = SH * sc2;
 
     // Determine slot order: in HybridBot, Screen 2 starts on the left unless swapped.
+    // Turned a quarter clockwise or upside down, the lower screen comes first, the way a
+    // DS held that way would show them.
     bool firstIsTop = (layout == 3) ? (swap != 0) : (swap == 0);
+    if (rot == 1 || rot == 2) firstIsTop = !firstIsTop;
     float wA = firstIsTop ? w1 : w2;
     float hA = firstIsTop ? h1 : h2;
     float wB = firstIsTop ? w2 : w1;
@@ -791,18 +905,38 @@ void Wii_VideoRender(const uint32_t* srcTop, const uint32_t* srcBottom,
     GX_SetScissor(0, 0, rmode->fbWidth, rmode->efbHeight);
 
     WiiScreenRects rects;
-    Wii_ComputeScreenRects((int)rmode->fbWidth, (int)rmode->efbHeight, gbaMode, &rects);
+    Wii_ComputeScreenRects(VIRTUAL_WIDTH, VIRTUAL_HEIGHT, gbaMode, &rects);
 
-    s_lastTouchRect.left    = rects.botX1;
-    s_lastTouchRect.top     = rects.botY1;
-    s_lastTouchRect.right   = rects.botX2;
-    s_lastTouchRect.bottom  = rects.botY2;
-    s_lastTouchRect.visible = (!gbaMode && rects.botVis);
+    s_lastTouchRect.left     = rects.botX1;
+    s_lastTouchRect.top      = rects.botY1;
+    s_lastTouchRect.right    = rects.botX2;
+    s_lastTouchRect.bottom   = rects.botY2;
+    s_lastTouchRect.visible  = (!gbaMode && rects.botVis);
+    s_lastTouchRect.rotation = rects.rotation;
+    s_lastTouchRect.occluded = (!gbaMode && rects.topVis && rects.topLast);
+    if (s_lastTouchRect.occluded) {
+        s_lastTouchRect.occLeft   = rects.frame ? rects.frX1 : rects.topX1;
+        s_lastTouchRect.occTop    = rects.frame ? rects.frY1 : rects.topY1;
+        s_lastTouchRect.occRight  = rects.frame ? rects.frX2 : rects.topX2;
+        s_lastTouchRect.occBottom = rects.frame ? rects.frY2 : rects.topY2;
+    }
 
-    if (rects.topVis)
-        DrawScreenQuad(&wiiVid.texObjTop, rects.topX1, rects.topY1, rects.topX2, rects.topY2, false);
-    if (!gbaMode && rects.botVis)
-        DrawScreenQuad(&wiiVid.texObjBottom, rects.botX1, rects.botY1, rects.botX2, rects.botY2, false);
+    // The screen that sits on top (the small one in a corner layout) is drawn last, on its frame.
+    for (int pass = 0; pass < 2; pass++) {
+        bool drawTop = (pass == 0) != rects.topLast;
+        if (drawTop && rects.topVis) {
+            if (rects.frame && rects.topLast)
+                DrawColorQuad(rects.frX1, rects.frY1, rects.frX2, rects.frY2, 0x00, 0x00, 0x00, 0xFF);
+            DrawScreenQuad(&wiiVid.texObjTop, rects.topX1, rects.topY1, rects.topX2, rects.topY2,
+                           false, gbaMode ? 0 : rects.rotation);
+        }
+        if (!drawTop && !gbaMode && rects.botVis) {
+            if (rects.frame && !rects.topLast)
+                DrawColorQuad(rects.frX1, rects.frY1, rects.frX2, rects.frY2, 0x00, 0x00, 0x00, 0xFF);
+            DrawScreenQuad(&wiiVid.texObjBottom, rects.botX1, rects.botY1, rects.botX2, rects.botY2,
+                           false, rects.rotation);
+        }
+    }
 
     if (wiiDbg.enabled && wiiDbg.texData) {
         DrawScreenQuad(&wiiDbg.texObj,
@@ -821,8 +955,8 @@ void Wii_VideoRender(const uint32_t* srcTop, const uint32_t* srcBottom,
     // with zero texture uploads or cache invalidations.
     static u8 s_vsyncBeat = 0;
     const u8 c  = (++s_vsyncBeat & 1u) ? 0x04 : 0x00;
-    const f32 bx = (f32)(rmode->fbWidth  - 2);
-    const f32 by = (f32)(rmode->efbHeight - 2);
+    const f32 bx = (f32)(VIRTUAL_WIDTH  - 2);
+    const f32 by = (f32)(VIRTUAL_HEIGHT - 2);
     GX_SetNumChans(1);
     GX_SetChanCtrl(GX_COLOR0A0,
                    GX_DISABLE, GX_SRC_REG, GX_SRC_VTX,
@@ -841,8 +975,8 @@ void Wii_VideoRender(const uint32_t* srcTop, const uint32_t* srcBottom,
 }
 
 void Wii_DrawCursor(float x, float y) {
-    if (x < 0.0f || x > rmode->fbWidth  ||
-        y < 0.0f || y > rmode->efbHeight) return;
+    if (x < 0.0f || x > VIRTUAL_WIDTH  ||
+        y < 0.0f || y > VIRTUAL_HEIGHT) return;
 
     GX_SetNumChans(1);
     GX_SetChanCtrl(GX_COLOR0A0,

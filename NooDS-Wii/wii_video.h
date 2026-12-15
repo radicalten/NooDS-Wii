@@ -32,6 +32,11 @@
 #define GBA_SCREEN_WIDTH  240
 #define GBA_SCREEN_HEIGHT 160
 
+// Everything on the display is laid out in a 640x480 space (the Wii Remote pointer's space too),
+// whatever the TV mode: 480i, 576i and 240p all map it onto their own lines.
+#define VIRTUAL_WIDTH  640
+#define VIRTUAL_HEIGHT 480
+
 struct WiiVideoSystem {
     void*    xfbList[2];
     int      currentXfb;
@@ -67,6 +72,11 @@ void Wii_GxUnlock();
 void Wii_GxCopyFilter(bool display);
 void Wii_GxRestoreDisplayState();
 void Wii_DrawCursor(float x, float y);
+
+// Touch: whether a point over the lower screen is covered by the upper screen drawn on top of
+// it (corner layouts), and the lower screen's rotation turned back into DS coordinates.
+bool Wii_TouchOccluded(float x, float y);
+void Wii_TouchToDS(float u, float v, float* outS, float* outT);
 void Wii_DebugOverlayInit();
 void Wii_DebugOverlayPrint(int line, const char* fmt, ...);
 void Wii_DebugOverlaySetEnabled(bool enabled);
