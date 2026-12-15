@@ -119,6 +119,7 @@ uint32_t g_gxSpanStats[4]; // eligible polygons, reference rows, emitted rows, s
 uint32_t g_gxIndexedStats[8]; // packed fmt2/3/4, binds, verified frames, wrong pixels, fallbacks, decoded texels
 uint32_t g_gxDeltaStats[12]; // v1.160 frames, corrected pixels, critical polygons, skipped, rows, full, cached, misses, budget, max polys, max critical, max rows
 
+extern void *Noods_MEM2_Alloc(size_t size);
 namespace {
 bool s_ciReference = false, s_ciVerifyActive = false;
 #if GX3D_EMPTY_SELFTEST
@@ -146,7 +147,16 @@ GxTextureIndex s_texIndex;
 int s_texCount = 0;
 uint32_t s_texBytes = 0;
 uint32_t s_frame = 0;
-uint8_t *s_copyBuf = nullptr;
+uint8_t *s_copyBuf[3] = {};
+bool s_copyBufHeap[3] = {};
+int s_copyIdx = 0;
+static uint8_t *allocCopyBuf(int idx) {
+    if (s_copyBuf[idx]) return s_copyBuf[idx];
+    void *p = Noods_MEM2_Alloc(256 * 192 * 4);
+    if (p) { s_copyBuf[idx] = (uint8_t*)p; s_copyBufHeap[idx] = false; }
+    else { s_copyBuf[idx] = (uint8_t*)memalign(32, 256 * 192 * 4); s_copyBufHeap[idx] = true; }
+    return s_copyBuf[idx];
+}
 uint8_t *s_scratch = nullptr;
 uint8_t *s_idBuf = nullptr;   // v1.110: polygon IDs read back for shadows (R8, 8x4 tiles)
 uint8_t *s_zBuf = nullptr;    // v1.110: depth read back for shadows (Z24X8, 4x4 tiles)
@@ -344,7 +354,11 @@ static __attribute__((noinline)) void unpackEfbRgba8(const uint8_t *copyBuf, uin
 // completed. No CPU or GX command may retain these allocations at this point.
 void gx3dReleaseCaches() {
     freeAllTextures();
-    free(s_copyBuf); s_copyBuf = nullptr;
+    for (int i = 0; i < 3; i++) {
+        if (s_copyBuf[i] && s_copyBufHeap[i]) free(s_copyBuf[i]);
+        if (s_copyBufHeap[i]) s_copyBuf[i] = nullptr;
+    }
+    s_copyIdx = 0;
     free(s_scratch); s_scratch = nullptr;
     free(s_idBuf); s_idBuf = nullptr;
     free(s_zBuf); s_zBuf = nullptr;
@@ -355,6 +369,15 @@ void gx3dReleaseCaches() {
 }
 
 uint32_t g_gx3dDbg[8];
+uint32_t g_gxDirect3DStats[4]; // [0]=directFrames, [1]=hwShadowFrames, [2]=lazyUnpacks, [3]=directPresentFrames
+void Gpu3DRenderer::ensureCpuUnpacked() {
+    if (hwFrame && !hwCpuUnpacked && hwDirectTex) {
+        DCInvalidateRange(hwDirectTex, 256 * 192 * 4);
+        unpackEfbRgba8(hwDirectTex, framebuffer[0], hwLineAlphaClass);
+        hwCpuUnpacked = true;
+        ++g_gxDirect3DStats[2];
+    }
+}
 static uint16_t s_shadowPolys[2048];
 static int s_shadowPolyCount = 0;
 extern uint32_t g_vramGen; // memory.cpp: counts VRAM mapping changes
@@ -1234,8 +1257,7 @@ void Gpu3DRenderer::drawFrameGx() {
     // GX can draw it directly. Skip normal polygon submission, texture
     // resolution, span capture, depth setup, and the CPU shadow pass.
     if (g_gxOverlayActive && g_gxOverlayRunCount) {
-        if (!s_copyBuf)
-            s_copyBuf = (uint8_t*)memalign(32, 256 * 192 * 4);
+        uint8_t *dstCopyBuf = allocCopyBuf(s_copyIdx);
         if (!s_scratch)
             s_scratch = (uint8_t*)memalign(32, 256 * 192 / 2);
         Wii_GxLock();
@@ -1277,10 +1299,10 @@ void Gpu3DRenderer::drawFrameGx() {
         gx3d_submitOverlay();
 
         Wii_GxCopyFilter(false);
-        DCInvalidateRange(s_copyBuf, 256 * 192 * 4);
+        DCInvalidateRange(dstCopyBuf, 256 * 192 * 4);
         GX_SetTexCopySrc(0, 0, 256, 192);
         GX_SetTexCopyDst(256, 192, GX_TF_RGBA8, GX_FALSE);
-        GX_CopyTex(s_copyBuf, GX_FALSE);
+        GX_CopyTex(dstCopyBuf, GX_FALSE);
         GX_PixModeSync();
         Wii_GxRestoreDisplayState();
         if (s_scratch) {
@@ -1298,7 +1320,8 @@ void Gpu3DRenderer::drawFrameGx() {
         GX_DrawDone();
         Wii_GxUnlock();
 #endif
-        unpackEfbRgba8(s_copyBuf, framebuffer[0], hwLineAlphaClass);
+        unpackEfbRgba8(dstCopyBuf, framebuffer[0], hwLineAlphaClass);
+        hwDirectTex = nullptr; hwCpuUnpacked = true;
         PPCIrqState st = PPCIrqLockByMsr();
         for (int i = 0; i < 192 * 2; i++)
             ready[i] = 3;
@@ -1358,6 +1381,9 @@ void Gpu3DRenderer::drawFrameGx() {
                 framebuffer[0][y * 512 + x] = color;
             hwLineAlphaClass[y] = cls;
         }
+        hwDirectTex = nullptr;
+        hwClearOpaque = (a5 == 31u);
+        hwCpuUnpacked = true;
         PPCIrqState irq = PPCIrqLockByMsr();
         for (int i = 0; i < 192 * 2; ++i) ready[i] = 3;
         PPCIrqUnlockByMsr(irq);
@@ -1367,8 +1393,8 @@ void Gpu3DRenderer::drawFrameGx() {
 #endif
 #endif
 
-    if (!s_copyBuf)
-        s_copyBuf = (uint8_t*)memalign(32, 256 * 192 * 4);
+    s_copyIdx = (s_copyIdx + 1) % 3;
+    uint8_t *dstCopyBuf = allocCopyBuf(s_copyIdx);
 
     // CPU-only preparation does not own the display/GX mutex. The previous
     // emulation draw completed before its arrays/textures can be reused.
@@ -1642,11 +1668,17 @@ void Gpu3DRenderer::drawFrameGx() {
     shadowMaskCount++; shadowDrawCount++;
 #endif
     const int shadowCount = (shadowMaskCount && shadowDrawCount) ? (shadowMaskCount + shadowDrawCount) : 0;
+#if NOODS_GX_DIRECT_3D
+    const bool doHwShadows = !g_gxOverlayActive && shadowCount > 0;
+    const bool doShadows = false;
+#else
     if (shadowCount) {
         if (!s_idBuf) s_idBuf = (uint8_t*)memalign(32, 256 * 192);
         if (!s_zBuf) s_zBuf = (uint8_t*)memalign(32, 256 * 192 * 4);
     }
+    const bool doHwShadows = false;
     const bool doShadows = !g_gxOverlayActive && shadowCount && s_idBuf && s_zBuf;
+#endif
 
     if (!s_scratch)
         s_scratch = (uint8_t*)memalign(32, 256 * 192 / 2);
@@ -1692,14 +1724,18 @@ void Gpu3DRenderer::drawFrameGx() {
     GX_SetNumTevStages(1);
 
     // ---- clear ----
+    uint8_t clearA8 = 0;
+    float clearDVal = 0.99999f;
     {
         const uint32_t cc = clearColor;
         const uint8_t r = c6to8(rgba5ToRgba6(cc & 0x7FFF) & 0x3F), g = c6to8((rgba5ToRgba6(cc & 0x7FFF) >> 6) & 0x3F),
             b = c6to8((rgba5ToRgba6(cc & 0x7FFF) >> 12) & 0x3F);
         const uint32_t a5 = (cc >> 16) & 0x1F;
         const uint8_t a = c6to8(a5 ? (a5 * 2 + 1) : 0);
+        clearA8 = a;
         float d = (wBuf || clearDepth == 0x7FFF) ? 0.99999f : (float)(clearDepth << 9) * (1.0f / 16777216.0f);
         if (d > 0.99999f) d = 0.99999f;
+        clearDVal = d;
         GX_SetZMode(GX_TRUE, GX_ALWAYS, GX_TRUE);
         GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
         GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
@@ -2098,6 +2134,136 @@ void Gpu3DRenderer::drawFrameGx() {
         }
     }
 
+    // Stage 1: Hardware GX Shadow Volumes using EFB alpha channel as 1-bit stencil.
+    // Runs right after opaque geometry and before translucent polygons, eliminating
+    // idPass, Z24X8/R8 readback, and CPU gxDrawShadows().
+    if (doHwShadows) {
+        ++g_gxDirect3DStats[1];
+        if (curFog) {
+            GX_SetFog(GX_FOG_NONE, 0.0f, 1.0f, 0.0f, 1.0f, fogCol);
+            curFog = 0;
+        }
+        GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+        GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+        curTev = 0;
+        GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
+#if NOODS_V130_GX
+        vertexMode(false, true);
+#endif
+        auto drawFullAlpha = [&](uint8_t a, float z, u8 zEn, u8 zCmp) {
+            GX_SetColorUpdate(GX_FALSE);
+            GX_SetAlphaUpdate(GX_TRUE);
+            GX_SetZMode(zEn, zCmp, GX_FALSE);
+            GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+            GX_Begin(GX_QUADS, GX_VTXFMT1, 4);
+            GX_Position3f32(0, 0, -z);     GX_Normal3f32(0, 0, 1); GX_Color4u8(0, 0, 0, a);
+            GX_Position3f32(256, 0, -z);   GX_Normal3f32(0, 0, 1); GX_Color4u8(0, 0, 0, a);
+            GX_Position3f32(256, 192, -z); GX_Normal3f32(0, 0, 1); GX_Color4u8(0, 0, 0, a);
+            GX_Position3f32(0, 192, -z);   GX_Normal3f32(0, 0, 1); GX_Color4u8(0, 0, 0, a);
+            GX_End();
+        };
+        auto submitShadowVerts = [&](const _Polygon *p, const float *vx, const float *vy, const float *vd,
+                                     uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+            const int n = p->size;
+            GX_Begin(GX_TRIANGLEFAN, GX_VTXFMT1, (u16)n);
+            for (int j = 0; j < n; j++) {
+                GX_Position3f32(vx[j], vy[j], -vd[j]);
+                GX_Normal3f32(0, 0, 1);
+                GX_Color4u8(r, g, b, a);
+            }
+            GX_End();
+        };
+
+        drawFullAlpha(0, 0.0f, GX_FALSE, GX_ALWAYS);
+        bool lastWasMask = false;
+        bool hasMask = false;
+        for (int s = 0; s < s_shadowPolyCount; s++) {
+            const _Polygon *p = &g3.polygonsOut[s_shadowPolys[s]];
+            const int n = p->size;
+            if (n < 3 || n > 10) continue;
+            const bool mask = (p->id == 0);
+            if (mask && !lastWasMask) {
+                if (hasMask) drawFullAlpha(0, 0.0f, GX_FALSE, GX_ALWAYS);
+                hasMask = false;
+            }
+            lastWasMask = mask;
+            if (!mask && (p->alpha == 0 || !hasMask)) continue;
+
+            const Vertex *verts = &g3.verticesOut[p->vertices];
+            float vx[10], vy[10], vd[10];
+            if (p->wBuffer) {
+                for (int j = 0; j < n; j++) {
+                    const float fw = verts[j].w ? (float)(uint32_t)verts[j].w : 1.0f;
+                    float d = 1.0f - gxWMin / fw;
+                    if (d < 0.0f) d = 0.0f;
+                    if (d > 0.99998f) d = 0.99998f;
+                    vx[j] = (float)verts[j].x; vy[j] = (float)verts[j].y; vd[j] = d;
+                }
+            } else {
+                constexpr float kInv24 = 1.0f / 16777216.0f;
+                for (int j = 0; j < n; j++) {
+                    float d = (float)(uint32_t)verts[j].z * kInv24;
+                    if (d < 0.0f) d = 0.0f;
+                    if (d > 0.99998f) d = 0.99998f;
+                    vx[j] = (float)verts[j].x; vy[j] = (float)verts[j].y; vd[j] = d;
+                }
+            }
+            if (p->crossed && n >= 4) {
+                float t;
+                t = vx[2]; vx[2] = vx[3]; vx[3] = t;
+                t = vy[2]; vy[2] = vy[3]; vy[3] = t;
+                t = vd[2]; vd[2] = vd[3]; vd[3] = t;
+            }
+
+            if (mask) {
+                hasMask = true;
+                GX_SetColorUpdate(GX_FALSE);
+                GX_SetAlphaUpdate(GX_TRUE);
+                GX_SetZMode(GX_TRUE, GX_GEQUAL, GX_FALSE);
+                GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+                submitShadowVerts(p, vx, vy, vd, 0, 0, 0, 0xFF);
+            } else {
+                const uint32_t col = verts[0].color;
+                const uint8_t sr8 = c6to8(col & 0x3F);
+                const uint8_t sg8 = c6to8((col >> 6) & 0x3F);
+                const uint8_t sb8 = c6to8((col >> 12) & 0x3F);
+                const uint8_t sa8 = blendOn ? c6to8(p->alpha) : 0xFF;
+                const u8 zCmp = p->depthTestEqual ? GX_LEQUAL : GX_LESS;
+                // Pass 2a: modulate EFB.A stencil by shadow alpha
+                GX_SetColorUpdate(GX_FALSE);
+                GX_SetAlphaUpdate(GX_TRUE);
+                GX_SetZMode(GX_TRUE, zCmp, GX_FALSE);
+                GX_SetBlendMode(GX_BM_BLEND, GX_BL_DSTALPHA, GX_BL_ZERO, GX_LO_CLEAR);
+                submitShadowVerts(p, vx, vy, vd, 0, 0, 0, sa8);
+                // Pass 2b: blend shadow RGB onto EFB.RGB using modulated EFB.A
+                GX_SetColorUpdate(GX_TRUE);
+                GX_SetAlphaUpdate(GX_FALSE);
+                GX_SetBlendMode(GX_BM_BLEND, GX_BL_DSTALPHA, GX_BL_INVDSTALPHA, GX_LO_CLEAR);
+                submitShadowVerts(p, vx, vy, vd, sr8, sg8, sb8, 0xFF);
+                // Pass 2c: clear EFB.A on shaded pixels to prevent self-overlap darkening
+                GX_SetColorUpdate(GX_FALSE);
+                GX_SetAlphaUpdate(GX_TRUE);
+                GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+                submitShadowVerts(p, vx, vy, vd, 0, 0, 0, 0);
+            }
+            ++g_gx3dDbg[0];
+        }
+
+        // Restore EFB alpha for translucent polygons and 2D compositing
+        if (clearA8 == 0xFF) {
+            drawFullAlpha(0xFF, 0.0f, GX_FALSE, GX_ALWAYS);
+        } else {
+            drawFullAlpha(clearA8, 0.0f, GX_FALSE, GX_ALWAYS);
+            drawFullAlpha(0xFF, clearDVal, GX_TRUE, GX_GREATER);
+        }
+        GX_SetColorUpdate(GX_TRUE);
+        GX_SetAlphaUpdate(GX_TRUE);
+        GX_SetAlphaCompare(GX_GREATER, 0, GX_AOP_AND, GX_ALWAYS, 0);
+#if NOODS_V130_GX
+        vertexMode(indexed, false);
+#endif
+    }
+
     // Translucent polygons in list order: colour pass, then a pass that accumulates coverage
     // in the alpha channel (the 2D compositor uses it to blend the 3D layer).
     int transZState = -1;
@@ -2231,12 +2397,14 @@ void Gpu3DRenderer::drawFrameGx() {
     if (g_gxOverlayActive) gx3d_submitOverlay();
 #endif
 
-    // ---- read back ----
+    // ---- read back / live GX texture copy ----
     Wii_GxCopyFilter(false);
-    DCInvalidateRange(s_copyBuf, 256 * 192 * 4);
+#if !NOODS_GX_DIRECT_3D
+    DCInvalidateRange(dstCopyBuf, 256 * 192 * 4);
+#endif
     GX_SetTexCopySrc(0, 0, 256, 192);
     GX_SetTexCopyDst(256, 192, GX_TF_RGBA8, GX_FALSE);
-    GX_CopyTex(s_copyBuf, GX_FALSE);
+    GX_CopyTex(dstCopyBuf, GX_FALSE);
     GX_PixModeSync();
     GX_SetFog(GX_FOG_NONE, 0.0f, 1.0f, 0.0f, 1.0f, (GXColor){0, 0, 0, 0});
 
@@ -2325,11 +2493,21 @@ void Gpu3DRenderer::drawFrameGx() {
     Wii_GxUnlock();
 #endif
 
-    unpackEfbRgba8(s_copyBuf, framebuffer[0], hwLineAlphaClass);
-
+#if NOODS_GX_DIRECT_3D
+    hwDirectTex = dstCopyBuf;
+    ++hwDirectTexGen;
+    hwClearOpaque = (clearA8 == 0xFF);
+    hwCpuUnpacked = false;
+    ++g_gxDirect3DStats[0];
+#else
+    unpackEfbRgba8(dstCopyBuf, framebuffer[0], hwLineAlphaClass);
+    hwDirectTex = nullptr;
+    hwClearOpaque = (clearA8 == 0xFF);
+    hwCpuUnpacked = true;
     if (doShadows) {
         gxDrawShadows();
     }
+#endif
 
     PPCIrqState st = PPCIrqLockByMsr();
     for (int i = 0; i < 192 * 2; i++)

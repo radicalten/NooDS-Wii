@@ -110,6 +110,7 @@ static void NoodsPanicHandler(unsigned exid, PPCContext* ctx) {
 static uint32_t* frontBuffer = nullptr;
 static uint32_t* backBuffer  = nullptr;
 static volatile bool frontIs565 = false, backIs565 = false; // v1.112: buffer holds GX RGB565 textures
+static Gpu::Direct3DInfo frontDirect3D = {}, backDirect3D = {};
 static uint32_t* emuBuffer   = nullptr; // v1.110: the emulator thread draws here, then swaps with backBuffer
 
 // Optional cumulative renderer profiler counters (ticks), populated only by PROFILE=1 builds.
@@ -1014,6 +1015,7 @@ struct NoodsTestHarness {
             { extern uint32_t g_gxOverlayActive, g_gxOverlayBudgetSkip, g_gxOverlayRunCount, g_gxOverlayStats[8]; fprintf(f, "GX_OVERLAY active=%u budget_skip=%u frames=%u runs=%u pixels=%u cached=%u rebuilt=%u budget=%u max_runs=%u skipped=%u queued_runs=%u\n", g_gxOverlayActive, g_gxOverlayBudgetSkip, g_gxOverlayStats[0], g_gxOverlayStats[1], g_gxOverlayStats[2], g_gxOverlayStats[3], g_gxOverlayStats[4], g_gxOverlayStats[5], g_gxOverlayStats[6], g_gxOverlayStats[7], g_gxOverlayRunCount); }
 #endif
             { extern uint32_t g_gx3dDbg[8]; fprintf(f, "GX3D shadowPolys=%u shadowPx=%u z0=%06X id0=%02X zraw=%08X emptyFast=%u frames=%u\n", g_gx3dDbg[0], g_gx3dDbg[1], g_gx3dDbg[2], g_gx3dDbg[3], g_gx3dDbg[4], g_gx3dDbg[5], g_gx3dDbg[6]); }
+            { extern uint32_t g_gxDirect3DStats[4]; fprintf(f, "DIRECT_GX3D frames=%u hwShadows=%u lazyUnpacks=%u presents=%u\n", g_gxDirect3DStats[0], g_gxDirect3DStats[1], g_gxDirect3DStats[2], g_gxDirect3DStats[3]); }
             { extern uint32_t g_gxIndexedStats[8]; fprintf(f, "GX_INDEXED fmt2=%u fmt3=%u fmt4=%u binds=%u verified=%u wrong=%u fallback=%u texels=%u\n", g_gxIndexedStats[0],g_gxIndexedStats[1],g_gxIndexedStats[2],g_gxIndexedStats[3],g_gxIndexedStats[4],g_gxIndexedStats[5],g_gxIndexedStats[6],g_gxIndexedStats[7]); }
             { extern uint32_t g_gx2dSelfTest[2]; fprintf(f, "GX_2D_SELFTEST compared=%u wrong=%u\n",g_gx2dSelfTest[0],g_gx2dSelfTest[1]); }
 #if NOODS_GX_2D_BATCH
@@ -1358,6 +1360,7 @@ static sptr EmulatorThreadMain(void* /*arg*/) {
             const bool texFrame = directFrame && !Settings::screenGhost && (((uintptr_t)emuBuffer) & 31) == 0;
             uint32_t *const frameTarget = directFrame ? emuBuffer : tempBuffer;
             bool gotFrame;
+            Gpu::Direct3DInfo d3dInfo = {};
             if (texFrame) {
                 struct TexSlotGen { void *buf; uint32_t topGen; uint32_t botGen; uint32_t topStrips[48]; uint32_t botStrips[48]; };
                 static TexSlotGen s_texSlots[3] = {};
@@ -1381,7 +1384,7 @@ static sptr EmulatorThreadMain(void* /*arg*/) {
                 bool topDirty = true, botDirty = true;
                 uint32_t topRange = 48u, botRange = 48u;
                 gotFrame = ndsCore->gpu.getFrameTex565(tTop, tBot, &slot->topGen, &slot->botGen, &topDirty, &botDirty,
-                                                       slot->topStrips, slot->botStrips, &topRange, &botRange);
+                                                       slot->topStrips, slot->botStrips, &topRange, &botRange, &d3dInfo);
                 if (gotFrame) {
                     // one bit that changes when a screen updates, so a texture cache keyed on
                     // content (Dolphin) never mistakes a new frame for the old one
@@ -1410,6 +1413,7 @@ static sptr EmulatorThreadMain(void* /*arg*/) {
                 framesProduced++;
                 if (newFrameReady) framesOverwritten++;
                 backIs565 = texFrame;
+                backDirect3D = texFrame ? d3dInfo : Gpu::Direct3DInfo{};
                 if (directFrame) {
                     emuBuffer  = backBuffer;
                     backBuffer = frameTarget;
@@ -2333,6 +2337,7 @@ int main(int /*argc*/, char** /*argv*/) {
                     frontBuffer   = backBuffer;
                     backBuffer    = tmp;
                     const bool tf = frontIs565; frontIs565 = backIs565; backIs565 = tf;
+                    const Gpu::Direct3DInfo td3 = frontDirect3D; frontDirect3D = backDirect3D; backDirect3D = td3;
                     newFrameReady = false;
                     perf.renderFrameCount++;
                 }
@@ -2430,7 +2435,12 @@ int main(int /*argc*/, char** /*argv*/) {
 
         uint64_t videoT0 = PPCGetTickCount();
         Wii_GxLock(); // v1.108: the emulator thread also draws with GX (hardware 3D)
-        Wii_VideoSetPreTiled(renderTop == frontBuffer && frontIs565 && !isGba);
+        const bool isPreTiled = (renderTop == frontBuffer && frontIs565 && !isGba);
+        Wii_VideoSetPreTiled(isPreTiled);
+        if (isPreTiled && frontDirect3D.screenIdx >= 0)
+            Wii_VideoSetDirect3D(frontDirect3D.tex3d, frontDirect3D.texGen, frontDirect3D.screenIdx, frontDirect3D.backdropRgb6, frontDirect3D.opaque3d, frontDirect3D.behindTex, frontDirect3D.behindGen);
+        else
+            Wii_VideoSetDirect3D(nullptr, 0, -1, 0, false);
         Wii_VideoRender(renderTop, renderBottom, isGba, haveFrame || modeChanged || !activeRom);
         uint64_t videoT1 = PPCGetTickCount();
         Wii_VideoFlushAsync();

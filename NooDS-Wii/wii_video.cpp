@@ -709,7 +709,26 @@ static void Wii_ComputeScreenRects(int fbW, int fbH, bool gbaMode, WiiScreenRect
 }
 
 static bool s_preTiled = false;
+static const void* s_d3dTex = nullptr;
+static const void* s_d3dBehindTex = nullptr;
+static uint32_t s_d3dTexGen = 0;
+static uint32_t s_d3dBehindGen = 0;
+static int s_d3dScreen = -1;
+static uint32_t s_d3dBackdrop = 0;
+static bool s_d3dOpaque = false;
+static GXTexObj s_d3dTexObj;
+static GXTexObj s_d3dBehindTexObj;
 void Wii_VideoSetPreTiled(bool on) { s_preTiled = on; }
+void Wii_VideoSetDirect3D(const void* tex3d, uint32_t texGen, int screenIdx, uint32_t backdropRgb6, bool opaque3d, const void* behindTex, uint32_t behindGen) {
+    s_d3dTex = tex3d;
+    s_d3dBehindTex = behindTex;
+    s_d3dTexGen = texGen;
+    s_d3dBehindGen = behindGen;
+    s_d3dScreen = screenIdx;
+    s_d3dBackdrop = backdropRgb6;
+    s_d3dOpaque = opaque3d;
+}
+extern uint32_t g_gxDirect3DStats[4];
 
 void Wii_VideoRender(const uint32_t* srcTop, const uint32_t* srcBottom,
                      bool gbaMode, bool uploadTextures) {
@@ -720,16 +739,32 @@ void Wii_VideoRender(const uint32_t* srcTop, const uint32_t* srcBottom,
     static u8 s_lastFilterMode = 0xFF;
     static bool s_lastPreTiled = false;
     static const void *s_lastTop = nullptr;
+    static int s_lastD3DScreen = -1;
+    static uint32_t s_lastD3DGen = 0;
+    const bool useDirect3D = s_preTiled && !gbaMode && srcTop && srcBottom && s_d3dTex && (s_d3dScreen == 0 || s_d3dScreen == 1);
 
     // v1.112: the emulator thread already produced the two textures; just point at them.
     if (s_preTiled && !gbaMode && srcTop && srcBottom) {
-        if (uploadTextures || !s_lastPreTiled || srcTop != s_lastTop || filterMode != s_lastFilterMode) {
-            GX_InitTexObj(&wiiVid.texObjTop, (void*)srcTop, scrW, scrH, GX_TF_RGB565, GX_CLAMP, GX_CLAMP, GX_FALSE);
+        const u8 topFmt = (useDirect3D && s_d3dScreen == 0) ? GX_TF_RGB5A3 : GX_TF_RGB565;
+        const u8 botFmt = (useDirect3D && s_d3dScreen == 1) ? GX_TF_RGB5A3 : GX_TF_RGB565;
+        if (uploadTextures || !s_lastPreTiled || srcTop != s_lastTop || filterMode != s_lastFilterMode ||
+            (useDirect3D ? s_d3dScreen : -1) != s_lastD3DScreen || (useDirect3D && (s_d3dTexGen ^ (s_d3dBehindGen << 16)) != s_lastD3DGen)) {
+            GX_InitTexObj(&wiiVid.texObjTop, (void*)srcTop, scrW, scrH, topFmt, GX_CLAMP, GX_CLAMP, GX_FALSE);
             GX_InitTexObjFilterMode(&wiiVid.texObjTop, filterMode, filterMode);
-            GX_InitTexObj(&wiiVid.texObjBottom, (void*)srcBottom, scrW, scrH, GX_TF_RGB565, GX_CLAMP, GX_CLAMP, GX_FALSE);
+            GX_InitTexObj(&wiiVid.texObjBottom, (void*)srcBottom, scrW, scrH, botFmt, GX_CLAMP, GX_CLAMP, GX_FALSE);
             GX_InitTexObjFilterMode(&wiiVid.texObjBottom, filterMode, filterMode);
+            if (useDirect3D) {
+                GX_InitTexObj(&s_d3dTexObj, (void*)s_d3dTex, scrW, scrH, GX_TF_RGBA8, GX_CLAMP, GX_CLAMP, GX_FALSE);
+                GX_InitTexObjFilterMode(&s_d3dTexObj, filterMode, filterMode);
+                if (s_d3dBehindTex) {
+                    GX_InitTexObj(&s_d3dBehindTexObj, (void*)s_d3dBehindTex, scrW, scrH, GX_TF_RGB565, GX_CLAMP, GX_CLAMP, GX_FALSE);
+                    GX_InitTexObjFilterMode(&s_d3dBehindTexObj, filterMode, filterMode);
+                }
+                s_lastD3DGen = s_d3dTexGen ^ (s_d3dBehindGen << 16);
+            }
             GX_InvalidateTexAll();
             s_lastTop = srcTop;
+            s_lastD3DScreen = useDirect3D ? s_d3dScreen : -1;
         }
         s_lastPreTiled = true;
         s_lastFilterMode = filterMode;
@@ -799,10 +834,47 @@ void Wii_VideoRender(const uint32_t* srcTop, const uint32_t* srcBottom,
     s_lastTouchRect.bottom  = rects.botY2;
     s_lastTouchRect.visible = (!gbaMode && rects.botVis);
 
-    if (rects.topVis)
-        DrawScreenQuad(&wiiVid.texObjTop, rects.topX1, rects.topY1, rects.topX2, rects.topY2, false);
-    if (!gbaMode && rects.botVis)
-        DrawScreenQuad(&wiiVid.texObjBottom, rects.botX1, rects.botY1, rects.botX2, rects.botY2, false);
+    auto drawDirect3DScreen = [&](GXTexObj *overlayTex, f32 x1, f32 y1, f32 x2, f32 y2) {
+        ++g_gxDirect3DStats[3];
+        if (!s_d3dOpaque) {
+            if (s_d3dBehindTex) {
+                DrawScreenQuad(&s_d3dBehindTexObj, x1, y1, x2, y2, false);
+            } else {
+            const u8 br = (u8)(((s_d3dBackdrop & 0x3Fu) * 255u) / 63u);
+            const u8 bg = (u8)((((s_d3dBackdrop >> 6) & 0x3Fu) * 255u) / 63u);
+            const u8 bb = (u8)((((s_d3dBackdrop >> 12) & 0x3Fu) * 255u) / 63u);
+            GX_SetNumChans(1);
+            GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_REG, GX_SRC_VTX, GX_LIGHTNULL, GX_DF_NONE, GX_AF_NONE);
+            GX_SetNumTexGens(0);
+            GX_SetNumTevStages(1);
+            GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+            GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+            GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+            GX_Begin(GX_QUADS, GX_VTXFMT0, 4);
+                GX_Position3f32(x1, y1, 0.0f); GX_Color4u8(br, bg, bb, 0xFF); GX_TexCoord2f32(0.0f, 0.0f);
+                GX_Position3f32(x2, y1, 0.0f); GX_Color4u8(br, bg, bb, 0xFF); GX_TexCoord2f32(1.0f, 0.0f);
+                GX_Position3f32(x2, y2, 0.0f); GX_Color4u8(br, bg, bb, 0xFF); GX_TexCoord2f32(1.0f, 1.0f);
+                GX_Position3f32(x1, y2, 0.0f); GX_Color4u8(br, bg, bb, 0xFF); GX_TexCoord2f32(0.0f, 1.0f);
+            GX_End();
+            }
+        }
+        DrawScreenQuad(&s_d3dTexObj, x1, y1, x2, y2, !s_d3dOpaque);
+        GX_SetAlphaCompare(GX_GREATER, 0, GX_AOP_AND, GX_ALWAYS, 0);
+        DrawScreenQuad(overlayTex, x1, y1, x2, y2, true);
+        GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
+    };
+    if (rects.topVis) {
+        if (useDirect3D && s_d3dScreen == 0)
+            drawDirect3DScreen(&wiiVid.texObjTop, rects.topX1, rects.topY1, rects.topX2, rects.topY2);
+        else
+            DrawScreenQuad(&wiiVid.texObjTop, rects.topX1, rects.topY1, rects.topX2, rects.topY2, false);
+    }
+    if (!gbaMode && rects.botVis) {
+        if (useDirect3D && s_d3dScreen == 1)
+            drawDirect3DScreen(&wiiVid.texObjBottom, rects.botX1, rects.botY1, rects.botX2, rects.botY2);
+        else
+            DrawScreenQuad(&wiiVid.texObjBottom, rects.botX1, rects.botY1, rects.botX2, rects.botY2, false);
+    }
 
     if (wiiDbg.enabled && wiiDbg.texData) {
         DrawScreenQuad(&wiiDbg.texObj,
