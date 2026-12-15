@@ -120,6 +120,7 @@ uint32_t g_gxIndexedStats[8]; // packed fmt2/3/4, binds, verified frames, wrong 
 uint32_t g_gxDeltaStats[12]; // v1.160 frames, corrected pixels, critical polygons, skipped, rows, full, cached, misses, budget, max polys, max critical, max rows
 
 extern void *Noods_MEM2_Alloc(size_t size);
+[[noreturn]] void Noods_FatalOom(const char *what, size_t reqBytes);
 namespace {
 bool s_ciReference = false, s_ciVerifyActive = false;
 #if GX3D_EMPTY_SELFTEST
@@ -155,6 +156,7 @@ static uint8_t *allocCopyBuf(int idx) {
     void *p = Noods_MEM2_Alloc(256 * 192 * 4);
     if (p) { s_copyBuf[idx] = (uint8_t*)p; s_copyBufHeap[idx] = false; }
     else { s_copyBuf[idx] = (uint8_t*)memalign(32, 256 * 192 * 4); s_copyBufHeap[idx] = true; }
+    if (!s_copyBuf[idx]) Noods_FatalOom("gx3d_copyBuf", 256 * 192 * 4);
     return s_copyBuf[idx];
 }
 uint8_t *s_scratch = nullptr;

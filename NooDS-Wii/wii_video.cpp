@@ -44,6 +44,7 @@ static Mtx44           perspective;
 static Mtx             modelView;
 static GXRModeObj*     rmode   = nullptr;
 
+[[noreturn]] void Noods_FatalOom(const char *what, size_t reqBytes);
 static void* hw_mem2_align(size_t size, u32 alignment) {
     u8* lo = (u8*)SYS_GetArena2Lo();
     u8* hi = (u8*)SYS_GetArena2Hi();
@@ -328,6 +329,7 @@ void Wii_VideoInit() {
 
     gp_fifo = hw_mem2_align(FIFO_SIZE, 32);
     if (!gp_fifo) gp_fifo = memalign(32, FIFO_SIZE);
+    if (!gp_fifo) Noods_FatalOom("gx_gp_fifo", FIFO_SIZE);
     memset(gp_fifo, 0, FIFO_SIZE);
     GX_Init(gp_fifo, FIFO_SIZE);
 
@@ -367,7 +369,9 @@ void Wii_VideoInit() {
     wiiVid.texDataTop = (u8*)hw_mem2_align(ndsBufSize, 32);
     wiiVid.texDataBottom = (u8*)hw_mem2_align(ndsBufSize, 32);
     if (!wiiVid.texDataTop)    wiiVid.texDataTop    = (u8*)memalign(32, ndsBufSize);
+    if (!wiiVid.texDataTop)    Noods_FatalOom("wiiVid_texDataTop", ndsBufSize);
     if (!wiiVid.texDataBottom) wiiVid.texDataBottom = (u8*)memalign(32, ndsBufSize);
+    if (!wiiVid.texDataBottom) Noods_FatalOom("wiiVid_texDataBottom", ndsBufSize);
 
     memset(wiiVid.texDataTop,    0, ndsBufSize);
     memset(wiiVid.texDataBottom, 0, ndsBufSize);
@@ -395,6 +399,7 @@ void Wii_DebugOverlayInit() {
     const size_t bufSize = DEBUG_OVERLAY_WIDTH * DEBUG_OVERLAY_HEIGHT * 4;
     wiiDbg.texData = (u8*)hw_mem2_align(bufSize, 32);
     if (!wiiDbg.texData) wiiDbg.texData = (u8*)memalign(32, bufSize);
+    if (!wiiDbg.texData) Noods_FatalOom("wiiDbg_texData", bufSize);
 
     memset(wiiDbg.texData,   0, bufSize);
     memset(overlayStaging,   0, sizeof(overlayStaging));

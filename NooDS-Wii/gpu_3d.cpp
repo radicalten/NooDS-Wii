@@ -22,6 +22,7 @@
 #include "core.h"
 #if NOODS_GX_HW_TNL
 extern void *Noods_MEM2_Alloc(size_t size);
+[[noreturn]] void Noods_FatalOom(const char *what, size_t reqBytes);
 uint32_t g_gxHwTnlStats[8] = {}; // [0]=hwFrames, [1]=fallbacks, [2]=batches, [3]=verts, [4]=skinnedBatches, [5]=fallbackMask, [6]=posMtx, [7]=projMtx
 #endif
 #ifndef NOODS_GX_NORMAL_MATH
@@ -812,11 +813,17 @@ void Gpu3D::initHwTnlBuffers() {
     hwBatches1 = reinterpret_cast<HwBatch*>(polygons1);
     hwBatches2 = reinterpret_cast<HwBatch*>(polygons2);
     hwPosMtx1  = (HwPosMtx*)Noods_MEM2_Alloc(HW_MAX_POS_MTX * sizeof(HwPosMtx));
+    if (!hwPosMtx1)  Noods_FatalOom("gpu3d_hwPosMtx1", HW_MAX_POS_MTX * sizeof(HwPosMtx));
     hwPosMtx2  = (HwPosMtx*)Noods_MEM2_Alloc(HW_MAX_POS_MTX * sizeof(HwPosMtx));
+    if (!hwPosMtx2)  Noods_FatalOom("gpu3d_hwPosMtx2", HW_MAX_POS_MTX * sizeof(HwPosMtx));
     hwProjMtx1 = (HwProjMtx*)Noods_MEM2_Alloc(HW_MAX_PROJ_MTX * sizeof(HwProjMtx));
+    if (!hwProjMtx1) Noods_FatalOom("gpu3d_hwProjMtx1", HW_MAX_PROJ_MTX * sizeof(HwProjMtx));
     hwProjMtx2 = (HwProjMtx*)Noods_MEM2_Alloc(HW_MAX_PROJ_MTX * sizeof(HwProjMtx));
+    if (!hwProjMtx2) Noods_FatalOom("gpu3d_hwProjMtx2", HW_MAX_PROJ_MTX * sizeof(HwProjMtx));
     hwVp1      = (HwViewport*)Noods_MEM2_Alloc(HW_MAX_VIEWPORTS * sizeof(HwViewport));
+    if (!hwVp1)      Noods_FatalOom("gpu3d_hwVp1", HW_MAX_VIEWPORTS * sizeof(HwViewport));
     hwVp2      = (HwViewport*)Noods_MEM2_Alloc(HW_MAX_VIEWPORTS * sizeof(HwViewport));
+    if (!hwVp2)      Noods_FatalOom("gpu3d_hwVp2", HW_MAX_VIEWPORTS * sizeof(HwViewport));
     hwVertsIn   = reinterpret_cast<HwVertex*>(verticesIn);
     hwVertsOut  = reinterpret_cast<HwVertex*>(verticesOut);
     hwBatchesIn = reinterpret_cast<HwBatch*>(polygonsIn);

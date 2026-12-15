@@ -92,6 +92,38 @@ void Noods_MEM2_Free(void* ptr) {
     free(ptr);
 }
 
+[[noreturn]] void Noods_FatalOom(const char *what, size_t reqBytes) {
+    const uintptr_t a1lo = (uintptr_t)SYS_GetArena1Lo();
+    const uintptr_t a1hi = (uintptr_t)SYS_GetArena1Hi();
+    const uintptr_t a2lo = (uintptr_t)SYS_GetArena2Lo();
+    const uintptr_t a2hi = (uintptr_t)SYS_GetArena2Hi();
+    const size_t a1Free = (a1hi > a1lo) ? (size_t)(a1hi - a1lo) : 0u;
+    const size_t a2Free = (a2hi > a2lo) ? (size_t)(a2hi - a2lo) : 0u;
+    SYS_Report("[NOODS FATAL OOM] alloc=%s req=%u bytes a1free=%u a2free=%u (a1=%p..%p a2=%p..%p)\n",
+               what ? what : "unknown", (unsigned)reqBytes,
+               (unsigned)a1Free, (unsigned)a2Free,
+               (void*)a1lo, (void*)a1hi, (void*)a2lo, (void*)a2hi);
+    VIDEO_Init();
+    GXRModeObj *rm = VIDEO_GetPreferredMode(nullptr);
+    void *xfb = rm ? MEM_K0_TO_K1(SYS_AllocateFramebuffer(rm)) : nullptr;
+    if (xfb) {
+        console_init(xfb, 20, 20, rm->fbWidth, rm->xfbHeight, rm->fbWidth * VI_DISPLAY_PIX_SZ);
+        VIDEO_Configure(rm);
+        VIDEO_SetNextFramebuffer(xfb);
+        VIDEO_SetBlack(FALSE);
+        VIDEO_Flush();
+        VIDEO_WaitVSync();
+        printf("\n\n  NooDS-Wii FATAL OUT OF MEMORY\n");
+        printf("  Allocation : %s (%u bytes)\n", what ? what : "unknown", (unsigned)reqBytes);
+        printf("  MEM1 free  : %u bytes (%u KiB)\n", (unsigned)a1Free, (unsigned)(a1Free >> 10));
+        printf("  MEM2 free  : %u bytes (%u KiB)\n", (unsigned)a2Free, (unsigned)(a2Free >> 10));
+        printf("\n  Halted cleanly. Press POWER/RESET to exit.\n");
+    }
+    while (true) {
+        VIDEO_WaitVSync();
+    }
+}
+
 static Core*     ndsCore   = nullptr;
 static bool      romLoaded = false;
 
@@ -1035,6 +1067,7 @@ struct NoodsTestHarness {
 #endif
             { extern uint32_t g_gx3dDbg[8]; fprintf(f, "GX3D shadowPolys=%u shadowPx=%u z0=%06X id0=%02X zraw=%08X emptyFast=%u frames=%u\n", g_gx3dDbg[0], g_gx3dDbg[1], g_gx3dDbg[2], g_gx3dDbg[3], g_gx3dDbg[4], g_gx3dDbg[5], g_gx3dDbg[6]); }
             { extern uint32_t g_gxDirect3DStats[4]; fprintf(f, "DIRECT_GX3D frames=%u hwShadows=%u lazyUnpacks=%u presents=%u\n", g_gxDirect3DStats[0], g_gxDirect3DStats[1], g_gxDirect3DStats[2], g_gxDirect3DStats[3]); }
+            { const uintptr_t a1l = (uintptr_t)SYS_GetArena1Lo(), a1h = (uintptr_t)SYS_GetArena1Hi(), a2l = (uintptr_t)SYS_GetArena2Lo(), a2h = (uintptr_t)SYS_GetArena2Hi(); fprintf(f, "MEM_HEADROOM a1free=%u a2free=%u\n", (unsigned)(a1h > a1l ? a1h - a1l : 0u), (unsigned)(a2h > a2l ? a2h - a2l : 0u)); }
             { extern uint32_t g_gxDirectM5Stats[5]; fprintf(f, "DIRECT_GXM5 frames=%u fallbacks=%u bakes=%u presents=%u prioBackfills=%u\n", g_gxDirectM5Stats[0], g_gxDirectM5Stats[1], g_gxDirectM5Stats[2], g_gxDirectM5Stats[3], g_gxDirectM5Stats[4]); }
 #if NOODS_GX_HW_TNL
             { extern uint32_t g_gxHwTnlStats[8]; fprintf(f, "HW_TNL frames=%u fallbacks=%u batches=%u verts=%u skinned=%u fbMask=%u posMtx=%u projMtx=%u\n", g_gxHwTnlStats[0], g_gxHwTnlStats[1], g_gxHwTnlStats[2], g_gxHwTnlStats[3], g_gxHwTnlStats[4], g_gxHwTnlStats[5], g_gxHwTnlStats[6], g_gxHwTnlStats[7]); }
@@ -1475,9 +1508,9 @@ static void InitializeNDS() {
     if (!emuBuffer) emuBuffer = (uint32_t*)malloc(bufSize);
     if (emuBuffer) memset(emuBuffer, 0, bufSize);
 
-    if (!frontBuffer || !backBuffer) {
-        while (true) KThreadSleepMs(16);
-    }
+    if (!frontBuffer) Noods_FatalOom("frontBuffer", bufSize);
+    if (!backBuffer)  Noods_FatalOom("backBuffer", bufSize);
+    if (!emuBuffer)   Noods_FatalOom("emuBuffer", bufSize);
     memset(frontBuffer, 0, bufSize);
     memset(backBuffer,  0, bufSize);
 
@@ -1517,9 +1550,8 @@ static void InitializeNDS() {
     audioThreadStack = (u8*)Noods_MEM2_Alloc(AUDIO_STACK_SIZE);
     if (!audioThreadStack) audioThreadStack = (u8*)malloc(AUDIO_STACK_SIZE);
 
-    if (!emulatorThreadStack || !audioThreadStack) {
-        while (true) KThreadSleepMs(16);
-    }
+    if (!emulatorThreadStack) Noods_FatalOom("emulatorThreadStack", EMULATION_STACK_SIZE);
+    if (!audioThreadStack)    Noods_FatalOom("audioThreadStack", AUDIO_STACK_SIZE);
 
     KThreadPrepare(&emulatorThread, EmulatorThreadMain, nullptr,
                    emulatorThreadStack + EMULATION_STACK_SIZE, 0x50);

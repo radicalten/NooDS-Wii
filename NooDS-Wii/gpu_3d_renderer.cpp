@@ -23,6 +23,7 @@
 #include <tuxedo/thread.h>
 
 #include "core.h"
+[[noreturn]] void Noods_FatalOom(const char *what, size_t reqBytes);
 #include "profile.h"
 #include "settings.h"
 
@@ -512,7 +513,9 @@ void Gpu3DRenderer::drawScanline(int line) {
             // Launch Tuxedo workers
             for (uint8_t i = 0; i < activeThreads; i++) {
                 threadStacks[i] = (uint8_t*)malloc(16384);
+                if (!threadStacks[i]) Noods_FatalOom("gpu3d_threadStack", 16384);
                 RendererThreadArg* args = (RendererThreadArg*)malloc(sizeof(RendererThreadArg));
+                if (!args) Noods_FatalOom("gpu3d_threadArg", sizeof(RendererThreadArg));
                 args->renderer = this;
                 args->threadId = i;
                 KThreadPrepare(&threads[i], drawThreadedEntryPoint, args, threadStacks[i] + 16384, KTHR_MAIN_PRIO);

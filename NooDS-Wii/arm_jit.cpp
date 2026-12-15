@@ -327,6 +327,7 @@ struct ProfGuard {
 #endif
 
 void *Noods_MEM2_Alloc(size_t size);
+[[noreturn]] void Noods_FatalOom(const char *what, size_t reqBytes);
 
 // R15 value (guest address of the instruction + 2*step) of the instruction being emitted; used by helper slow paths.
 static uint32_t s_emitInstrR15 = 0;
@@ -760,14 +761,17 @@ void ArmPpcJit::ensureTables() {
     if (ArmPpcJit::blockTable[0]) return;
     const size_t blkBytes = sizeof(ArmPpcJit::BlockEntry) * ArmPpcJit::BLOCK_TABLE_SIZE;
     ArmPpcJit::BlockEntry *blkMem = static_cast<ArmPpcJit::BlockEntry *>(jitAllocMem2(blkBytes * 3u));
+    if (!blkMem) Noods_FatalOom("jit_blockTable", blkBytes * 3u);
     ArmPpcJit::blockTable[0] = blkMem;
     ArmPpcJit::blockTable[1] = blkMem + ArmPpcJit::BLOCK_TABLE_SIZE;
     ArmPpcJit::blockTable[2] = blkMem + ArmPpcJit::BLOCK_TABLE_SIZE * 2u;
     ArmPpcJit::arm9Table = ArmPpcJit::blockTable[ArmPpcJit::soloBit ? 2 : 0];
-    s_candPc = static_cast<uint32_t (*)[ArmPpcJit::BLOCK_TABLE_SIZE]>(
-        jitAllocMem2(sizeof(uint32_t) * CAND_CONTEXTS * ArmPpcJit::BLOCK_TABLE_SIZE));
-    s_candHits = static_cast<uint8_t (*)[ArmPpcJit::BLOCK_TABLE_SIZE]>(
-        jitAllocMem2(sizeof(uint8_t) * CAND_CONTEXTS * ArmPpcJit::BLOCK_TABLE_SIZE));
+    const size_t candPcBytes = sizeof(uint32_t) * CAND_CONTEXTS * ArmPpcJit::BLOCK_TABLE_SIZE;
+    s_candPc = static_cast<uint32_t (*)[ArmPpcJit::BLOCK_TABLE_SIZE]>(jitAllocMem2(candPcBytes));
+    if (!s_candPc) Noods_FatalOom("jit_candPc", candPcBytes);
+    const size_t candHitsBytes = sizeof(uint8_t) * CAND_CONTEXTS * ArmPpcJit::BLOCK_TABLE_SIZE;
+    s_candHits = static_cast<uint8_t (*)[ArmPpcJit::BLOCK_TABLE_SIZE]>(jitAllocMem2(candHitsBytes));
+    if (!s_candHits) Noods_FatalOom("jit_candHits", candHitsBytes);
 #if NOODS_DIRECT_CHAIN
     ensureDirectChainTables();
 #endif
