@@ -580,18 +580,22 @@ static uint32_t g_directTramps = 0;
 #endif
 
 #if NOODS_DIRECT_CHAIN
-static constexpr uint32_t MAX_LINK_EDGES = 65536u;
+static constexpr uint32_t MAX_LINK_EDGES = 32768u;
+static constexpr uint16_t EDGE_NONE = 0xFFFFu;
 struct DirectLinkEdge {
     uint32_t *patchSite;   // nullptr once unpatched
     uint32_t  origInstr;   // original bl s_linkStubPatch instruction
-    int32_t   nextSlot;    // next edge targeting same (tblIdx, slot)
-    int32_t   nextPage;    // next edge targeting same (cpuIdx, pageIdx)
-    uint32_t  slotAndTbl;  // (tblIdx << 16) | slot (tblIdx: 0=ARM9 solo, 1=ARM7)
+    uint16_t  nextSlot;    // next edge targeting same (tblIdx, slot) or EDGE_NONE
+    uint16_t  nextPage;    // next edge targeting same (cpuIdx, pageIdx) or EDGE_NONE
+    uint16_t  slot;        // target blockTable slot (0..65535)
+    uint8_t   tblIdx;      // 0=ARM9 solo, 1=ARM7
+    uint8_t   pad;
 };
 static DirectLinkEdge *s_linkEdges = nullptr;
-static int32_t (*s_slotEdgeHead)[ArmPpcJit::BLOCK_TABLE_SIZE] = nullptr;
+static uint16_t (*s_slotEdgeHead)[ArmPpcJit::BLOCK_TABLE_SIZE] = nullptr;
 static uint32_t *(*s_directEntry)[ArmPpcJit::BLOCK_TABLE_SIZE] = nullptr;
-static int32_t (*s_pageEdgeHead)[ArmPpcJit::PAGE_EPOCH_SIZE] = nullptr;
+static uint16_t (*s_pageEdgeHead)[ArmPpcJit::PAGE_EPOCH_SIZE] = nullptr;
+static bool s_directTablesReady = false;
 static uint32_t s_linkEdgeCount = 0;
 static uint32_t *s_linkStubPatch[8] = {};
 
@@ -606,28 +610,30 @@ static inline void flushPatchedWord(uint32_t *addr) {
 static void ensureDirectChainTables() {
     if (s_linkEdges) return;
     s_linkEdges = static_cast<DirectLinkEdge *>(jitAllocMem2(sizeof(DirectLinkEdge) * MAX_LINK_EDGES));
-    s_slotEdgeHead = static_cast<int32_t (*)[ArmPpcJit::BLOCK_TABLE_SIZE]>(
-        jitAllocMem2(sizeof(int32_t) * 2u * ArmPpcJit::BLOCK_TABLE_SIZE));
+    s_slotEdgeHead = static_cast<uint16_t (*)[ArmPpcJit::BLOCK_TABLE_SIZE]>(
+        jitAllocMem2(sizeof(uint16_t) * 2u * ArmPpcJit::BLOCK_TABLE_SIZE));
     s_directEntry = static_cast<uint32_t *(*)[ArmPpcJit::BLOCK_TABLE_SIZE]>(
         jitAllocMem2(sizeof(uint32_t *) * 2u * ArmPpcJit::BLOCK_TABLE_SIZE));
-    s_pageEdgeHead = static_cast<int32_t (*)[ArmPpcJit::PAGE_EPOCH_SIZE]>(
-        jitAllocMem2(sizeof(int32_t) * 2u * ArmPpcJit::PAGE_EPOCH_SIZE));
+    s_pageEdgeHead = static_cast<uint16_t (*)[ArmPpcJit::PAGE_EPOCH_SIZE]>(
+        jitAllocMem2(sizeof(uint16_t) * 2u * ArmPpcJit::PAGE_EPOCH_SIZE));
+    s_directTablesReady = (s_linkEdges && s_slotEdgeHead && s_directEntry && s_pageEdgeHead);
 }
 
 static void resetDirectLinks() {
     s_linkEdgeCount = 0;
     std::memset(s_linkStubPatch, 0, sizeof(s_linkStubPatch));
-    if (s_slotEdgeHead) std::memset(s_slotEdgeHead, 0xFF, sizeof(int32_t) * 2u * ArmPpcJit::BLOCK_TABLE_SIZE);
-    if (s_directEntry)  std::memset(s_directEntry,  0,    sizeof(uint32_t *) * 2u * ArmPpcJit::BLOCK_TABLE_SIZE);
-    if (s_pageEdgeHead) std::memset(s_pageEdgeHead, 0xFF, sizeof(int32_t) * 2u * ArmPpcJit::PAGE_EPOCH_SIZE);
+    if (!s_directTablesReady) return;
+    std::memset(s_slotEdgeHead, 0xFF, sizeof(uint16_t) * 2u * ArmPpcJit::BLOCK_TABLE_SIZE);
+    std::memset(s_directEntry,  0,    sizeof(uint32_t *) * 2u * ArmPpcJit::BLOCK_TABLE_SIZE);
+    std::memset(s_pageEdgeHead, 0xFF, sizeof(uint16_t) * 2u * ArmPpcJit::PAGE_EPOCH_SIZE);
 }
 
 static inline void unpatchDirectSlot(int tblIdx, size_t slot) {
-    if (!s_slotEdgeHead) return;
-    int32_t e = s_slotEdgeHead[tblIdx][slot];
-    if (e != -1) {
-        s_slotEdgeHead[tblIdx][slot] = -1;
-        while (e != -1) {
+    if (!s_directTablesReady) return;
+    uint16_t e = s_slotEdgeHead[tblIdx][slot];
+    if (e != EDGE_NONE) {
+        s_slotEdgeHead[tblIdx][slot] = EDGE_NONE;
+        while (e != EDGE_NONE) {
             DirectLinkEdge &ed = s_linkEdges[e];
             if (ed.patchSite) {
                 *ed.patchSite = ed.origInstr;
@@ -644,11 +650,11 @@ static inline void unpatchDirectSlot(int tblIdx, size_t slot) {
 }
 
 static inline void unpatchDirectPage(int cpuIdx, size_t pageIdx) {
-    if (!s_pageEdgeHead) return;
-    int32_t e = s_pageEdgeHead[cpuIdx][pageIdx];
-    if (e == -1) return;
-    s_pageEdgeHead[cpuIdx][pageIdx] = -1;
-    while (e != -1) {
+    if (!s_directTablesReady) return;
+    uint16_t e = s_pageEdgeHead[cpuIdx][pageIdx];
+    if (e == EDGE_NONE) return;
+    s_pageEdgeHead[cpuIdx][pageIdx] = EDGE_NONE;
+    while (e != EDGE_NONE) {
         DirectLinkEdge &ed = s_linkEdges[e];
         if (ed.patchSite) {
             *ed.patchSite = ed.origInstr;
@@ -658,20 +664,18 @@ static inline void unpatchDirectPage(int cpuIdx, size_t pageIdx) {
             g_directUnpatched++;
 #endif
         }
-        const int tblIdx = (int)(ed.slotAndTbl >> 16);
-        const size_t slot = (size_t)(ed.slotAndTbl & 0xFFFFu);
-        s_directEntry[tblIdx][slot] = nullptr;
+        s_directEntry[ed.tblIdx][ed.slot] = nullptr;
         e = ed.nextPage;
     }
 }
 
 static void unpatchDirectCpu(int cpuIdx) {
-    if (!s_pageEdgeHead) return;
+    if (!s_directTablesReady) return;
     for (size_t p = 0; p < ArmPpcJit::PAGE_EPOCH_SIZE; p++) {
-        if (s_pageEdgeHead[cpuIdx][p] != -1)
+        if (s_pageEdgeHead[cpuIdx][p] != EDGE_NONE)
             unpatchDirectPage(cpuIdx, p);
     }
-    std::memset(s_slotEdgeHead[cpuIdx], 0xFF, sizeof(int32_t) * ArmPpcJit::BLOCK_TABLE_SIZE);
+    std::memset(s_slotEdgeHead[cpuIdx], 0xFF, sizeof(uint16_t) * ArmPpcJit::BLOCK_TABLE_SIZE);
     std::memset(s_directEntry[cpuIdx],  0,    sizeof(uint32_t *) * ArmPpcJit::BLOCK_TABLE_SIZE);
 }
 #endif
@@ -4258,7 +4262,7 @@ void ArmPpcJit::emitLinkStub(Interpreter *cpu, bool thumb) {
 void *ArmPpcJit::patchDirectLink(uint32_t *patchSitePlus4, BlockEntry *targetEntry, int kind, int thumb, Interpreter *cpu) {
     void *const code = targetEntry->code;
     uint32_t *const patchSite = patchSitePlus4 - 1;
-    if (!code || patchSite < codePool || patchSite >= codePool + poolWordsUsed) return code;
+    if (!s_directTablesReady || !code || patchSite < codePool || patchSite >= codePool + poolWordsUsed) return code;
     const int tblIdx = (kind == 2) ? 1 : 0;
     BlockEntry *const bTbl = tblIdx ? blockTable[1] : blockTable[2];
     const size_t slot = (size_t)(targetEntry - bTbl);
@@ -4276,7 +4280,7 @@ void *ArmPpcJit::patchDirectLink(uint32_t *patchSitePlus4, BlockEntry *targetEnt
     uint32_t *tramp = s_directEntry[tblIdx][slot];
     if (!tramp) {
         // Never trigger wrapPool() from inside a live block transition.
-        if (poolWordsUsed + 40u > poolLimitWords) return code;
+        if (poolWordsUsed + 44u > poolLimitWords) return code;
         using namespace JitPpc;
         Core *const core = cpu->core;
         const uint32_t step = thumb ? 2u : 4u;
@@ -4335,6 +4339,7 @@ void *ArmPpcJit::patchDirectLink(uint32_t *patchSitePlus4, BlockEntry *targetEnt
         *p++ = addi(R9, R9, 1);
         *p++ = stw(R9, R5, lo(&g_directChainHits[tblIdx]));
 #endif
+        *p++ = li(R30, 1);
         uint32_t *const targetCode = static_cast<uint32_t *>(code);
         *p = b((int32_t)((targetCode - p) * 4)); p++;
 
@@ -4355,7 +4360,7 @@ void *ArmPpcJit::patchDirectLink(uint32_t *patchSitePlus4, BlockEntry *targetEnt
     }
 
     if (s_linkEdgeCount >= MAX_LINK_EDGES) return code;
-    const int32_t eIdx = (int32_t)s_linkEdgeCount++;
+    const uint16_t eIdx = (uint16_t)s_linkEdgeCount++;
     const size_t pageIdx = (targetEntry->pc >> 12) & (PAGE_EPOCH_SIZE - 1);
     DirectLinkEdge &ed = s_linkEdges[eIdx];
     ed.patchSite = patchSite;
@@ -4364,7 +4369,9 @@ void *ArmPpcJit::patchDirectLink(uint32_t *patchSitePlus4, BlockEntry *targetEnt
     s_slotEdgeHead[tblIdx][slot] = eIdx;
     ed.nextPage = s_pageEdgeHead[tblIdx][pageIdx];
     s_pageEdgeHead[tblIdx][pageIdx] = eIdx;
-    ed.slotAndTbl = ((uint32_t)tblIdx << 16) | (uint32_t)slot;
+    ed.slot = (uint16_t)slot;
+    ed.tblIdx = (uint8_t)tblIdx;
+    ed.pad = 0;
 
     *patchSite = JitPpc::b((int32_t)((tramp - patchSite) * 4));
     flushPatchedWord(patchSite);
