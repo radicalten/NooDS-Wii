@@ -399,6 +399,7 @@ void gx3dReleaseCaches() {
 }
 
 uint32_t g_gx3dDbg[8];
+uint32_t g_gx3dTexAllocFail = 0;
 uint32_t g_gxDirect3DStats[4]; // [0]=directFrames, [1]=hwShadowFrames, [2]=lazyUnpacks, [3]=directPresentFrames
 void Gpu3DRenderer::ensureCpuUnpacked() {
     if (hwFrame && !hwCpuUnpacked && hwDirectTex) {
@@ -565,10 +566,12 @@ int Gpu3DRenderer::gxGetTexture(_Polygon *p) {
     // Palette storage remains immutable while queued GX commands reference it.
     const uint32_t bytes = w * h * (alphaFmt ? 4 : 2) + ((NOODS_GX_INDEXED && paletteFmt) ? 512u : 0u);
     if (found < 0) {
-        if (s_texCount >= MAX_TEX || s_texBytes + bytes > MAX_TEX_BYTES)
+        if (s_texCount >= MAX_TEX || s_texBytes + bytes > MAX_TEX_BYTES) {
+            g_gx3dTexAllocFail++;
             return -1;
+        }
         void *data = memalign(32, (bytes + 31) & ~31u);
-        if (!data) { s_texAllocFailed = true; return -1; }
+        if (!data) { s_texAllocFailed = true; g_gx3dTexAllocFail++; return -1; }
         found = s_texCount++;
         s_texBytes += bytes;
         TexEntry &e = s_tex[found];
