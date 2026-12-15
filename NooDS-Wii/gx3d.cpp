@@ -165,6 +165,7 @@ uint8_t s_stencilGen = 0;
 uint8_t s_shadowId[256 * 192];// ID of the last shadow drawn on a pixel (0xFF = none)
 bool s_shadowIdInit = false;
 bool s_texDirty = false;
+bool s_texAllocFailed = false;
 #if NOODS_V130_GX
 // Polygon-local vertices: strip vertices may have different alpha/texture scales
 // in different polygons. The arrays stay immutable until GX_DrawDone below.
@@ -229,6 +230,33 @@ void evictStaleTextures() {
     s_texDirty = true;
     if (s_texCount >= MAX_TEX - 16 || s_texBytes > MAX_TEX_BYTES - (512 * 1024))
         evictStaleTextures();
+}
+
+bool hasStaleTextures() {
+    for (int i = 0; i < s_texCount; i++) {
+        if ((uint32_t)(s_frame - s_tex[i].lastFrame) > 2u) return true;
+    }
+    return false;
+}
+
+void maybeEvictTexturesBeforeFrame() {
+    if (s_texCount >= MAX_TEX - 16 || s_texBytes > MAX_TEX_BYTES - (512 * 1024)) {
+        freeAllTextures();
+        s_texAllocFailed = false;
+        return;
+    }
+    if (s_texCount > 0) {
+        const uintptr_t lo = (uintptr_t)SYS_GetArena2Lo();
+        const uintptr_t hi = (uintptr_t)SYS_GetArena2Hi();
+        const uintptr_t a2free = (hi > lo) ? (hi - lo) : 0u;
+        if (s_texAllocFailed || a2free < 512u * 1024u) {
+            if (hasStaleTextures())
+                evictStaleTextures();
+            else if (s_texAllocFailed)
+                freeAllTextures();
+            s_texAllocFailed = false;
+        }
+    }
 }
 
 inline uint8_t c6to8(uint32_t c) { return (uint8_t)((c << 2) | (c >> 4)); }
@@ -538,7 +566,7 @@ int Gpu3DRenderer::gxGetTexture(_Polygon *p) {
         if (s_texCount >= MAX_TEX || s_texBytes + bytes > MAX_TEX_BYTES)
             return -1;
         void *data = memalign(32, (bytes + 31) & ~31u);
-        if (!data) return -1;
+        if (!data) { s_texAllocFailed = true; return -1; }
         found = s_texCount++;
         s_texBytes += bytes;
         TexEntry &e = s_tex[found];
@@ -1399,8 +1427,7 @@ void Gpu3DRenderer::drawFrameGx() {
     // CPU-only preparation does not own the display/GX mutex. The previous
     // emulation draw completed before its arrays/textures can be reused.
     // Drop the texture cache when it is full; it refills from the polygons in use.
-    if (s_texCount >= MAX_TEX - 16 || s_texBytes > MAX_TEX_BYTES - (512 * 1024))
-        freeAllTextures();
+    maybeEvictTexturesBeforeFrame();
 
     // Resolve textures first so that the cache state is known before any drawing.
     static int16_t texIdx[2048];
@@ -2551,8 +2578,7 @@ void Gpu3DRenderer::drawFrameGxHwTnl() {
     s_copyIdx = (s_copyIdx + 1) % 3;
     uint8_t *dstCopyBuf = allocCopyBuf(s_copyIdx);
 
-    if (s_texCount >= MAX_TEX - 16 || s_texBytes > MAX_TEX_BYTES - (512 * 1024))
-        freeAllTextures();
+    maybeEvictTexturesBeforeFrame();
 
     const HwBatch *const batches = g3.hwBatchesOut;
     const HwVertex *const allVerts = g3.hwVertsOut;
