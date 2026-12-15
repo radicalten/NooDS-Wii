@@ -717,7 +717,14 @@ struct NoodsTestHarness {
 
         int testFpsLimiter = 1; // validation uses normal pacing unless explicitly benchmarking
         std::string chosen;
+#ifndef NOODS_BENCH_HW
+#define NOODS_BENCH_HW 0
+#endif
+#if NOODS_BENCH_HW
+        const char* abFiles[] = { "sd:/noods-wii/autoboot.txt", "sd:/autoboot.txt", "sd:/noods/autoboot.txt" };
+#else
         const char* abFiles[] = { "sd:/autoboot.txt", "sd:/noods/autoboot.txt" };
+#endif
         for (const char* ab : abFiles) {
             if (FILE* f = fopen(ab, "rb")) {
                 char lineBuf[256];
@@ -844,7 +851,16 @@ struct NoodsTestHarness {
             if (!checkpoints.empty() || maxFrames > 0) {
                 Settings::fpsLimiter = testFpsLimiter;
                 Settings::frameskip  = 0;
+#if NOODS_BENCH_HW
+                mkdir("sd:/noods-wii", 0755);
+                if (FILE* f = fopen("sd:/noods-wii/bench.txt", "wb")) {
+                    fprintf(f, "BENCH_START rom=%s maxFrames=%u fpsLimiter=%d\n",
+                            chosen.c_str(), maxFrames, testFpsLimiter);
+                    fclose(f);
+                }
+#else
                 if (FILE* f = fopen("sd:/g2_state.log", "wb")) fclose(f);
+#endif
             }
 #if NOODS_JIT
             if (poolLimitWords > 0) {
@@ -951,7 +967,11 @@ struct NoodsTestHarness {
         uint64_t hFbBot  = fnv1a64(g_lastFrame + scrPixels, scrPixels * sizeof(uint32_t));
         uint64_t hFbAll  = fnv1a64(g_lastFrame, scrPixels * 2 * sizeof(uint32_t));
 
+#if NOODS_BENCH_HW
+        if (FILE* f = fopen("sd:/noods-wii/bench.txt", "ab")) {
+#else
         if (FILE* f = fopen("sd:/g2_state.log", "ab")) {
+#endif
             fprintf(f, "=== CHECKPOINT FRAME %u ===\n", currentFrame);
             fprintf(f, "CYCLES global=%u arm9=%u arm7=%u gbaMode=%d\n",
                     core->globalCycles, core->interpreter[0].cycles, core->interpreter[1].cycles, (int)core->gbaMode);
@@ -967,7 +987,9 @@ struct NoodsTestHarness {
             dumpCpuLine(f, "ARM9", core->interpreter[0]);
             dumpCpuLine(f, "ARM7", core->interpreter[1]);
 #if NOODS_G2_SCRIPTED_INPUT
+#if !NOODS_BENCH_HW
             dumpFbAtFrame(currentFrame);
+#endif
             fprintf(f, "SCRIPT_INPUT frame=%u key=%04X ext=%04X right=%u:%u,%u:%u,%u:%u start=%u:%u,%u:%u up=%u:%u,%u:%u\n",
                     currentFrame, core->input.readKeyInput(), core->input.readExtKeyIn(),
                     inputRightFrom, inputRightTo, inputRight2From, inputRight2To,
@@ -1103,6 +1125,7 @@ struct NoodsTestHarness {
 
         if (maxFrames > 0 && currentFrame == maxFrames) {
             mem.syncMgbaLogToSd(false);
+#if !NOODS_BENCH_HW
             if (FILE* mf = fopen("sd:/mem_dump.bin", "wb")) {
                 fwrite(mem.wram, 1, sizeof(mem.wram), mf);
                 fwrite(mem.instrTcm, 1, sizeof(mem.instrTcm), mf);
@@ -1119,6 +1142,7 @@ struct NoodsTestHarness {
                 fflush(ff);
                 fclose(ff);
             }
+#endif
             fatUnmount("sd");
             fatInitDefault();
         }
@@ -2321,6 +2345,14 @@ int main(int /*argc*/, char** /*argv*/) {
     InitializeNDS();
 
     while (true) {
+#if NOODS_BENCH_HW
+        if (!runEmulatorThread) {
+            KThreadJoin(&emulatorThread);
+            ShutdownAudio();
+            StopAndDeleteCore();
+            exit(0);
+        }
+#endif
         ScanWiiInputs();
 
         const uint32_t* renderTop    = nullptr;
