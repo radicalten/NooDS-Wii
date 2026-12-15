@@ -47,13 +47,21 @@ struct WiiVideoSystem {
     bool     lastGbaMode;
 };
 
-#define DEBUG_OVERLAY_WIDTH  256
-#define DEBUG_OVERLAY_HEIGHT  64
+// Menu text layer: MENU_COLS x MENU_ROWS cells of 8x12, drawn MENU_SCALE times in the
+// middle of the 640x480 space so it sits inside a CRT's safe area.
+#define MENU_COLS    34
+#define MENU_ROWS    16
+#define MENU_CELL_W   8
+#define MENU_CELL_H  12
+#define MENU_SCALE    2
 
-struct WiiDebugOverlay {
-    u8*      texData;
-    GXTexObj texObj;
-    bool     enabled;
+enum WiiMenuStyle {
+    MENU_TEXT = 0,  // plain light text
+    MENU_HEADER,    // yellow group heading
+    MENU_NOTICE,    // yellow message
+    MENU_HINT,      // pale blue button hints
+    MENU_DIM,       // greyed out
+    MENU_VALUE,     // light blue
 };
 
 void Wii_VideoInit();
@@ -79,9 +87,12 @@ void Wii_DrawCursor(float x, float y);
 // it (corner layouts), and the lower screen's rotation turned back into DS coordinates.
 bool Wii_TouchOccluded(float x, float y);
 void Wii_TouchToDS(float u, float v, float* outS, float* outT);
-void Wii_DebugOverlayInit();
-void Wii_DebugOverlayPrint(int line, const char* fmt, ...);
-void Wii_DebugOverlaySetEnabled(bool enabled);
-bool Wii_DebugOverlayHasDirty();
+void Wii_MenuInit();
+// hud: only the first row, as a strip over the game, instead of the whole panel.
+void Wii_MenuSetEnabled(bool enabled, bool hud);
+void Wii_MenuText(int row, int style, const char* fmt, ...);
+void Wii_MenuTitle(int row, const char* left, const char* right);
+void Wii_MenuItem(int row, bool selected, bool dim, const char* label, const char* value);
+void Wii_MenuHud(const char* fmt, ...);
 
 #endif // WII_VIDEO_H

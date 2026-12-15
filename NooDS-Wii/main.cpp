@@ -151,6 +151,7 @@ static volatile bool g_audioBusy       = false;
 static int scrollHoldTimer = 0;
 static const int SCROLL_DELAY_INITIAL  = 18;
 static const int SCROLL_DELAY_REPEATED = 3;
+static const int BROWSER_VISIBLE       = 12;  // game list rows on screen (menu rows 2-13)
 
 static void UpdateFileBrowser(const std::string& path);
 
@@ -159,11 +160,12 @@ static void FocusBrowserOnLastGame() {
     for (int i = 0; i < (int)dirContents.size(); i++) {
         if (!dirContents[i].isDirectory && dirContents[i].name == g_lastLoadedName) {
             selectedItemIndex = i;
-            displayOffset = std::max(0, std::min((int)dirContents.size() - 5, i - 2));
+            displayOffset = std::max(0, std::min((int)dirContents.size() - BROWSER_VISIBLE,
+                                                 i - BROWSER_VISIBLE / 2));
             if (selectedItemIndex < displayOffset)
                 displayOffset = selectedItemIndex;
-            if (selectedItemIndex >= displayOffset + 5)
-                displayOffset = selectedItemIndex - 4;
+            if (selectedItemIndex >= displayOffset + BROWSER_VISIBLE)
+                displayOffset = selectedItemIndex - (BROWSER_VISIBLE - 1);
             break;
         }
     }
@@ -194,8 +196,8 @@ static const char* const s_frameskipNames[] = {
     "None", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "15", "20", "30"
 };
 static const char* const s_layoutNames[] = {
-    "Vertical", "Side-Side", "HybridTop", "HybridBot", "Scr1 Only", "Scr2 Only",
-    "Top+Corner", "Bot+Corner"
+    "Stacked", "Side by Side", "Hybrid Upper", "Hybrid Lower", "Upper Only", "Lower Only",
+    "Upper+Corner", "Lower+Corner"
 };
 static const char* const s_rotateNames[] = {
     "None", "Right", "Upside Down", "Left"
@@ -219,30 +221,36 @@ static const char* const s_filterNames[] = {
     "Sharp", "Smooth"
 };
 
+// Entries with no value are group headings; the cursor steps over them.
 static const SettingsEntry s_settingsTable[] = {
     { "Quit Game",       &s_quitGameSentinel,     1,  nullptr,       0 },
     { "Quit to Wii Menu",&s_quitToHomeSentinel,   1,  nullptr,       0 },
-    { "Hide Top Menu",   &s_hideTopMenu,          2,  s_toggleNames, 2 },
-    { "ARM JIT",         &Settings::armJit,       2,  s_toggleNames, 2 },
-    // v1p171: relaxed GBA timing. Off by default; on trades cycle-exactness
-    // (and mGBA suite accuracy) for roughly 2x speed in GBA games.
-    { "Fast GBA Timing", &Settings::gbaFastTiming, 2, s_toggleNames, 2 },
-    { "Audio Emulation", &Settings::emulateAudio, 2,  s_toggleNames, 2 },
-    { "Skip Frames",     &Settings::frameskip,    Settings::FRAMESKIP_COUNT, s_frameskipNames, Settings::FRAMESKIP_COUNT },
+    { "SCREENS",         nullptr,                 0,  nullptr,       0 },
     { "Screen Layout",   &Settings::screenLayout, 8,  s_layoutNames, 8 },
     { "Screen Rotation", &Settings::screenRotate, 4,  s_rotateNames, 4 },
     { "Corner",          &Settings::cornerPos,    4,  s_cornerNames, 4 },
     { "Corner Size",     &Settings::cornerSize,   3,  s_cornerSizeNames, 3 },
-    { "Screen 1 Size",   &Settings::screen1Size,  10, s_sizeNames,   10 },
-    { "Screen 2 Size",   &Settings::screen2Size,  10, s_sizeNames,   10 },
     { "Swap Screens",    &Settings::screenSwap,   2,  s_toggleNames, 2 },
     { "Swap Button",     &Settings::swapButton,   2,  s_toggleNames, 2 },
-    { "Video Mode",      &Settings::videoMode,    2,  s_videoModeNames, 2 },
-    { "Stylus Edge Clamp",&Settings::stylusEdgeClamp, 2, s_toggleNames, 2 },
+    { "Screen 1 Size",   &Settings::screen1Size,  10, s_sizeNames,   10 },
+    { "Screen 2 Size",   &Settings::screen2Size,  10, s_sizeNames,   10 },
     { "Screen Gap",      &Settings::wiiScreenGap, 5,  s_gapNames,    5 },
     { "Screen Filter",   &Settings::screenFilter, 2,  s_filterNames, 2 },
-    { "Direct Boot",     &Settings::directBoot,   2,  s_toggleNames, 2 },
+    { "DISPLAY",         nullptr,                 0,  nullptr,       0 },
+    { "Video Mode",      &Settings::videoMode,    2,  s_videoModeNames, 2 },
+    { "Hide Status Line",&s_hideTopMenu,          2,  s_toggleNames, 2 },
+    { "CONTROLS",        nullptr,                 0,  nullptr,       0 },
+    { "Stylus Edge Clamp",&Settings::stylusEdgeClamp, 2, s_toggleNames, 2 },
+    { "EMULATION",       nullptr,                 0,  nullptr,       0 },
+    { "ARM JIT",         &Settings::armJit,       2,  s_toggleNames, 2 },
+    // v1p171: relaxed GBA timing. Off by default; on trades cycle-exactness
+    // (and mGBA suite accuracy) for roughly 2x speed in GBA games.
+    { "Fast GBA Timing", &Settings::gbaFastTiming, 2, s_toggleNames, 2 },
+    { "Skip Frames",     &Settings::frameskip,    Settings::FRAMESKIP_COUNT, s_frameskipNames, Settings::FRAMESKIP_COUNT },
     { "FPS Limiter",     &Settings::fpsLimiter,   2,  s_toggleNames, 2 },
+    { "Direct Boot",     &Settings::directBoot,   2,  s_toggleNames, 2 },
+    { "AUDIO",           nullptr,                 0,  nullptr,       0 },
+    { "Audio Emulation", &Settings::emulateAudio, 2,  s_toggleNames, 2 },
     { "16-bit Output",   &Settings::audio16Bit,   2,  s_toggleNames, 2 },
     { "Mono Audio",      &Settings::monoAudio,    2,  s_toggleNames, 2 },
 };
@@ -250,14 +258,52 @@ static const SettingsEntry s_settingsTable[] = {
 static const int s_settingsCount =
     (int)(sizeof(s_settingsTable) / sizeof(s_settingsTable[0]));
 
-static const int SETTINGS_VISIBLE = 6;
+static const int SETTINGS_VISIBLE = 12;   // menu rows 1-12
+
+// One line under the list saying what the selected setting does (32 characters at most).
+static const char* SettingsHelp(const SettingsEntry& e) {
+    const int* v = e.value;
+    if (v == &s_quitGameSentinel)        return "Leave the game for the game list";
+    if (v == &s_quitToHomeSentinel)      return "Close NooDS, back to Wii Menu";
+    if (v == &Settings::screenLayout)    return "How the two screens are arranged";
+    if (v == &Settings::screenRotate)    return "Turn both screens for tall games";
+    if (v == &Settings::cornerPos)       return "Where the small screen sits";
+    if (v == &Settings::cornerSize)      return "How big the small screen is";
+    if (v == &Settings::screenSwap)      return "Put the other screen first";
+    if (v == &Settings::swapButton)      return "ZR or GC Z swaps one-screen view";
+    if (v == &Settings::screen1Size)     return "Size of screen 1";
+    if (v == &Settings::screen2Size)     return "Size of screen 2";
+    if (v == &Settings::wiiScreenGap)    return "Space between the two screens";
+    if (v == &Settings::screenFilter)    return "Sharp pixels or smoothed";
+    if (v == &Settings::videoMode)       return "240p: no flicker on a CRT";
+    if (v == &s_hideTopMenu)             return "Hide this menu's info line";
+    if (v == &Settings::stylusEdgeClamp) return "Held touch stays at screen edge";
+    if (v == &Settings::armJit)          return "Faster; off if a game misbehaves";
+    if (v == &Settings::gbaFastTiming)   return "GBA games faster, less exact";
+    if (v == &Settings::frameskip)       return "Skip drawing frames for speed";
+    if (v == &Settings::fpsLimiter)      return "Hold games to their real speed";
+    if (v == &Settings::directBoot)      return "Skip the DS firmware at start";
+    if (v == &Settings::emulateAudio)    return "Sound on or off (off is faster)";
+    if (v == &Settings::audio16Bit)      return "16-bit sound output";
+    if (v == &Settings::monoAudio)       return "Same sound in both speakers";
+    return "";
+}
+
+// Settings that do nothing in the current layout are shown greyed out.
+static bool SettingsEntryDim(const SettingsEntry& e) {
+    if (e.value == &s_quitGameSentinel)
+        return !romLoaded;
+    if (e.value == &Settings::cornerPos || e.value == &Settings::cornerSize)
+        return Settings::screenLayout < 6;
+    if (e.value == &Settings::swapButton)
+        return Settings::screenLayout < 4;
+    return false;
+}
 
 static std::string SettingsEntryValue(const SettingsEntry& e) {
     if (!e.value) return "";
-    if (e.value == &s_quitGameSentinel)
-        return romLoaded ? "[Browse]" : "[In Menu]";
-    if (e.value == &s_quitToHomeSentinel)
-        return romLoaded ? "[Exit Wii]" : "[Exit Wii]";
+    if (e.value == &s_quitGameSentinel || e.value == &s_quitToHomeSentinel)
+        return "";
     if (e.value == &Settings::frameskip) {
         int idx = Settings::frameskipToIndex(*e.value);
         return s_frameskipNames[idx];
@@ -271,9 +317,13 @@ static std::string SettingsEntryValue(const SettingsEntry& e) {
 }
 
 static int NextSelectableSettings(int start, int dir) {
-    int idx = start + dir;
-    if (idx < 0)                idx = s_settingsCount - 1;
-    if (idx >= s_settingsCount) idx = 0;
+    int idx = start;
+    for (int tries = 0; tries < s_settingsCount; tries++) {
+        idx += dir;
+        if (idx < 0)                idx = s_settingsCount - 1;
+        if (idx >= s_settingsCount) idx = 0;
+        if (s_settingsTable[idx].value) break;   // headings can't be selected
+    }
     return idx;
 }
 
@@ -282,11 +332,15 @@ static void ClampSettingsScroll() {
         settingsDisplayOffset = settingsMenuIndex;
     if (settingsMenuIndex >= settingsDisplayOffset + SETTINGS_VISIBLE)
         settingsDisplayOffset = settingsMenuIndex - SETTINGS_VISIBLE + 1;
+    // Keep a group's heading in view above its first setting.
+    if (settingsMenuIndex > 0 && settingsDisplayOffset == settingsMenuIndex &&
+        !s_settingsTable[settingsMenuIndex - 1].value)
+        settingsDisplayOffset--;
 }
 
 static void OpenSettingsMenu() {
     s_hideTopMenu    = 0;
-    Wii_DebugOverlaySetEnabled(true);
+    Wii_MenuSetEnabled(true, false);
     showSettingsMenu = true;
     // Start on row 0 ("Quit Game -> [Browse]") when a game is running, or row 1 ("Hide Top Menu") from browser.
     if (settingsMenuIndex < 0 || settingsMenuIndex >= s_settingsCount)
@@ -302,9 +356,9 @@ static void StepSettingsEntry(int idx, int dir) {
         if (s_hideTopMenu != 0) {
             Settings::save();
             showSettingsMenu = false;
-            Wii_DebugOverlaySetEnabled(false);
+            Wii_MenuSetEnabled(false, false);
         } else {
-            Wii_DebugOverlaySetEnabled(true);
+            Wii_MenuSetEnabled(true, false);
         }
         return;
     }
@@ -1719,7 +1773,7 @@ static void ReturnToFileBrowserFromGame() {
     perf.fps            = 0.0f;
     g_browserNotice     = "";
     s_hideTopMenu       = 0;
-    Wii_DebugOverlaySetEnabled(true);
+    Wii_MenuSetEnabled(true, false);
     showSettingsMenu    = false;
     showFileBrowser     = true;
 
@@ -1943,39 +1997,54 @@ static void HandleSettingsInput(const ControllerState& cs)
     }
 }
 
+static void ClearMenuRows(int from, int to) {
+    for (int r = from; r <= to; r++) Wii_MenuText(r, MENU_TEXT, "");
+}
+
 // ---------------------------------------------------------------------------
 // DrawSettingsOverlay
-// Line 0   : title + hint
-// Lines 1-6: up to SETTINGS_VISIBLE entries
-// Line 7   : scroll indicator + live help
+// Row 0    : title bar with the place in the list
+// Rows 1-12: group headings and settings
+// Row 13   : more above / below
+// Row 14   : what the selected setting does
+// Row 15   : button hints
 // ---------------------------------------------------------------------------
 static void DrawSettingsOverlay() {
-    Wii_DebugOverlayPrint(0, "Settings [</> A=Set] [B=Save]");
+    int total = 0, position = 0;
+    for (int i = 0; i < s_settingsCount; i++) {
+        if (!s_settingsTable[i].value) continue;
+        total++;
+        if (i <= settingsMenuIndex) position++;
+    }
+    char where[16];
+    snprintf(where, sizeof(where), "%d/%d", position, total);
+    Wii_MenuTitle(0, "SETTINGS", where);
 
-    int lineIdx = 1;
-    for (int row = settingsDisplayOffset;
-         row < s_settingsCount && lineIdx <= SETTINGS_VISIBLE;
-         row++, lineIdx++)
-    {
-        const SettingsEntry& e = s_settingsTable[row];
-        std::string val  = SettingsEntryValue(e);
-        bool selected    = (row == settingsMenuIndex);
-        Wii_DebugOverlayPrint(lineIdx, "%s%-15s %-9s",
-            selected ? "->" : "  ",
-            e.label,
-            val.c_str());
+    for (int line = 0; line < SETTINGS_VISIBLE; line++) {
+        const int idx = settingsDisplayOffset + line;
+        if (idx >= s_settingsCount) {
+            Wii_MenuText(1 + line, MENU_TEXT, "");
+            continue;
+        }
+        const SettingsEntry& e = s_settingsTable[idx];
+        if (!e.value) {
+            Wii_MenuText(1 + line, MENU_HEADER, "%s", e.label);
+            continue;
+        }
+        std::string val = SettingsEntryValue(e);
+        Wii_MenuItem(1 + line, idx == settingsMenuIndex, SettingsEntryDim(e),
+                     e.label, val.c_str());
     }
 
-    while (lineIdx <= SETTINGS_VISIBLE)
-        Wii_DebugOverlayPrint(lineIdx++, " ");
+    const bool above = settingsDisplayOffset > 0;
+    const bool below = settingsDisplayOffset + SETTINGS_VISIBLE < s_settingsCount;
+    Wii_MenuText(13, MENU_DIM, "%s", below ? "v MORE BELOW" : (above ? "^ MORE ABOVE" : ""));
 
-    Wii_DebugOverlayPrint(7,
-        "%s %2d/%2d %s  %s",
-        (settingsDisplayOffset > 0) ? "^^" : "  ",
-        settingsMenuIndex + 1,
-        s_settingsCount,
-        (settingsDisplayOffset + SETTINGS_VISIBLE < s_settingsCount) ? "vv" : "  ",
-        romLoaded ? "Live Preview Active" : "ROM Browser Ready");
+    const SettingsEntry& cur = s_settingsTable[settingsMenuIndex];
+    Wii_MenuText(14, MENU_VALUE, "%s", SettingsHelp(cur));
+    const bool action = (cur.value == &s_quitGameSentinel || cur.value == &s_quitToHomeSentinel);
+    Wii_MenuText(15, MENU_HINT, "%s", action ? "A SELECT          B SAVE + CLOSE"
+                                             : "</> CHANGE        B SAVE + CLOSE");
 }
 
 static void ScanWiiInputs() {
@@ -2086,31 +2155,31 @@ static void ScanWiiInputs() {
     selectedItemIndex = (dirContents.size() > 1 && dirContents[0].name == "..") ? 1 : 0;
     displayOffset     = 0;
 }
-                if (selectedItemIndex >= displayOffset + 5)
-                    displayOffset = selectedItemIndex - 4;
+                if (selectedItemIndex >= displayOffset + BROWSER_VISIBLE)
+                    displayOffset = selectedItemIndex - (BROWSER_VISIBLE - 1);
             }
             if (performUp) {
                 selectedItemIndex--;
                 if (selectedItemIndex < 0) {
                     selectedItemIndex = (int)dirContents.size() - 1;
-                    displayOffset     = std::max(0, selectedItemIndex - 4);
+                    displayOffset     = std::max(0, selectedItemIndex - (BROWSER_VISIBLE - 1));
                 }
                 if (selectedItemIndex < displayOffset)
                     displayOffset = selectedItemIndex;
             }
 
             if (leftDown) {
-                selectedItemIndex -= 5;
+                selectedItemIndex -= BROWSER_VISIBLE;
                 if (selectedItemIndex < 0) selectedItemIndex = 0;
-                displayOffset = std::max(0, selectedItemIndex - 2);
+                displayOffset = std::max(0, selectedItemIndex - BROWSER_VISIBLE / 2);
             }
             if (rightDown) {
-                selectedItemIndex += 5;
+                selectedItemIndex += BROWSER_VISIBLE;
                 if (selectedItemIndex >= (int)dirContents.size())
                     selectedItemIndex = (int)dirContents.size() - 1;
                 displayOffset = std::max(0,
-                    std::min((int)dirContents.size() - 5,
-                             selectedItemIndex - 2));
+                    std::min((int)dirContents.size() - BROWSER_VISIBLE,
+                             selectedItemIndex - BROWSER_VISIBLE / 2));
             }
 
             if ((pressed & (WPAD_BUTTON_A | WPAD_BUTTON_2 | WPAD_CLASSIC_BUTTON_A))
@@ -2380,49 +2449,52 @@ int main(int /*argc*/, char** /*argv*/) {
         // suppresses the entire top-left box until re-opened via hotkey.
         // -------------------------------------------------------------------
         const bool shouldShowOverlay = showSettingsMenu || (s_hideTopMenu == 0);
-        Wii_DebugOverlaySetEnabled(shouldShowOverlay);
+        const bool inGameHud = !showSettingsMenu && !showFileBrowser && !romLoading;
+        Wii_MenuSetEnabled(shouldShowOverlay, inGameHud);
         if (shouldShowOverlay) {
             if (showSettingsMenu) {
                 DrawSettingsOverlay();
             }
             else if (showFileBrowser) {
-                Wii_DebugOverlayPrint(0, "Dir: %s", currentDir.c_str());
+                char where[16];
+                snprintf(where, sizeof(where), "%d/%d",
+                         dirContents.empty() ? 0 : selectedItemIndex + 1, (int)dirContents.size());
+                Wii_MenuTitle(0, "NOODS", where);
 
-                int lineIndex = 1;
-                for (int i = displayOffset;
-                     i < std::min((int)dirContents.size(), displayOffset + 5); i++) {
-                    const char* prefix = (i == selectedItemIndex) ? "-> " : "   ";
-                    const char* suffix = dirContents[i].isDirectory ? "/" : "";
-                    Wii_DebugOverlayPrint(lineIndex++, "%s%s%s",
-                        prefix, dirContents[i].name.c_str(), suffix);
+                // The folder, cut from the left when it's too long to fit.
+                const int room = MENU_COLS - 2;
+                if ((int)currentDir.size() > room)
+                    Wii_MenuText(1, MENU_HEADER, "...%s",
+                                 currentDir.c_str() + currentDir.size() - (room - 3));
+                else
+                    Wii_MenuText(1, MENU_HEADER, "%s", currentDir.c_str());
+
+                for (int line = 0; line < BROWSER_VISIBLE; line++) {
+                    const int i = displayOffset + line;
+                    if (i >= (int)dirContents.size()) {
+                        Wii_MenuText(2 + line, MENU_TEXT, "");
+                        continue;
+                    }
+                    std::string name = dirContents[i].name;
+                    if (dirContents[i].isDirectory) name += "/";
+                    Wii_MenuItem(2 + line, i == selectedItemIndex, false, name.c_str(), "");
                 }
-                while (lineIndex < 6)
-                    Wii_DebugOverlayPrint(lineIndex++, " ");
-                Wii_DebugOverlayPrint(6, "A=Load  B=Up  X/-=Settings");
-                Wii_DebugOverlayPrint(7, "%s", g_browserNotice.empty() ? " " : g_browserNotice.c_str());
+                Wii_MenuText(14, MENU_NOTICE, "%s", g_browserNotice.c_str());
+                Wii_MenuText(15, MENU_HINT, "A OPEN    B UP    -/X SETTINGS");
             }
             else if (romLoading) {
-                Wii_DebugOverlayPrint(0, "Loading ROM: %s", g_lastLoadedName.c_str());
-                Wii_DebugOverlayPrint(1, "Please wait...");
-                Wii_DebugOverlayPrint(2, " ");
-                Wii_DebugOverlayPrint(3, " ");
-                Wii_DebugOverlayPrint(4, " ");
-                Wii_DebugOverlayPrint(5, " ");
-                Wii_DebugOverlayPrint(6, " ");
-                Wii_DebugOverlayPrint(7, " ");
+                Wii_MenuTitle(0, "LOADING", nullptr);
+                Wii_MenuText(1, MENU_TEXT, "");
+                Wii_MenuText(2, MENU_VALUE, "%s", g_lastLoadedName.c_str());
+                Wii_MenuText(3, MENU_TEXT, "");
+                Wii_MenuText(4, MENU_TEXT, "Please wait...");
+                ClearMenuRows(5, 15);
             }
             else {
-                Wii_DebugOverlayPrint(0, " ");
                 // Present FPS excludes frames skipped by the GPU; Core::fps counts
                 // every emulated video frame. Show both to avoid conflating them.
-                Wii_DebugOverlayPrint(1, "Display: %5.1f  Emu: %d FPS", perf.fps,
-                                      ndsCore ? ndsCore->fps : 0);
-                Wii_DebugOverlayPrint(2, "HOME=Exit  B+/B+Start=Menu");
-                Wii_DebugOverlayPrint(3, " ");
-                Wii_DebugOverlayPrint(4, " ");
-                Wii_DebugOverlayPrint(5, " ");
-                Wii_DebugOverlayPrint(6, " ");
-                Wii_DebugOverlayPrint(7, " ");
+                Wii_MenuHud("%4.1f FPS  EMU %d   B+PLUS MENU", perf.fps,
+                            ndsCore ? ndsCore->fps : 0);
             }
         }
 
