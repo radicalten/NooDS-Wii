@@ -109,7 +109,7 @@ struct _Polygon {
 #if NOODS_GX_HW_TNL
 static constexpr uint32_t HW_MAX_VERTS     = 16384;
 static constexpr uint32_t HW_MAX_BATCHES   = 2048;
-static constexpr uint32_t HW_MAX_POS_MTX   = 1024;
+static constexpr uint32_t HW_MAX_POS_MTX   = 4096;
 static constexpr uint32_t HW_MAX_PROJ_MTX  = 64;
 static constexpr uint32_t HW_MAX_VIEWPORTS = 64;
 
