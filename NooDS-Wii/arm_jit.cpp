@@ -756,6 +756,56 @@ static void unpatchDirectCpu(int cpuIdx) {
 }
 #endif
 
+#ifndef NOODS_JIT_DYN_CACHE
+#define NOODS_JIT_DYN_CACHE 1
+#endif
+
+#if NOODS_JIT_DYN_CACHE
+static constexpr uint32_t DYN_CACHE_SIZE = 4096; // 4096 x 32B = 128 KiB/CPU in BSS (0 MEM2)
+static constexpr uint32_t DYN_CACHE_MASK = DYN_CACHE_SIZE - 1u;
+static constexpr uint32_t DYN_CACHE_INVALID = 2u; // unaligned ARM PC: never matches valid pc | thumbBit
+
+struct alignas(32) DynCacheEntry {
+    uint32_t armTarget;    // +0:  canonical pc | thumbBit (DYN_CACHE_INVALID when empty)
+    uint32_t hostCode;     // +4:  compiled block host entry
+    uint32_t scaledCycles; // +8:  target prefixCycles << (arm7 ? 1 : 0)
+    uint32_t r15;          // +12: target pc + 2*step
+    uint32_t pcData;       // +16: target readMap[page] + (pc & 0xFFF) + 2*step
+    uint32_t pageEpoch;    // +20: ArmPpcJit::pageEpoch[cpuIdx][(pc >> 12) & 0x7FFF]
+    uint32_t pad[2];
+};
+
+static DynCacheEntry s_dynCache[2][DYN_CACHE_SIZE];
+static uint32_t *s_bxStub = nullptr;
+static uint32_t *s_bxStub7 = nullptr;
+
+#if NOODS_JIT_LINK_STATS
+uint32_t g_dynCacheHits[2] = {};
+uint32_t g_dynCacheMisses[2] = {};
+#endif
+
+static inline uint32_t dynCacheIdx(uint32_t armTarget) {
+    return ((armTarget >> 2) ^ (armTarget >> 14)) & DYN_CACHE_MASK;
+}
+
+static inline void dynCacheResetCpu(int cpuIdx) {
+    DynCacheEntry *const tbl = s_dynCache[cpuIdx];
+    for (uint32_t i = 0; i < DYN_CACHE_SIZE; i++) tbl[i].armTarget = DYN_CACHE_INVALID;
+}
+
+static inline void dynCacheResetAll() {
+    dynCacheResetCpu(0);
+    dynCacheResetCpu(1);
+}
+
+static inline void dynCacheInvalidateEntry(int cpuIdx, uint32_t pc, bool thumb) {
+    const uint32_t armTarget = pc | (thumb ? 1u : 0u);
+    DynCacheEntry &e = s_dynCache[cpuIdx][dynCacheIdx(armTarget)];
+    if (e.armTarget == armTarget) e.armTarget = DYN_CACHE_INVALID;
+}
+
+#endif
+
 void ArmPpcJit::ensureTables() {
     if (ArmPpcJit::blockTable[0]) return;
     const size_t blkBytes = sizeof(ArmPpcJit::BlockEntry) * ArmPpcJit::BLOCK_TABLE_SIZE;
@@ -1256,6 +1306,12 @@ bool ArmPpcJit::makeStepBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcod
     const size_t words = (size_t)(p - start);
     poolWordsUsed += words;
     flushCodeRange(start, words * sizeof(uint32_t));
+#if NOODS_JIT_DYN_CACHE
+    if (bp->code) {
+        if (bTbl == blockTable[2]) dynCacheInvalidateEntry(0, bp->pc, (bp->epochAndFlags & 2u) != 0);
+        else if (bTbl == blockTable[1]) dynCacheInvalidateEntry(1, bp->pc, (bp->epochAndFlags & 2u) != 0);
+    }
+#endif
 #if NOODS_DIRECT_CHAIN
     if (bTbl == blockTable[2]) unpatchDirectSlot(0, (size_t)(bp - blockTable[2]));
     else if (bTbl == blockTable[1]) unpatchDirectSlot(1, (size_t)(bp - blockTable[1]));
@@ -1779,7 +1835,11 @@ void ArmPpcJit::init() {
     s_forwardBlocks = s_forwardLoads = 0;
     s_sequentialPC[0] = s_sequentialPC[1] = 0;
     s_sequentialSuppressed = 0;
-    s_activeCore = nullptr; s_dynStub = nullptr; s_dynStub7 = nullptr; s_slowTramp = nullptr; s_jitExit = nullptr; s_smcCheck = nullptr; s_ioReadWord9 = nullptr; s_ioWriteWord9 = nullptr; s_ioWriteHalf9 = nullptr; s_ioReadWord7 = nullptr; s_ioWriteWord7 = nullptr; std::memset(s_pollHalf, 0, sizeof(s_pollHalf)); std::memset(s_linkStub, 0, sizeof(s_linkStub)); // v1.121: routines live in the pool
+    s_activeCore = nullptr; s_dynStub = nullptr; s_dynStub7 = nullptr;
+#if NOODS_JIT_DYN_CACHE
+    s_bxStub = nullptr; s_bxStub7 = nullptr;
+#endif
+    s_slowTramp = nullptr; s_jitExit = nullptr; s_smcCheck = nullptr; s_ioReadWord9 = nullptr; s_ioWriteWord9 = nullptr; s_ioWriteHalf9 = nullptr; s_ioReadWord7 = nullptr; s_ioWriteWord7 = nullptr; std::memset(s_pollHalf, 0, sizeof(s_pollHalf)); std::memset(s_linkStub, 0, sizeof(s_linkStub)); // v1.121: routines live in the pool
     if (poolLimitWords == 0 || poolLimitWords > s_codeCapacityWords)
         poolLimitWords = s_codeCapacityWords;
     ensureTables();
@@ -1795,8 +1855,15 @@ void ArmPpcJit::init() {
 #if NOODS_DIRECT_CHAIN
     resetDirectLinks();
 #endif
+#if NOODS_JIT_DYN_CACHE
+    dynCacheResetAll();
+#endif
 #if NOODS_JIT_LINK_STATS
     std::memset(g_linkStubCalls, 0, sizeof(g_linkStubCalls));
+#if NOODS_JIT_DYN_CACHE
+    std::memset(g_dynCacheHits, 0, sizeof(g_dynCacheHits));
+    std::memset(g_dynCacheMisses, 0, sizeof(g_dynCacheMisses));
+#endif
     std::memset(g_linkStubHits, 0, sizeof(g_linkStubHits));
     std::memset(g_directChainHits, 0, sizeof(g_directChainHits));
     std::memset(g_dynStubCalls, 0, sizeof(g_dynStubCalls));
@@ -1843,9 +1910,15 @@ static bool s_dynLinkArm7 = false;
 void ArmPpcJit::wrapPool() {
     poolWordsUsed = 0;
     s_dynStub = nullptr; s_dynStub7 = nullptr;
+#if NOODS_JIT_DYN_CACHE
+    s_bxStub = nullptr; s_bxStub7 = nullptr;
+#endif
     std::memset(s_linkStub, 0, sizeof(s_linkStub));
 #if NOODS_DIRECT_CHAIN
     resetDirectLinks();
+#endif
+#if NOODS_JIT_DYN_CACHE
+    dynCacheResetAll();
 #endif
     s_slowTramp = nullptr;
     s_jitExit = nullptr;
@@ -4552,7 +4625,7 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
     const int16_t offPcDat = (int16_t)offsetof(Interpreter, pcData);
     const int16_t offPipe0 = (int16_t)offsetof(Interpreter, pipeline);
     using namespace JitPpc;
-    ensureSpace(640);
+    ensureSpace(960);
     alignCodePool();
     uint32_t *const start = codePool + poolWordsUsed;
     uint32_t *p = start;
@@ -4650,6 +4723,43 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
     uint32_t *const bLoop9 = p++;
     *p++ = add(R10, R28, R11);
     *p++ = cmplw(0, R10, R29); fail(3);
+#if NOODS_JIT_DYN_CACHE
+    {
+        *p++ = cmpwi(0, R11, 0);
+        uint32_t *const bSkip0 = p++;
+        *p++ = lhz(R0, R8, 24);
+        *p++ = andi_rc(R0, R0, 0x8000);
+        uint32_t *const bSkip1 = p++;
+        *p++ = cmpwi(0, R12, 2);
+        uint32_t *const bThumbOk = p++;
+        *p++ = srwi(R0, R6, 28);
+        *p++ = cmpwi(0, R0, 14);
+        uint32_t *const bSkip2 = p++;
+        *bThumbOk = beq((int16_t)((p - bThumbOk) * 4));
+        *p++ = srwi(R0, R9, 5);
+        *p++ = andi_rc(R0, R0, 1);
+        *p++ = or_(R0, R5, R0);
+        *p++ = srwi(R7, R0, 12);
+        *p++ = xor_(R7, R7, R0);
+        *p++ = rlwinm(R7, R7, 3, 15, 26);
+        emitLoadImm32(p, R10, (uint32_t)(uintptr_t)&s_dynCache[0][0]);
+        *p++ = add(R10, R10, R7);
+        *p++ = stw(R0, R10, 0);
+        *p++ = lwz(R7, R8, 28);
+        *p++ = stw(R7, R10, 4);
+        *p++ = stw(R11, R10, 8);
+        *p++ = slwi(R7, R12, 1);
+        *p++ = add(R7, R5, R7);
+        *p++ = stw(R7, R10, 12);
+        *p++ = add(R7, R4, R12);
+        *p++ = stw(R7, R10, 16);
+        *p++ = lwz(R7, R8, 20);
+        *p++ = stw(R7, R10, 20);
+        *bSkip0 = beq((int16_t)((p - bSkip0) * 4));
+        *bSkip1 = bne((int16_t)((p - bSkip1) * 4));
+        *bSkip2 = bne((int16_t)((p - bSkip2) * 4));
+    }
+#endif
     *p++ = li(R30, 1);
     uint32_t *const loopOk9 = p;
 
@@ -4791,6 +4901,44 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
     *p++ = slwi(R0, R11, 1);
     *p++ = add(R10, R28, R0);
     *p++ = cmplw(0, R10, R29); fail7(3);
+#if NOODS_JIT_DYN_CACHE
+    {
+        *p++ = cmpwi(0, R11, 0);
+        uint32_t *const bSkip0 = p++;
+        *p++ = lhz(R0, R8, 24);
+        *p++ = andi_rc(R0, R0, 0x8000);
+        uint32_t *const bSkip1 = p++;
+        *p++ = cmpwi(0, R12, 2);
+        uint32_t *const bThumbOk = p++;
+        *p++ = srwi(R0, R6, 28);
+        *p++ = cmpwi(0, R0, 14);
+        uint32_t *const bSkip2 = p++;
+        *bThumbOk = beq((int16_t)((p - bThumbOk) * 4));
+        *p++ = srwi(R0, R9, 5);
+        *p++ = andi_rc(R0, R0, 1);
+        *p++ = or_(R0, R5, R0);
+        *p++ = srwi(R7, R0, 12);
+        *p++ = xor_(R7, R7, R0);
+        *p++ = rlwinm(R7, R7, 3, 15, 26);
+        emitLoadImm32(p, R10, (uint32_t)(uintptr_t)&s_dynCache[1][0]);
+        *p++ = add(R10, R10, R7);
+        *p++ = stw(R0, R10, 0);
+        *p++ = lwz(R7, R8, 28);
+        *p++ = stw(R7, R10, 4);
+        *p++ = slwi(R7, R11, 1);
+        *p++ = stw(R7, R10, 8);
+        *p++ = slwi(R7, R12, 1);
+        *p++ = add(R7, R5, R7);
+        *p++ = stw(R7, R10, 12);
+        *p++ = add(R7, R4, R12);
+        *p++ = stw(R7, R10, 16);
+        *p++ = lwz(R7, R8, 20);
+        *p++ = stw(R7, R10, 20);
+        *bSkip0 = beq((int16_t)((p - bSkip0) * 4));
+        *bSkip1 = bne((int16_t)((p - bSkip1) * 4));
+        *bSkip2 = bne((int16_t)((p - bSkip2) * 4));
+    }
+#endif
     *p++ = li(R30, 1);
     uint32_t *const loopOk7 = p;
 
@@ -4841,11 +4989,96 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
     }
     emitExitReturn(p, true);
 
+#if NOODS_JIT_DYN_CACHE
+    auto emitOneBxStub = [&](int cpuIdx) -> uint32_t * {
+        uint32_t *const bStart = p;
+        uint32_t *misses[6];
+        int missKinds[6]; // 0 = bne, 1 = bge
+        int nMiss = 0;
+        auto onMiss = [&](int k) { missKinds[nMiss] = k; misses[nMiss++] = p++; };
+
+        *p++ = srwi(R6, R8, 12);
+        *p++ = xor_(R6, R6, R8);
+        *p++ = rlwinm(R6, R6, 3, 15, 26);                // (((R8 >> 2) ^ (R8 >> 14)) & 0xFFF) * 32
+        emitLoadImm32(p, R10, (uint32_t)(uintptr_t)&s_dynCache[cpuIdx][0]);
+        *p++ = add(R9, R10, R6);
+        *p++ = lwz(R6, R9, 0);                           // armTarget
+        *p++ = cmpw(0, R6, R8); onMiss(0);               // bne miss
+        *p++ = rlwinm(R10, R8, 22, 15, 29);              // ((pc >> 12) & 0x7FFF) * 4
+        *p++ = addis(R10, R10, hi(&ArmPpcJit::pageEpoch[cpuIdx][0]));
+        *p++ = lwz(R10, R10, lo(&ArmPpcJit::pageEpoch[cpuIdx][0]));
+        *p++ = lwz(R6, R9, 20);                          // cached pageEpoch
+        *p++ = cmpw(0, R6, R10); onMiss(0);              // bne miss
+
+        *p++ = lis(R10, hi(&core->globalCycles));
+        *p++ = lwz(R7, R10, lo(&core->globalCycles));
+        if (cpuIdx == 0) {
+            *p++ = add(R28, R7, R3);
+        } else {
+            *p++ = slwi(R28, R3, 1);
+            *p++ = add(R28, R7, R28);
+        }
+        *p++ = lis(R11, hi(&ArmPpcJit::linkLimit));
+        *p++ = lwz(R29, R11, lo(&ArmPpcJit::linkLimit));
+        *p++ = cmplw(0, R28, R29); onMiss(1);            // bge miss
+        *p++ = lwz(R6, R9, 8);                           // scaledCycles
+        *p++ = add(R11, R28, R6);
+        *p++ = cmplw(0, R11, R29); onMiss(1);            // bge miss
+        *p++ = lbz(R6, R31, (int16_t)offsetof(Interpreter, halted));
+        *p++ = cmpwi(0, R6, 0); onMiss(0);               // bne miss
+
+        *p++ = stw(R28, R10, lo(&core->globalCycles));
+        *p++ = stw(R28, R31, (int16_t)offsetof(Interpreter, cycles));
+        *p++ = lwz(R6, R9, 12);                          // r15
+        *p++ = stw(R6, R31, offR15);
+        *p++ = lwz(R6, R9, 16);                          // pcData
+        *p++ = stw(R6, R31, offPcDat);
+#if NOODS_JIT_PINNED
+        *p++ = rlwimi(PINNED_CPSR_PPC, R8, 5, 26, 26);   // CPSR.T = R8 bit 0
+#else
+        *p++ = lwz(R6, R31, (int16_t)offsetof(Interpreter, cpsr));
+        *p++ = rlwimi(R6, R8, 5, 26, 26);
+        *p++ = stw(R6, R31, (int16_t)offsetof(Interpreter, cpsr));
+#endif
+        *p++ = lwz(R0, R1, JIT_LR_SAVE_OFF);
+        *p++ = mtlr(R0);
+        *p++ = lwz(R12, R9, 4);                          // hostCode
+#if NOODS_JIT_LINK_STATS
+        *p++ = lis(R10, hi(&g_dynCacheHits[cpuIdx]));
+        *p++ = lwz(R7, R10, lo(&g_dynCacheHits[cpuIdx]));
+        *p++ = addi(R7, R7, 1);
+        *p++ = stw(R7, R10, lo(&g_dynCacheHits[cpuIdx]));
+#endif
+        *p++ = li(R30, 1);
+        *p++ = mtctr(R12);
+        *p++ = bctr();
+
+        for (int i = 0; i < nMiss; i++) {
+            const int16_t d = (int16_t)((p - misses[i]) * 4);
+            *misses[i] = (missKinds[i] == 0) ? bne(d) : bge(d);
+        }
+#if NOODS_JIT_LINK_STATS
+        *p++ = lis(R10, hi(&g_dynCacheMisses[cpuIdx]));
+        *p++ = lwz(R7, R10, lo(&g_dynCacheMisses[cpuIdx]));
+        *p++ = addi(R7, R7, 1);
+        *p++ = stw(R7, R10, lo(&g_dynCacheMisses[cpuIdx]));
+#endif
+        *p++ = blr();
+        return bStart;
+    };
+    uint32_t *const bxStart  = emitOneBxStub(0);
+    uint32_t *const bxStart7 = emitOneBxStub(1);
+#endif
+
     const size_t words = (size_t)(p - start);
     poolWordsUsed += words;
     flushCodeRange(start, words * sizeof(uint32_t));
     s_dynStub = start;
     s_dynStub7 = start7;
+#if NOODS_JIT_DYN_CACHE
+    s_bxStub = bxStart;
+    s_bxStub7 = bxStart7;
+#endif
 }
 
 int ArmPpcJit::linkMpuPage(Interpreter *cpu, uint32_t page) {
@@ -4866,6 +5099,17 @@ bool ArmPpcJit::emitDynLink(uint32_t *&p) {
     p++;
     return true;
 }
+
+#if NOODS_JIT_DYN_CACHE
+static inline void emitBxCacheTry(uint32_t *&p, int32_t cycles) {
+    if (!NOODS_BLOCK_LINK || !NOODS_LINK_DYN || !s_dynLinkOn) return;
+    uint32_t *const target = s_dynLinkArm7 ? s_bxStub7 : s_bxStub;
+    if (!target) return;
+    *p++ = JitPpc::li(JitPpc::R3, (int16_t)cycles);
+    *p = JitPpc::bl((int32_t)((target - p) * 4));
+    p++;
+}
+#endif
 
 static inline bool isSafeCrossPageTarget(Core *core, bool arm7, bool priv, uint32_t target, uint32_t newR15) {
     if (core->gbaMode) return false;
@@ -5141,6 +5385,9 @@ bool ArmPpcJit::emitInlineBxArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode,
         emitLoadImm32(p, JitPpc::R5, brAddr + 4u);
         emitStoreGuestReg(p, JitPpc::R5, 14);
     }
+#if NOODS_JIT_DYN_CACHE
+    emitBxCacheTry(p, prefixCycles + 3);
+#endif
 
     // Check mapped page fast refill for both ARM (bit0==0) and Thumb (bit0==1) targets!
     uint32_t *slowFix[6];
@@ -5226,17 +5473,19 @@ bool ArmPpcJit::emitInlineBxArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode,
 
     if (bNotTaken) {
         *bNotTaken = JitPpc::bc(bxTrueWhenSet ? 4u : 12u, bxBi, (int16_t)((p - bNotTaken) * 4));
-        emitLoadImm32(p, JitPpc::R5, brAddr + 8u);
-        *p++ = JitPpc::stw(JitPpc::R5, JitPpc::R31, offR15);
         *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R31, offPcDat);
         if (totalDelta != 0) *p++ = JitPpc::addi(JitPpc::R4, JitPpc::R4, (int16_t)totalDelta);
-        *p++ = JitPpc::stw(JitPpc::R4, JitPpc::R31, offPcDat);
-        *p++ = JitPpc::addi(JitPpc::R5, JitPpc::R4, -4);
-        *p++ = JitPpc::lwbrx(JitPpc::R6, 0, JitPpc::R5);
-        *p++ = JitPpc::lwbrx(JitPpc::R7, 0, JitPpc::R4);
-        *p++ = JitPpc::stw(JitPpc::R6, JitPpc::R31, offPipe0);
-        *p++ = JitPpc::stw(JitPpc::R7, JitPpc::R31, offPipe1);
-        emitRet(prefixCycles + 1);
+        if (!emitLinkTry(p, cpu, brAddr + 4u, false, prefixCycles + 1, helperInBlock)) {
+            emitLoadImm32(p, JitPpc::R5, brAddr + 8u);
+            *p++ = JitPpc::stw(JitPpc::R5, JitPpc::R31, offR15);
+            *p++ = JitPpc::stw(JitPpc::R4, JitPpc::R31, offPcDat);
+            *p++ = JitPpc::addi(JitPpc::R5, JitPpc::R4, -4);
+            *p++ = JitPpc::lwbrx(JitPpc::R6, 0, JitPpc::R5);
+            *p++ = JitPpc::lwbrx(JitPpc::R7, 0, JitPpc::R4);
+            *p++ = JitPpc::stw(JitPpc::R6, JitPpc::R31, offPipe0);
+            *p++ = JitPpc::stw(JitPpc::R7, JitPpc::R31, offPipe1);
+            emitRet(prefixCycles + 1);
+        }
     }
     return true;
 }
@@ -5269,6 +5518,9 @@ bool ArmPpcJit::emitInlineBxThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcod
         emitLoadImm32(p, JitPpc::R5, (brAddr + 2u) | 1u);
         emitStoreGuestReg(p, JitPpc::R5, 14);
     }
+#if NOODS_JIT_DYN_CACHE
+    emitBxCacheTry(p, prefixCycles + 3);
+#endif
 
     uint32_t *slowFix[6];
     uint8_t slowKind[6];
@@ -5797,17 +6049,19 @@ bool ArmPpcJit::emitPcDestLoadTerminatorArm(uint32_t *&p, Interpreter *cpu, uint
 
     if (bNotTaken) {
         *bNotTaken = JitPpc::bc(pcTrueWhenSet ? 4u : 12u, pcBi, (int16_t)((p - bNotTaken) * 4));
-        emitLoadImm32(p, JitPpc::R5, r15Instr);
-        *p++ = JitPpc::stw(JitPpc::R5, JitPpc::R31, offR15);
         *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R31, offPcDat);
         if (totalDelta != 0) *p++ = JitPpc::addi(JitPpc::R4, JitPpc::R4, (int16_t)totalDelta);
-        *p++ = JitPpc::stw(JitPpc::R4, JitPpc::R31, offPcDat);
-        *p++ = JitPpc::addi(JitPpc::R5, JitPpc::R4, -4);
-        *p++ = JitPpc::lwbrx(JitPpc::R6, 0, JitPpc::R5);
-        *p++ = JitPpc::lwbrx(JitPpc::R7, 0, JitPpc::R4);
-        *p++ = JitPpc::stw(JitPpc::R6, JitPpc::R31, offPipe0);
-        *p++ = JitPpc::stw(JitPpc::R7, JitPpc::R31, offPipe1);
-        emitReturn(prefixCycles + 1, false);
+        if (!emitLinkTry(p, cpu, brAddr + 4u, false, prefixCycles + 1, helperInBlock)) {
+            emitLoadImm32(p, JitPpc::R5, r15Instr);
+            *p++ = JitPpc::stw(JitPpc::R5, JitPpc::R31, offR15);
+            *p++ = JitPpc::stw(JitPpc::R4, JitPpc::R31, offPcDat);
+            *p++ = JitPpc::addi(JitPpc::R5, JitPpc::R4, -4);
+            *p++ = JitPpc::lwbrx(JitPpc::R6, 0, JitPpc::R5);
+            *p++ = JitPpc::lwbrx(JitPpc::R7, 0, JitPpc::R4);
+            *p++ = JitPpc::stw(JitPpc::R6, JitPpc::R31, offPipe0);
+            *p++ = JitPpc::stw(JitPpc::R7, JitPpc::R31, offPipe1);
+            emitReturn(prefixCycles + 1, false);
+        }
     }
 
     for (int i = 0; i < slowCount; i++) {
@@ -9861,6 +10115,12 @@ FORCE_INLINE int ArmPpcJit::tryExecuteBlock(Interpreter *cpu, uint32_t instrPC, 
             if (bp->opcode0 != opcode) g_evCnt[10]++;
             else if (bp->opcode1 != opcode1) g_evCnt[10] += 0x10000;
         }
+#if NOODS_JIT_DYN_CACHE
+        if (bp->code) {
+            if (bTbl == blockTable[2]) dynCacheInvalidateEntry(0, bp->pc, (bp->epochAndFlags & 2u) != 0);
+            else if (bTbl == blockTable[1]) dynCacheInvalidateEntry(1, bp->pc, (bp->epochAndFlags & 2u) != 0);
+        }
+#endif
 #if NOODS_DIRECT_CHAIN
         if (bTbl == blockTable[2]) unpatchDirectSlot(0, (size_t)(bp - blockTable[2]));
         else if (bTbl == blockTable[1]) unpatchDirectSlot(1, (size_t)(bp - blockTable[1]));
@@ -10391,6 +10651,9 @@ void ArmPpcJit::invalidateCpu(bool arm7) {
 #if NOODS_DIRECT_CHAIN
     unpatchDirectCpu(cpuIdx);
 #endif
+#if NOODS_JIT_DYN_CACHE
+    dynCacheResetCpu(cpuIdx);
+#endif
     JIT_STAT(stats.mapInvalidations[cpuIdx]++);
 }
 
@@ -10535,12 +10798,17 @@ void ArmPpcJit::dumpStats(FILE *f) {
     // runOpcode calls may execute a JIT block; they are not an instruction count.
     fprintf(f, "JIT_DISPATCH_STATS enabled=%u\n", (unsigned)NOODS_JIT_DISPATCH_STATS);
 #if NOODS_JIT_LINK_STATS
-    fprintf(f, "JIT_LINK_STATS directChain=%u linkCalls=[%u,%u,%u,%u] linkHits=[%u,%u,%u,%u] directHits=[%u,%u] dynCalls=[%u,%u] patched=%u unpatched=%u tramps=%u edgesHigh=%u edgesLive=%u edgesFree=%u reused=%u evicted=%u\n",
+    fprintf(f, "JIT_LINK_STATS directChain=%u linkCalls=[%u,%u,%u,%u] linkHits=[%u,%u,%u,%u] directHits=[%u,%u] dynCalls=[%u,%u] dynCacheHits=[%u,%u] dynCacheMisses=[%u,%u] patched=%u unpatched=%u tramps=%u edgesHigh=%u edgesLive=%u edgesFree=%u reused=%u evicted=%u\n",
         (unsigned)NOODS_DIRECT_CHAIN,
         g_linkStubCalls[0], g_linkStubCalls[1], g_linkStubCalls[2], g_linkStubCalls[3],
         g_linkStubHits[0], g_linkStubHits[1], g_linkStubHits[2], g_linkStubHits[3],
         g_directChainHits[0], g_directChainHits[1],
         g_dynStubCalls[0], g_dynStubCalls[1],
+#if NOODS_JIT_DYN_CACHE
+        g_dynCacheHits[0], g_dynCacheHits[1], g_dynCacheMisses[0], g_dynCacheMisses[1],
+#else
+        0u, 0u, 0u, 0u,
+#endif
         g_directPatched, g_directUnpatched, g_directTramps,
         s_linkEdgeCount, s_liveEdgeCount, s_freeEdgeCount, g_directReused, g_directEvicted);
 #endif
