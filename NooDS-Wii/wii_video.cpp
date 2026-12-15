@@ -43,6 +43,9 @@ static void*           gp_fifo = nullptr;
 static Mtx44           perspective;
 static Mtx             modelView;
 static GXRModeObj*     rmode   = nullptr;
+static GXRModeObj*     s_prefMode = nullptr;   // the Wii's own TV mode from the system menu
+static GXRModeObj      s_mode240;              // the same TV standard at 240 progressive lines
+static bool            s_is240p   = false;
 
 static void* hw_mem2_align(size_t size, u32 alignment) {
     u8* lo = (u8*)SYS_GetArena2Lo();
@@ -307,6 +310,65 @@ void Wii_GxRestoreDisplayState() {
     GX_InvalidateTexAll();
 }
 
+// Program the copy from the EFB to the XFB for the current mode.
+static void ApplyDisplayCopy() {
+    GX_SetViewport(0, 0, rmode->fbWidth, rmode->efbHeight, 0, 1);
+    GX_SetScissor(0, 0, rmode->fbWidth, rmode->efbHeight);
+    f32 yscale = GX_GetYScaleFactor(rmode->efbHeight, rmode->xfbHeight);
+    GX_SetDispCopyYScale(yscale);
+    GX_SetDispCopySrc(0, 0, rmode->fbWidth, rmode->efbHeight);
+    GX_SetDispCopyDst(rmode->fbWidth, rmode->xfbHeight);
+    GX_SetCopyFilter(rmode->aa, rmode->sample_pattern, GX_TRUE, rmode->vfilter);
+    GX_SetFieldMode(rmode->field_rendering,
+        ((rmode->viHeight == 2 * rmode->xfbHeight) ? GX_ENABLE : GX_DISABLE));
+}
+
+// 240 progressive lines in the TV standard the Wii is set to: every line is drawn on every
+// field, so nothing flickers and each DS line lands on its own CRT line at the Auto size.
+static void Build240Mode() {
+    const u32 fmt = s_prefMode->viTVMode >> 2;
+    if (fmt == VI_PAL) {
+        s_mode240 = TVPal264Ds;
+        s_mode240.efbHeight = s_mode240.xfbHeight = 240;
+        s_mode240.viHeight  = 480;
+        s_mode240.viYOrigin = (VI_MAX_HEIGHT_PAL - 480) / 4;
+    } else {
+        s_mode240 = TVNtsc240Ds;
+        if (fmt == VI_EURGB60 || fmt == VI_MPAL)
+            s_mode240.viTVMode = VI_TVMODE(fmt, VI_NON_INTERLACE);
+    }
+    // Keep the picture width and position the Wii is already set up for.
+    s_mode240.viWidth   = s_prefMode->viWidth;
+    s_mode240.viXOrigin = s_prefMode->viXOrigin;
+}
+
+// Switch between the Wii's own mode and 240p. Runs on the display thread with GX held,
+// between frames, so nothing is drawing while the VI changes.
+static void ApplyVideoMode(bool want240) {
+    if (want240 == s_is240p) return;
+    GX_DrawDone();
+    if (want240) Build240Mode();
+    rmode = want240 ? &s_mode240 : s_prefMode;
+
+    VIDEO_SetBlack(TRUE);
+    VIDEO_Configure(rmode);
+    // The framebuffers were sized for the larger mode; clear all of it so no old lines show.
+    VIDEO_ClearFrameBuffer(s_prefMode, wiiVid.xfbList[0], 0x00800080);
+    VIDEO_ClearFrameBuffer(s_prefMode, wiiVid.xfbList[1], 0x00800080);
+    VIDEO_SetNextFramebuffer(wiiVid.xfbList[wiiVid.currentXfb]);
+    VIDEO_Flush();
+    VIDEO_WaitVSync();
+    // Let the TV lock onto the new timing before showing a picture.
+    VIDEO_WaitVSync();
+    VIDEO_SetBlack(FALSE);
+    VIDEO_Flush();
+
+    ApplyDisplayCopy();
+    s_is240p = want240;
+}
+
+bool Wii_Is240p() { return s_is240p; }
+
 void Wii_VideoInit() {
     s_displayThread = KThreadGetSelf();
     VIDEO_Init();
@@ -314,7 +376,7 @@ void Wii_VideoInit() {
     PAD_Init();
 
     rmode = VIDEO_GetPreferredMode(nullptr);
-
+    s_prefMode = rmode;
     wiiVid.xfbList[0] = MEM_K0_TO_K1(SYS_AllocateFramebuffer(rmode));
     wiiVid.xfbList[1] = MEM_K0_TO_K1(SYS_AllocateFramebuffer(rmode));
     wiiVid.currentXfb = 0;
@@ -334,14 +396,7 @@ void Wii_VideoInit() {
     GXColor background = { 0x18, 0x18, 0x18, 0xFF };
     GX_SetCopyClear(background, GX_MAX_Z24);
 
-    GX_SetViewport(0, 0, rmode->fbWidth, rmode->efbHeight, 0, 1);
-    f32 yscale = GX_GetYScaleFactor(rmode->efbHeight, rmode->xfbHeight);
-    GX_SetDispCopyYScale(yscale);
-    GX_SetDispCopySrc(0, 0, rmode->fbWidth, rmode->efbHeight);
-    GX_SetDispCopyDst(rmode->fbWidth, rmode->xfbHeight);
-    GX_SetCopyFilter(rmode->aa, rmode->sample_pattern, GX_TRUE, rmode->vfilter);
-    GX_SetFieldMode(rmode->field_rendering,
-        ((rmode->viHeight == 2 * rmode->xfbHeight) ? GX_ENABLE : GX_DISABLE));
+    ApplyDisplayCopy();
 
     GX_SetPixelFmt(GX_PF_RGB8_Z24, GX_ZC_LINEAR);
     GX_SetCullMode(GX_CULL_NONE);
@@ -622,7 +677,6 @@ static const float kSafeY = 24.0f;
 // Scale for a screen shown alone at "Auto": fills the picture in 480i; in 240p it stays at 2x,
 // so every DS line lands on exactly one TV line.
 static float AutoFullScale(bool lowRes) { return lowRes ? 2.0f : 2.5f; }
-static bool s_is240p = false;
 
 static void Wii_ComputeScreenRects(int fbW, int fbH, bool gbaMode, WiiScreenRects* out) {
     static const float kSizeScales[10] = {
@@ -827,6 +881,8 @@ void Wii_VideoSetPreTiled(bool on) { s_preTiled = on; }
 
 void Wii_VideoRender(const uint32_t* srcTop, const uint32_t* srcBottom,
                      bool gbaMode, bool uploadTextures) {
+    ApplyVideoMode(Settings::videoMode == 1);
+
     const int scrW = gbaMode ? GBA_SCREEN_WIDTH  : NDS_SCREEN_WIDTH;
     const int scrH = gbaMode ? GBA_SCREEN_HEIGHT : NDS_SCREEN_HEIGHT;
     const size_t bufSize = (size_t)scrW * scrH * 4;

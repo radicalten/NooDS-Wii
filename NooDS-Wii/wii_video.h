@@ -62,6 +62,8 @@ void Wii_VideoRender(const uint32_t* srcTop, const uint32_t* srcBottom,
 bool Wii_GetTouchScreenRect(float* outLeft, float* outTop,
                             float* outRight, float* outBottom);
 void Wii_VideoFlushAsync();
+// True while the TV runs at 240 progressive lines (Settings::videoMode).
+bool Wii_Is240p();
 // v1.112: the next Wii_VideoRender source pointers are ready-made RGB565 textures
 void Wii_VideoSetPreTiled(bool on);
 // v1.108: GX is shared between the display loop and the emulator thread (hardware 3D)

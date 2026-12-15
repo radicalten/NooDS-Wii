@@ -203,6 +203,9 @@ static const char* const s_rotateNames[] = {
 static const char* const s_cornerNames[] = {
     "Bottom Right", "Bottom Left", "Top Right", "Top Left"
 };
+static const char* const s_videoModeNames[] = {
+    "Auto", "240p"
+};
 static const char* const s_cornerSizeNames[] = {
     "0.50x", "0.75x", "1.00x"
 };
@@ -234,6 +237,7 @@ static const SettingsEntry s_settingsTable[] = {
     { "Screen 2 Size",   &Settings::screen2Size,  10, s_sizeNames,   10 },
     { "Swap Screens",    &Settings::screenSwap,   2,  s_toggleNames, 2 },
     { "Swap Button",     &Settings::swapButton,   2,  s_toggleNames, 2 },
+    { "Video Mode",      &Settings::videoMode,    2,  s_videoModeNames, 2 },
     { "Stylus Edge Clamp",&Settings::stylusEdgeClamp, 2, s_toggleNames, 2 },
     { "Screen Gap",      &Settings::wiiScreenGap, 5,  s_gapNames,    5 },
     { "Screen Filter",   &Settings::screenFilter, 2,  s_filterNames, 2 },
@@ -577,6 +581,7 @@ static void InitializeSettings() {
     Settings::screen2Size  = 0;
     Settings::screenSwap   = 0;
     Settings::swapButton   = 1;
+    Settings::videoMode    = 0;
     Settings::wiiScreenGap = 1;
     Settings::armJit       = 1;
     Settings::gbaFastTiming = 0; // v1p171: cycle-exact unless the user opts in
