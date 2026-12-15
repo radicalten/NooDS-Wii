@@ -30,6 +30,9 @@
 #ifndef NOODS_V161_GX_OVERLAY
 #define NOODS_V161_GX_OVERLAY 0
 #endif
+#ifndef NOODS_GX_DIRECT_3D
+#define NOODS_GX_DIRECT_3D 1
+#endif
 
 extern "C" {
     #include <tuxedo/thread.h>
@@ -49,8 +52,12 @@ public:
 
     void drawScanline(int line);
     uint32_t *getLine(int line);
-    uint8_t getLineAlphaClass(int line) const { return hwFrame ? hwLineAlphaClass[line] : 2; }
+    void ensureCpuUnpacked();
+    uint8_t getLineAlphaClass(int line) { if (!hwFrame) return 2; ensureCpuUnpacked(); return hwLineAlphaClass[line]; }
     bool isHwFrame() const { return hwFrame; }
+    const void *getDirectTex() const { return (hwFrame && hwDirectTex) ? hwDirectTex : nullptr; }
+    uint32_t getDirectTexGen() const { return hwDirectTexGen; }
+    bool isClearOpaque() const { return hwClearOpaque; }
 #if NOODS_V161_GX_OVERLAY
     void prepareGxOverlay();
 #endif
@@ -137,6 +144,10 @@ private:
     // v1.108: hardware (GX) rendering, gx3d.cpp
     bool hwFrame = false;
     uint8_t hwLineAlphaClass[192] = {};
+    uint8_t *hwDirectTex = nullptr;
+    uint32_t hwDirectTexGen = 0;
+    bool hwClearOpaque = false;
+    bool hwCpuUnpacked = true;
     // Temporary output of reference coverage calculation for GX flat spans.
     bool gxSpanCapture = false;
     uint32_t gxSpanBegin = 0, gxSpanEnd = 0;

@@ -43,6 +43,11 @@ public:
     uint32_t *getFramebuffer() { return framebuffer; }
     uint32_t getFbGen() const { return fbGen; }
     const uint32_t *getFbStripGen() const { return fbStripGen; }
+    bool isDirectGx3DFrame() const { return directGx3DFrame; }
+    uint32_t getDirectGx3DBackdrop() const { return directGx3DBackdrop; }
+    bool hasDirectGx3DBehind() const { return directGx3DFrame && directGx3DHasBehind; }
+    const uint32_t *getPre3DCache() const { return pre3dCache; }
+    uint32_t getPre3DBehindGen() const { return pre3dBehindGen; }
     uint32_t *getRawLine() { return layers[0]; }
 
     uint32_t readDispCnt() { return dispCnt; }
@@ -204,7 +209,15 @@ private:
     Pre3DCacheKey pre3dKey[192] = {};
     bool pre3dValid[192] = {};
     bool pre3dHasFront[192] = {};
+    bool pre3dHasBehind[192] = {};
     bool pre3dOutPure2D[192] = {};
+    bool pre3dOutDirect[192] = {};
+    bool directGx3DFrame = false;
+    bool directGx3DHasBehind = false;
+    uint32_t pre3dBehindGen = 1;
+    bool directGx3DLineZero[192] = {};
+    uint32_t directGx3DBackdrop = 0;
+    void backfillDirectGx3D(int upToLine);
     uint16_t pre3dOutBright[192] = {};
     uint64_t pre3dSlot0Mask[192] = {};
     uint32_t lastSeenSlot0Gen = 0;

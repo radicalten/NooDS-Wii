@@ -1,3 +1,7 @@
+#ifdef __wii__
+#include <ogc/cache.h>
+#endif
+#include <malloc.h>
 /*
     Copyright (C) 2019-2025 Hydr8gon
     Copyright (C) 2026 radicalten
@@ -48,6 +52,8 @@ Gpu::~Gpu() {
 
     for (int i = 0; i < 4; i++)
         delete[] framePool[i];
+    free(directBehindTex);
+    directBehindTex = nullptr;
 }
 
 sptr Gpu::GpuThreadEntry(void *arg) {
@@ -162,6 +168,51 @@ static void tile565(const uint32_t *__restrict__ src, uint8_t *__restrict__ dst8
         tile565Strip(src + s * 4 * 256, dst8 + s * 2048);
 }
 
+static inline __attribute__((always_inline)) uint16_t pack1Rgb5A3(uint32_t v) {
+    if (!(v & BIT(31))) return 0u;
+    return (uint16_t)(0x8000u | (((v >> 1) & 0x1Fu) << 10) | (((v >> 7) & 0x1Fu) << 5) | ((v >> 13) & 0x1Fu));
+}
+
+static inline void tileRgb5A3Strip(const uint32_t *__restrict__ r0, uint8_t *__restrict__ dst8) {
+    uint32_t *dst = (uint32_t*)dst8;
+    const uint32_t *r1 = r0 + 256, *r2 = r1 + 256, *r3 = r2 + 256;
+    for (int tx = 0; tx < 256; tx += 4, dst += 8) {
+#ifdef GEKKO
+        __asm__ __volatile__("dcbz 0, %0" : : "r"(dst) : "memory");
+#endif
+        dst[0] = ((uint32_t)pack1Rgb5A3(r0[tx]) << 16) | pack1Rgb5A3(r0[tx + 1]);
+        dst[1] = ((uint32_t)pack1Rgb5A3(r0[tx + 2]) << 16) | pack1Rgb5A3(r0[tx + 3]);
+        dst[2] = ((uint32_t)pack1Rgb5A3(r1[tx]) << 16) | pack1Rgb5A3(r1[tx + 1]);
+        dst[3] = ((uint32_t)pack1Rgb5A3(r1[tx + 2]) << 16) | pack1Rgb5A3(r1[tx + 3]);
+        dst[4] = ((uint32_t)pack1Rgb5A3(r2[tx]) << 16) | pack1Rgb5A3(r2[tx + 1]);
+        dst[5] = ((uint32_t)pack1Rgb5A3(r2[tx + 2]) << 16) | pack1Rgb5A3(r2[tx + 3]);
+        dst[6] = ((uint32_t)pack1Rgb5A3(r3[tx]) << 16) | pack1Rgb5A3(r3[tx + 1]);
+        dst[7] = ((uint32_t)pack1Rgb5A3(r3[tx + 2]) << 16) | pack1Rgb5A3(r3[tx + 3]);
+    }
+}
+
+static void tileRgb5A3(const uint32_t *__restrict__ src, uint8_t *__restrict__ dst8) {
+    for (int s = 0; s < 48; s++)
+        tileRgb5A3Strip(src + s * 4 * 256, dst8 + s * 2048);
+}
+
+static bool tileRgb5A3Dirty(const uint32_t *__restrict__ src, uint8_t *__restrict__ dst8,
+                            const uint32_t *curStrips, uint32_t *slotStrips, bool forceAll,
+                            uint32_t *dirtyRange) {
+    int first = 48, last = -1;
+    for (int s = 0; s < 48; s++) {
+        const uint32_t g = curStrips[s];
+        if (forceAll || slotStrips[s] != g) {
+            tileRgb5A3Strip(src + s * 4 * 256, dst8 + s * 2048);
+            slotStrips[s] = g;
+            if (s < first) first = s;
+            last = s;
+        }
+    }
+    if (dirtyRange) *dirtyRange = (last >= first) ? (((uint32_t)first << 16) | (uint32_t)(last + 1)) : 0u;
+    return last >= first;
+}
+
 static bool tile565Dirty(const uint32_t *__restrict__ src, uint8_t *__restrict__ dst8,
                          const uint32_t *curStrips, uint32_t *slotStrips, bool forceAll,
                          uint32_t *dirtyRange) {
@@ -180,9 +231,11 @@ static bool tile565Dirty(const uint32_t *__restrict__ src, uint8_t *__restrict__
 }
 
 bool Gpu::getFrameTex565(uint8_t *top, uint8_t *bottom, uint32_t *slotTopGen, uint32_t *slotBotGen, bool *topDirty, bool *botDirty,
-                         uint32_t *slotTopStrips, uint32_t *slotBotStrips, uint32_t *topDirtyRange, uint32_t *botDirtyRange) {
+                         uint32_t *slotTopStrips, uint32_t *slotBotStrips, uint32_t *topDirtyRange, uint32_t *botDirtyRange,
+                         Direct3DInfo *direct3DOut) {
     if (!ready)
         return false;
+    if (direct3DOut) *direct3DOut = Direct3DInfo{};
     Buffers &buffers = framebuffers.front();
     bool td = true, bd = true;
     if (topDirtyRange) *topDirtyRange = 48u;
@@ -190,15 +243,46 @@ bool Gpu::getFrameTex565(uint8_t *top, uint8_t *bottom, uint32_t *slotTopGen, ui
     if (buffers.direct) {
         const int topIdx = buffers.topIsA ? 0 : 1;
         const int botIdx = buffers.topIsA ? 1 : 0;
-        const uint32_t curTopGen = (core->gpu2D[topIdx].getFbGen() << 1) | (buffers.topIsA ? 1u : 0u);
-        const uint32_t curBotGen = (core->gpu2D[botIdx].getFbGen() << 1) | (buffers.topIsA ? 0u : 1u);
+        const bool directA = core->gpu2D[0].isDirectGx3DFrame() && (core->gpu3DRenderer.getDirectTex() != nullptr);
+        const bool topDirect = directA && (topIdx == 0);
+        const bool botDirect = directA && (botIdx == 0);
+        if (directA && direct3DOut) {
+            direct3DOut->tex3d = core->gpu3DRenderer.getDirectTex();
+            direct3DOut->texGen = core->gpu3DRenderer.getDirectTexGen();
+            direct3DOut->screenIdx = buffers.topIsA ? 0 : 1;
+            direct3DOut->backdropRgb6 = core->gpu2D[0].getDirectGx3DBackdrop();
+            direct3DOut->opaque3d = core->gpu3DRenderer.isClearOpaque();
+            if (!direct3DOut->opaque3d && core->gpu2D[0].hasDirectGx3DBehind() && core->gpu2D[0].getPre3DCache()) {
+                if (!directBehindTex)
+                    directBehindTex = (uint8_t*)memalign(32, 256 * 192 * 2);
+                if (directBehindTex) {
+                    const uint32_t bgGen = core->gpu2D[0].getPre3DBehindGen();
+                    if (directBehindTexGen != bgGen) {
+                        tile565(core->gpu2D[0].getPre3DCache(), directBehindTex);
+#ifdef __wii__
+                        DCFlushRange(directBehindTex, 256 * 192 * 2);
+#endif
+                        directBehindTexGen = bgGen;
+                    }
+                    direct3DOut->behindTex = directBehindTex;
+                    direct3DOut->behindGen = directBehindTexGen;
+                }
+            }
+        }
+        const uint32_t curTopGen = (core->gpu2D[topIdx].getFbGen() << 2) | (buffers.topIsA ? 2u : 0u) | (topDirect ? 1u : 0u);
+        const uint32_t curBotGen = (core->gpu2D[botIdx].getFbGen() << 2) | (buffers.topIsA ? 0u : 2u) | (botDirect ? 1u : 0u);
         if (!slotTopGen || *slotTopGen != curTopGen) {
             if (slotTopStrips && slotTopGen) {
-                const bool forceAll = (*slotTopGen == 0) || ((*slotTopGen & 1u) != (curTopGen & 1u));
-                td = tile565Dirty(core->gpu2D[topIdx].getFramebuffer(), top,
-                                  core->gpu2D[topIdx].getFbStripGen(), slotTopStrips, forceAll, topDirtyRange);
+                const bool forceAll = (*slotTopGen == 0) || ((*slotTopGen & 3u) != (curTopGen & 3u));
+                if (topDirect)
+                    td = tileRgb5A3Dirty(core->gpu2D[topIdx].getFramebuffer(), top,
+                                         core->gpu2D[topIdx].getFbStripGen(), slotTopStrips, forceAll, topDirtyRange);
+                else
+                    td = tile565Dirty(core->gpu2D[topIdx].getFramebuffer(), top,
+                                      core->gpu2D[topIdx].getFbStripGen(), slotTopStrips, forceAll, topDirtyRange);
             } else {
-                tile565(core->gpu2D[topIdx].getFramebuffer(), top);
+                if (topDirect) tileRgb5A3(core->gpu2D[topIdx].getFramebuffer(), top);
+                else tile565(core->gpu2D[topIdx].getFramebuffer(), top);
             }
             if (slotTopGen) *slotTopGen = curTopGen;
         } else {
@@ -207,11 +291,16 @@ bool Gpu::getFrameTex565(uint8_t *top, uint8_t *bottom, uint32_t *slotTopGen, ui
         }
         if (!slotBotGen || *slotBotGen != curBotGen) {
             if (slotBotStrips && slotBotGen) {
-                const bool forceAll = (*slotBotGen == 0) || ((*slotBotGen & 1u) != (curBotGen & 1u));
-                bd = tile565Dirty(core->gpu2D[botIdx].getFramebuffer(), bottom,
-                                  core->gpu2D[botIdx].getFbStripGen(), slotBotStrips, forceAll, botDirtyRange);
+                const bool forceAll = (*slotBotGen == 0) || ((*slotBotGen & 3u) != (curBotGen & 3u));
+                if (botDirect)
+                    bd = tileRgb5A3Dirty(core->gpu2D[botIdx].getFramebuffer(), bottom,
+                                         core->gpu2D[botIdx].getFbStripGen(), slotBotStrips, forceAll, botDirtyRange);
+                else
+                    bd = tile565Dirty(core->gpu2D[botIdx].getFramebuffer(), bottom,
+                                      core->gpu2D[botIdx].getFbStripGen(), slotBotStrips, forceAll, botDirtyRange);
             } else {
-                tile565(core->gpu2D[botIdx].getFramebuffer(), bottom);
+                if (botDirect) tileRgb5A3(core->gpu2D[botIdx].getFramebuffer(), bottom);
+                else tile565(core->gpu2D[botIdx].getFramebuffer(), bottom);
             }
             if (slotBotGen) *slotBotGen = curBotGen;
         } else {
@@ -241,10 +330,35 @@ void Gpu::peekFrame(uint32_t *out) {
         return;
     }
     const bool topIsA = (powCnt1 & BIT(15)) != 0;
+    const bool directA = core->gpu2D[0].isDirectGx3DFrame() && (core->gpu3DRenderer.getDirectTex() != nullptr);
     const uint32_t *top = core->gpu2D[topIsA ? 0 : 1].getFramebuffer();
     const uint32_t *bot = core->gpu2D[topIsA ? 1 : 0].getFramebuffer();
-    for (int i = 0; i < 256 * 192; i++) out[i] = rgb6ToRgb8(top[i]);
-    for (int i = 0; i < 256 * 192; i++) out[256 * 192 + i] = rgb6ToRgb8(bot[i]);
+    auto emitScreen = [&](uint32_t *dst, const uint32_t *src, bool isDirectA) {
+        if (!isDirectA) {
+            for (int i = 0; i < 256 * 192; i++) dst[i] = rgb6ToRgb8(src[i]);
+            return;
+        }
+        const uint32_t backdrop6 = core->gpu2D[0].getDirectGx3DBackdrop();
+        const uint32_t *const behind = core->gpu2D[0].hasDirectGx3DBehind() ? core->gpu2D[0].getPre3DCache() : nullptr;
+        for (int y = 0; y < 192; y++) {
+            const uint32_t *l3 = core->gpu3DRenderer.getLine(y);
+            const uint32_t *srow = src + y * 256;
+            const uint32_t *brow = behind ? (behind + y * 256) : nullptr;
+            uint32_t *drow = dst + y * 256;
+            for (int x = 0; x < 256; x++) {
+                const uint32_t ov = srow[x];
+                if (ov & BIT(31)) {
+                    drow[x] = rgb6ToRgb8(ov & ~BIT(31));
+                } else {
+                    const uint32_t p3 = l3[x];
+                    const uint32_t bg = brow ? brow[x] : backdrop6;
+                    drow[x] = rgb6ToRgb8((p3 & 0xFC0000u) ? p3 : bg);
+                }
+            }
+        }
+    };
+    emitScreen(out, top, directA && topIsA);
+    emitScreen(out + 256 * 192, bot, directA && !topIsA);
 }
 
 bool Gpu::getFrame(uint32_t *out, bool gbaCrop) {

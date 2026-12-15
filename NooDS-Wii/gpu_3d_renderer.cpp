@@ -264,8 +264,10 @@ uint32_t Gpu3DRenderer::rgba5ToRgba6(uint32_t color) {
 }
 
 uint32_t *Gpu3DRenderer::getLine(int line) {
-    if (hwFrame && activeThreads == 0 && !resShift)
+    if (hwFrame && activeThreads == 0 && !resShift) {
+        ensureCpuUnpacked();
         return &framebuffer[0][line * 512];
+    }
     if (resShift) {
         uint32_t *data = getLine1(line * 2);
         getLine1(line * 2 + 1);
@@ -382,6 +384,8 @@ void Gpu3DRenderer::drawScanline(int line) {
         return;
     }
     if (line == 0) {
+        hwDirectTex = nullptr;
+        hwCpuUnpacked = true;
         // Calculate the scanline bounds for each polygon
         const int polyCount = core->gpu3D.polygonCountOut;
         const bool edgeMark = (disp3DCnt & BIT(5)) != 0;

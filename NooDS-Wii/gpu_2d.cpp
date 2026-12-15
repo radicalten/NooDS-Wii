@@ -136,6 +136,9 @@ void Gpu2D::loadState(FILE *file) {
     fbGen++;
     for (int _s = 0; _s < 48; _s++) fbStripGen[_s]++;
     memset(pre3dValid, 0, sizeof(pre3dValid));
+    memset(pre3dOutDirect, 0, sizeof(pre3dOutDirect));
+    memset(directGx3DLineZero, 0, sizeof(directGx3DLineZero));
+    directGx3DFrame = false;
     memset(pre3dOutPure2D, 0, sizeof(pre3dOutPure2D));
     memset(mode5BgValid, 0, sizeof(mode5BgValid));
     objMaskGen = 0;
@@ -750,6 +753,31 @@ bool Gpu2D::queueGxTextLine(int line) {
 #endif
 }
 
+void Gpu2D::backfillDirectGx3D(int upToLine) {
+    if (!directGx3DFrame) return;
+    directGx3DFrame = false;
+    directGx3DHasBehind = false;
+    if (upToLine <= 0) return;
+    const uint32_t backdrop6 = directGx3DBackdrop;
+    for (int y = 0; y < upToLine; y++) {
+        const uint32_t *const line3D = core->gpu3DRenderer.getLine(y);
+        uint32_t *const dst = &framebuffer[y * 256];
+        for (int x = 0; x < 256; x++) {
+            const uint32_t px = dst[x];
+            if (px & BIT(31)) {
+                dst[x] = px & ~BIT(31);
+            } else {
+                const uint32_t p3 = line3D[x];
+                dst[x] = (p3 & 0xFC0000u) ? p3 : backdrop6;
+            }
+        }
+        directGx3DLineZero[y] = false;
+        pre3dOutDirect[y] = false;
+        fbStripGen[y >> 2]++;
+    }
+    fbGen++;
+}
+
 void Gpu2D::drawScanline(int line) {
     V180_PROFILE_SCOPE(0);
     V180_PROFILE_INC(12);
@@ -761,6 +789,25 @@ void Gpu2D::drawScanline(int line) {
     // v1.118: the raw composed line (layers[0]) is only ever read back by display capture,
     // and only from engine A. The one-pass paths below skip that second store otherwise.
     const bool rawNeeded = engine == 0 && core->gpu.captureMayRead();
+    const bool noMasterBright = ((masterBright >> 14) == 0 || (masterBright & 0x1Fu) == 0);
+    if (engine == 0 && line == 0) {
+        directGx3DHasBehind = false;
+#if NOODS_GX_DIRECT_3D
+        directGx3DFrame = !Settings::highRes3D && !Settings::screenGhost && !Settings::threaded2D && Settings::screenFilter != 1 &&
+                          !core->gbaMode && core->gpu3DRenderer.isHwFrame() &&
+                          core->gpu3DRenderer.getDirectTex() != nullptr;
+#else
+        directGx3DFrame = false;
+#endif
+    }
+    if (engine == 0 && directGx3DFrame) {
+        if (rawNeeded || !noMasterBright || dispMode != 1 || bgMode != 0 ||
+            (dispCnt & (BIT(3) | BIT(8))) != (BIT(3) | BIT(8))) {
+            backfillDirectGx3D(line);
+        } else if (line == 0) {
+            directGx3DBackdrop = rgb5ToRgb6(U8TO16(palette, 0) & ~BIT(15));
+        }
+    }
 
     // Tier 1: Full-scanline dirty cache for static Mode 0 and Mode 5 non-3D lines without windows.
     bool saveLineCache = false;
@@ -853,6 +900,35 @@ void Gpu2D::drawScanline(int line) {
             curPre3DKey.bgOfs1 = (uint32_t)bgHOfs[1] | ((uint32_t)bgVOfs[1] << 16);
             curPre3DKey.bldMosaic = (uint32_t)bldCnt | ((uint32_t)mosaic << 16);
             if (pre3dValid[line] && pre3dKey[line] == curPre3DKey) {
+                if (directGx3DFrame) {
+                    if (!core->gpu3DRenderer.isClearOpaque() && pre3dHasBehind[line])
+                        directGx3DHasBehind = true;
+                    {
+                        if (!pre3dOutDirect[line]) {
+                            uint32_t *const dst = &framebuffer[line * 256];
+                            if (!pre3dHasFront[line]) {
+                                if (!directGx3DLineZero[line]) {
+                                    memset(dst, 0, 256 * sizeof(uint32_t));
+                                    directGx3DLineZero[line] = true;
+                                    fbGen++; fbStripGen[line >> 2]++;
+                                }
+                            } else {
+                                const uint32_t *const c2d = &pre3dCache[line * 256];
+                                const uint8_t *const f2d = &pre3dFlags[line * 256];
+                                for (int i = 0; i < 256; i++)
+                                    dst[i] = (f2d[i] & 1u) ? (BIT(31) | c2d[i]) : 0u;
+                                directGx3DLineZero[line] = false;
+                                fbGen++; fbStripGen[line >> 2]++;
+                            }
+                            pre3dOutDirect[line] = true;
+                            pre3dOutPure2D[line] = false;
+                        }
+                        winMaskValid = false;
+                        objectLineCount = 0;
+                        l1Needed = false;
+                        return;
+                    }
+                }
                 const uint8_t alphaCls = core->gpu3DRenderer.getLineAlphaClass(line);
                 if (alphaCls == 0u) {
                     // 3D layer is 100% transparent on this line: output is pure 2D (c2d) + masterBright.
@@ -933,7 +1009,7 @@ void Gpu2D::drawScanline(int line) {
             // Even on a cache miss, if 3D BG0 is 100% opaque on this line and no 2D BG
             // has strictly higher priority (prio < p3d) and no OBJ can draw on this line,
             // 3D completely occludes all 2D layers regardless of VRAM changes!
-            if (core->gpu3DRenderer.getLineAlphaClass(line) == 1u) {
+            if (!directGx3DFrame && core->gpu3DRenderer.getLineAlphaClass(line) == 1u) {
                 const int p3d = bgCnt[0] & 3;
                 const bool anyBgFront =
                     ((dispCnt & BIT(9))  && (bgCnt[1] & 3) < p3d) ||
@@ -955,7 +1031,11 @@ void Gpu2D::drawScanline(int line) {
             canPre3DCache = true;
         }
     }
-    fbGen++; fbStripGen[line >> 2]++;
+    if (!directGx3DFrame) {
+        fbGen++; fbStripGen[line >> 2]++;
+        directGx3DLineZero[line] = false;
+        pre3dOutDirect[line] = false;
+    }
     pre3dOutPure2D[line] = false;
 
     // Full-strength master brightness (factor >= 16) turns every output pixel white (1)
@@ -1054,6 +1134,15 @@ void Gpu2D::drawScanline(int line) {
         (dispCnt & (BIT(3) | BIT(8))) == (BIT(3) | BIT(8)) &&
         (dispCnt & (0x0F00 | BIT(12) | 0xE000)) == BIT(8) &&
         ((bldCnt & 0xC0) == 0 || ((bldCnt & 0x80) && bldY == 0))) {
+        if (directGx3DFrame) {
+            if (!directGx3DLineZero[line]) {
+                memset(&framebuffer[line * 256], 0, 256 * sizeof(uint32_t));
+                directGx3DLineZero[line] = true;
+                pre3dOutDirect[line] = false;
+                fbGen++; fbStripGen[line >> 2]++;
+            }
+            return;
+        }
         // v1.115: also taken with a brightness effect of strength 0 (a no-op that games leave
         // on). The only blend left is a translucent 3D pixel over the backdrop, when the
         // backdrop is a second target.
@@ -1123,6 +1212,18 @@ void Gpu2D::drawScanline(int line) {
                 if (bg0AllOn && (dispCnt & BIT(14)) && winVFlag[1] && !(winIn & BIT(8))) bg0AllOn = false;
             }
             if (bg0AllOn) {
+                if (directGx3DFrame) {
+                    if (!directGx3DLineZero[line]) {
+                        memset(&framebuffer[line * 256], 0, 256 * sizeof(uint32_t));
+                        directGx3DLineZero[line] = true;
+                        pre3dOutDirect[line] = false;
+                        fbGen++; fbStripGen[line >> 2]++;
+                    }
+                    winMaskValid = false;
+                    objectLineCount = 0;
+                    l1Needed = false;
+                    return;
+                }
                 const uint8_t alphaCls = core->gpu3DRenderer.getLineAlphaClass(line);
                 if (alphaCls == 1u) {
                     memcpy(&framebuffer[line * 256], core->gpu3DRenderer.getLine(line), 256 * sizeof(uint32_t));
@@ -1460,6 +1561,8 @@ void Gpu2D::drawScanline(int line) {
             }
             if (!hasSemiObj) {
                 bool hasFront = false;
+                bool hasBehind = false;
+                const uint32_t backdrop6 = rgb5ToRgb6(backdrop);
                 const int8_t p3d = bgCnt[0] & 3;
                 uint32_t *const c2d = &pre3dCache[line * 256];
                 uint8_t *const f2d = &pre3dFlags[line * 256];
@@ -1468,16 +1571,44 @@ void Gpu2D::drawScanline(int line) {
                 const int8_t *const b0 = blendBits[0];
                 const int bc = bldCnt;
                 for (int i = 0; i < 256; i++) {
-                    c2d[i] = rgb5ToRgb6(l0[i]);
+                    const uint32_t c6 = rgb5ToRgb6(l0[i]);
+                    c2d[i] = c6;
                     uint8_t fl = 0u;
                     if (p0[i] < p3d) { fl |= 1u; hasFront = true; }
+                    else if (p0[i] != 4 && c6 != backdrop6) { hasBehind = true; }
                     if (bc & BIT(8 + b0[i])) fl |= 2u;
                     f2d[i] = fl;
                 }
                 pre3dHasFront[line] = hasFront;
+                pre3dHasBehind[line] = hasBehind;
+                pre3dBehindGen++;
                 pre3dKey[line] = curPre3DKey;
                 pre3dSlot0Mask[line] = curSlot0Mask;
                 pre3dValid[line] = true;
+                if (directGx3DFrame) {
+                    if (!core->gpu3DRenderer.isClearOpaque() && hasBehind)
+                        directGx3DHasBehind = true;
+                    {
+                        uint32_t *const dst = &framebuffer[line * 256];
+                        if (!hasFront) {
+                            if (!directGx3DLineZero[line]) {
+                                memset(dst, 0, 256 * sizeof(uint32_t));
+                                directGx3DLineZero[line] = true;
+                                fbGen++; fbStripGen[line >> 2]++;
+                            }
+                        } else {
+                            for (int i = 0; i < 256; i++)
+                                dst[i] = (f2d[i] & 1u) ? (BIT(31) | c2d[i]) : 0u;
+                            directGx3DLineZero[line] = false;
+                            fbGen++; fbStripGen[line >> 2]++;
+                        }
+                        pre3dOutDirect[line] = true;
+                        winMaskValid = false;
+                        objectLineCount = 0;
+                        l1Needed = false;
+                        return;
+                    }
+                }
                 const uint32_t *const line3D = core->gpu3DRenderer.getLine(line);
                 uint32_t *const dst = &framebuffer[line * 256];
                 const uint8_t alphaCls = core->gpu3DRenderer.getLineAlphaClass(line);
@@ -1524,6 +1655,45 @@ void Gpu2D::drawScanline(int line) {
                     if (bg0AllOn && (dispCnt & BIT(15)) && objectLineHasWin && !(winOut & BIT(8))) bg0AllOn = false;
                 }
                 const int8_t p3d = bgCnt[0] & 3;
+                if (directGx3DFrame) {
+                    const uint32_t *const l0 = layers[0];
+                    const int8_t *const p0 = priorities[0];
+                    uint32_t *const dst = &framebuffer[line * 256];
+                    const int oMin = objMinX, oMax = objMaxX;
+                    if (bg0AllOn) {
+                        if (oMin >= oMax) {
+                            if (!directGx3DLineZero[line]) {
+                                memset(dst, 0, 256 * sizeof(uint32_t));
+                                directGx3DLineZero[line] = true;
+                                pre3dOutDirect[line] = false;
+                                fbGen++; fbStripGen[line >> 2]++;
+                            }
+                        } else {
+                            if (oMin > 0) memset(dst, 0, (size_t)oMin * sizeof(uint32_t));
+                            for (int i = oMin; i < oMax; i++)
+                                dst[i] = (p0[i] < p3d) ? (BIT(31) | rgb5ToRgb6(l0[i])) : 0u;
+                            if (oMax < 256) memset(dst + oMax, 0, (size_t)(256 - oMax) * sizeof(uint32_t));
+                            directGx3DLineZero[line] = false;
+                            pre3dOutDirect[line] = false;
+                            fbGen++; fbStripGen[line >> 2]++;
+                        }
+                    } else {
+                        const uint32_t backdrop6 = rgb5ToRgb6(backdrop);
+                        for (int i = 0; i < 256; i++) {
+                            if (p3d <= p0[i] && (winMaskCache[i] & BIT(0)))
+                                dst[i] = 0u;
+                            else
+                                dst[i] = BIT(31) | ((p0[i] == 4) ? backdrop6 : rgb5ToRgb6(l0[i]));
+                        }
+                        directGx3DLineZero[line] = false;
+                        pre3dOutDirect[line] = false;
+                        fbGen++; fbStripGen[line >> 2]++;
+                    }
+                    winMaskValid = false;
+                    objectLineCount = 0;
+                    l1Needed = false;
+                    return;
+                }
                 const uint32_t *const line3D = core->gpu3DRenderer.getLine(line);
                 const uint32_t *const l0 = layers[0];
                 const int8_t *const p0 = priorities[0];
@@ -1562,6 +1732,7 @@ void Gpu2D::drawScanline(int line) {
                 }
                 goto apply_master_bright;
             }
+            if (engine == 0 && directGx3DFrame) backfillDirectGx3D(line);
             drawText<0>(0, line);
         }
         break;
