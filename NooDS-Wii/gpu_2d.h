@@ -140,6 +140,9 @@ private:
     bool l1Needed = true; // v1.114: this line needs the second (underneath) layer
     bool layer0Empty = false; // true while layers[0] holds only backdrop/prio 4
     bool has3DTranslucent = false; // true if 3D BG0 wrote any alpha<63 pixel on this line
+    int objMinX = 256, objMaxX = 0; // horizontal span of DS OBJ pixels drawn on current line
+    bool objDrewSemi = false;       // true if DS drawObjects wrote any semi-transparent pixel
+    bool objWinAllOn = false;       // true if active windows enable OBJ across all 256 pixels
 
     // Per-scanline dirty cache for static Mode 0 non-3D lines (e.g. static bottom screen)
     // and pre-3D 2D layer cache for Mode 0 3D+2D lines (Engine A).
