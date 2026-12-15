@@ -221,7 +221,8 @@ private:
 
     uint8_t matrixMode = 0;
     bool clipDirty = false;
-    uint8_t clipSmall = 2; // v1.117: 1 = upper rows of the clip matrix are small (see addVertex), 2 = not checked yet
+    uint8_t clipSmall = 2; // v1.117: 1 = upper rows small for 16-bit, 3 = small for < clipMaxCoord, 2 = recheck
+    uint32_t clipMaxCoord = 0;
 
     Matrix projection, projectionStack;
     Matrix coordinate, coordinateStack[32];
@@ -261,6 +262,7 @@ private:
     uint32_t lightColor[4] = {};
     uint8_t shininess[128] = {};
     bool lightCacheDirty = true;
+    uint8_t lightFlags = 0;
     int32_t emiR = 0, emiG = 0, emiB = 0;
     int32_t specLR[4] = {}, specLG[4] = {}, specLB[4] = {};
     int32_t diffLR[4] = {}, diffLG[4] = {}, diffLB[4] = {};
@@ -280,10 +282,14 @@ private:
     static uint32_t rgb5ToRgb6(uint16_t color);
     static Vertex intersection(Vertex *vtx1, Vertex *vtx2, int32_t val1, int32_t val2);
     static bool clipPolygon(Vertex *unclipped, Vertex *clipped, uint8_t *size);
+    static bool clipPolygonWithMask(Vertex *unclipped, Vertex *clipped, uint8_t *size, uint32_t anyOut);
 
     void processVertices();
     void addVertex();
+    __attribute__((noinline)) void updateClipMatrix();
+    __attribute__((noinline)) void texCoordMode3(Vertex &v, int32_t x, int32_t y, int32_t z);
     void addPolygon();
+    __attribute__((noinline)) void clipAndStorePolygon(Vertex *unclipped, uint32_t anyOut, uint8_t size);
 
     void mtxModeCmd(uint32_t param);
     void mtxPushCmd();

@@ -369,6 +369,10 @@ bool Gpu3D::clipPolygon(Vertex *unclipped, Vertex *clipped, uint8_t *size) {
         if (allOut) { *size = 0; return false; }
     }
 
+    return clipPolygonWithMask(unclipped, clipped, size, anyOut);
+}
+
+bool Gpu3D::clipPolygonWithMask(Vertex *unclipped, Vertex *clipped, uint8_t *size, uint32_t anyOut) {
     // Ping-pong buffers without per-plane memcpy, skipping planes with no out-of-bounds vertices
     bool clip = false;
     struct VSlot { Vertex v; VSlot(): v(G3dNoInit{}) {} } scratchSlots[10];
@@ -429,38 +433,38 @@ void Gpu3D::runCommands() {
     const uint32_t fMask = fifo.cap - 1u;
     uint32_t fHead = fifo.head;
     uint32_t fCount = fifo.count;
-    uint32_t pSize = pipeSize;
+    const uint32_t fCountStart = fCount;
 
     Entry entry = fBuf[fHead];
-    int count = paramCounts[entry.command];
+    uint32_t count = paramCounts[entry.command];
     while (cycles < GPU3D_BATCH) {
+        const uint32_t p0 = entry.param;
+        uint32_t p1 = 0;
 
-        // If the command has multiple parameters, fetch them all
-        if (count <= 1) {
-            count = 1;
+        // Pop command parameters from the FIFO ring
+        if (__builtin_expect(count <= 1u, 1)) {
             fHead = (fHead + 1u) & fMask;
             fCount--;
-        } else if (count == 2) {
-            params[0] = entry.param;
-            params[1] = fBuf[(fHead + 1u) & fMask].param;
+        } else if (__builtin_expect(count == 2u, 1)) {
+            p1 = fBuf[(fHead + 1u) & fMask].param;
             fHead = (fHead + 2u) & fMask;
             fCount -= 2u;
         } else {
-            params[0] = entry.param;
-            for (int i = 1; i < count; i++) {
-                params[i] = fBuf[(fHead + (uint32_t)i) & fMask].param;
+            params[0] = p0;
+            for (uint32_t i = 1; i < count; i++) {
+                params[i] = fBuf[(fHead + i) & fMask].param;
             }
-            fHead = (fHead + (uint32_t)count) & fMask;
-            fCount -= (uint32_t)count;
+            fHead = (fHead + count) & fMask;
+            fCount -= count;
         }
 
-        // Execute the geometry command
+        // Execute the geometry command (inline the hottest MKDS/3D commands)
         switch (entry.command) {
-            case 0x10: matrixMode = entry.param & 3u; break; // MTX_MODE
+            case 0x10: matrixMode = p0 & 3u; break; // MTX_MODE
             case 0x11: mtxPushCmd(); break; // MTX_PUSH
-            case 0x12: mtxPopCmd(entry.param); break; // MTX_POP
-            case 0x13: mtxStoreCmd(entry.param); break; // MTX_STORE
-            case 0x14: mtxRestoreCmd(entry.param); break; // MTX_RESTORE
+            case 0x12: mtxPopCmd(p0); break; // MTX_POP
+            case 0x13: mtxStoreCmd(p0); break; // MTX_STORE
+            case 0x14: mtxRestoreCmd(p0); break; // MTX_RESTORE
             case 0x15: mtxIdentityCmd(); break; // MTX_IDENTITY
             case 0x16: mtxLoad44Cmd(params); break; // MTX_LOAD_4x4
             case 0x17: mtxLoad43Cmd(params); break; // MTX_LOAD_4x3
@@ -469,41 +473,69 @@ void Gpu3D::runCommands() {
             case 0x1A: mtxMult33Cmd(params); break; // MTX_MULT_3x3
             case 0x1B: mtxScaleCmd(params); break; // MTX_SCALE
             case 0x1C: mtxTransCmd(params); break; // MTX_TRANS
-            case 0x20: colorCmd(entry.param); break; // COLOR
-            case 0x21: normalCmd(entry.param); break; // NORMAL
-            case 0x22: texCoordCmd(entry.param); break; // TEXCOORD
-            case 0x23: vtx16Cmd(params); break; // VTX_16
-            case 0x24: vtx10Cmd(entry.param); break; // VTX_10
-            case 0x25: vtxXYCmd(entry.param); break; // VTX_XY
-            case 0x26: vtxXZCmd(entry.param); break; // VTX_XZ
-            case 0x27: vtxYZCmd(entry.param); break; // VTX_YZ
-            case 0x28: vtxDiffCmd(entry.param); break; // VTX_DIFF
-            case 0x29: polygonAttr = entry.param; break; // POLYGON_ATTR
-            case 0x2A: texImageParamCmd(entry.param); break; // TEXIMAGE_PARAM
-            case 0x2B: savedPolygon.paletteAddr = entry.param & 0x00001FFFu; break; // PLTT_BASE
-            case 0x30: difAmbCmd(entry.param); break; // DIF_AMB
-            case 0x31: speEmiCmd(entry.param); break; // SPE_EMI
-            case 0x32: lightVectorCmd(entry.param); break; // LIGHT_VECTOR
-            case 0x33: lightColorCmd(entry.param); break; // LIGHT_COLOR
+            case 0x20: savedVertex.color = rgb5ToRgb6((uint16_t)p0); break; // COLOR
+            case 0x21: normalCmd(p0); break; // NORMAL
+            case 0x22: // TEXCOORD
+                if (__builtin_expect(textureCoordMode != 1, 1)) {
+                    s = savedVertex.s = (int16_t)(p0);
+                    t = savedVertex.t = (int16_t)(p0 >> 16);
+                } else {
+                    texCoordCmd(p0);
+                }
+                break;
+            case 0x23: // VTX_16
+                savedVertex.x = (int16_t)(p0);
+                savedVertex.y = (int16_t)(p0 >> 16);
+                savedVertex.z = (int16_t)(p1);
+                addVertex();
+                break;
+            case 0x24: // VTX_10
+                savedVertex.x = ((int32_t)(p0 << 22) >> 22) << 6;
+                savedVertex.y = ((int32_t)(p0 << 12) >> 22) << 6;
+                savedVertex.z = ((int32_t)(p0 << 2) >> 22) << 6;
+                addVertex();
+                break;
+            case 0x25: // VTX_XY
+                savedVertex.x = (int16_t)(p0);
+                savedVertex.y = (int16_t)(p0 >> 16);
+                addVertex();
+                break;
+            case 0x26: // VTX_XZ
+                savedVertex.x = (int16_t)(p0);
+                savedVertex.z = (int16_t)(p0 >> 16);
+                addVertex();
+                break;
+            case 0x27: // VTX_YZ
+                savedVertex.y = (int16_t)(p0);
+                savedVertex.z = (int16_t)(p0 >> 16);
+                addVertex();
+                break;
+            case 0x28: // VTX_DIFF
+                savedVertex.x += (int32_t)(p0 << 22) >> 22;
+                savedVertex.y += (int32_t)(p0 << 12) >> 22;
+                savedVertex.z += (int32_t)(p0 << 2) >> 22;
+                addVertex();
+                break;
+            case 0x29: polygonAttr = p0; break; // POLYGON_ATTR
+            case 0x2A: texImageParamCmd(p0); break; // TEXIMAGE_PARAM
+            case 0x2B: savedPolygon.paletteAddr = p0 & 0x00001FFFu; break; // PLTT_BASE
+            case 0x30: difAmbCmd(p0); break; // DIF_AMB
+            case 0x31: speEmiCmd(p0); break; // SPE_EMI
+            case 0x32: lightVectorCmd(p0); break; // LIGHT_VECTOR
+            case 0x33: lightColorCmd(p0); break; // LIGHT_COLOR
             case 0x34: shininessCmd(params); break; // SHININESS
-            case 0x40: beginVtxsCmd(entry.param); break; // BEGIN_VTXS
+            case 0x40: beginVtxsCmd(p0); break; // BEGIN_VTXS
             case 0x41: break; // END_VTXS
-            case 0x50: swapBuffersCmd(entry.param); break; // SWAP_BUFFERS
-            case 0x60: viewportCmd(entry.param); break; // VIEWPORT
+            case 0x50: swapBuffersCmd(p0); break; // SWAP_BUFFERS
+            case 0x60: viewportCmd(p0); break; // VIEWPORT
             case 0x70: boxTestCmd(params); break; // BOX_TEST
-            case 0x71: posTestCmd(params); break; // POS_TEST
-            case 0x72: vecTestCmd(entry.param); break; // VEC_TEST
+            case 0x71: params[0] = p0; params[1] = p1; posTestCmd(params); break; // POS_TEST
+            case 0x72: vecTestCmd(p0); break; // VEC_TEST
 
         default:
             LOG_CRIT("Unknown GXFIFO command: 0x%X\n", entry.command);
             break;
         }
-
-        // On hardware, FIFO entries are moved into a pipe before being executed
-        // The pipe can hold 4 entries, and is refilled when it runs half empty (2 entries)
-        // As long as there are enough entries, set the pipe size to 3 or 4 depending on when it would refill
-        pSize = 4u - ((pSize + (uint32_t)count) & 1u);
-        if (pSize > fCount) pSize = fCount;
 
         // End a batch early if there aren't enough parameters
         cycles += 2;
@@ -511,11 +543,14 @@ void Gpu3D::runCommands() {
             break;
         entry = fBuf[fHead];
         count = paramCounts[entry.command];
-        if (fCount < (uint32_t)count)
+        if (fCount < count)
             break;
     }
     fifo.head = fHead;
     fifo.count = fCount;
+    // Pipe size depends only on parity of total popped entries, clamped to remaining fCount
+    uint32_t pSize = 4u - ((pipeSize + (fCountStart - fCount)) & 1u);
+    if (pSize > fCount) pSize = fCount;
     pipeSize = pSize;
 
     // Update the FIFO status
@@ -547,59 +582,90 @@ void Gpu3D::runCommands() {
 }
 
 void Gpu3D::processVertices() {
+    const int n = vertexCountIn;
+    if (processCount == n) {
+        memcpy(viewport, viewportNext, sizeof(viewport));
+        return;
+    }
+
     // Scale the viewport based on the high-res 3D setting
-    bool resShift = Settings::highRes3D;
-    uint16_t x = viewport[0] << resShift;
-    uint16_t y = viewport[1] << resShift;
-    uint16_t w = viewport[2] << resShift;
-    uint16_t h = viewport[3] << resShift;
-    uint16_t xMask = (0x200 << resShift) - 1;
-    uint16_t yMask = (0x100 << resShift) - 1;
+    const bool resShift = Settings::highRes3D;
+    const uint16_t x = viewport[0] << resShift;
+    const uint16_t y = viewport[1] << resShift;
+    const uint16_t w = viewport[2] << resShift;
+    const uint16_t h = viewport[3] << resShift;
+    const uint16_t xMask = (0x200 << resShift) - 1;
+    const uint16_t yMask = (0x100 << resShift) - 1;
 
     // Normalize and scale new vertices to the viewport
-    // X coordinates are 9-bit and Y coordinates are 8-bit; invalid viewports can cause wraparound
-    // Z coordinates (and depth values in general) are 24-bit
     const int32_t wi = (int32_t)w, hi = (int32_t)h;
+    const bool evenWH = ((wi | hi) & 1) == 0;
+    const int32_t wi2 = wi >> 1, hi2 = hi >> 1;
     const double dwScale = (double)w, dhScale = (double)h;
-    for (int i = processCount; i < vertexCountIn; i++) {
-        const int32_t vx = verticesIn[i].x, vy = verticesIn[i].y, vz = verticesIn[i].z, vw = verticesIn[i].w;
-        // Exact 32-bit integer fast path (zero int<->FP stack transfers on PowerPC):
-        // |vx|,|vy|,|vw| < 2^20 => |vx+vw|*w < 2^30 < INT32_MAX, |vw*2| < 2^21;
-        // |vz| < 2^17 => |vz*16384| < 2^31.
-        if (__builtin_expect(vw != 0 &&
-            (((uint32_t)(vx + 0xFFFFF) | (uint32_t)(vy + 0xFFFFF) | (uint32_t)(vw + 0xFFFFF)) < 0x1FFFFFu) &&
-            ((uint32_t)(vz + 0x1FFFF) < 0x3FFFFu), 1)) {
-            const int32_t vw2 = vw * 2;
-            verticesIn[i].x = (((vx + vw) * wi) / vw2 + x) & xMask;
-            verticesIn[i].y = (((vw - vy) * hi) / vw2 + y) & yMask;
-            verticesIn[i].z = (int32_t)(((uint32_t)(((int32_t)((uint32_t)vz << 14) / vw) + 0x3FFF)) << 9);
+    Vertex *const vBuf = verticesIn;
+    for (int i = processCount; i < n; i++) {
+        Vertex &v = vBuf[i];
+        const int32_t vw = v.w;
+        if (__builtin_expect(vw == 0, 0)) continue;
+        const int32_t vx = v.x, vy = v.y, vz = v.z;
+        // Exact 32-bit integer X/Y path (even viewport halves factor & doubles safe range to 2^21)
+        if (__builtin_expect(evenWH &&
+            (((uint32_t)(vx + 0x1FFFFF) | (uint32_t)(vy + 0x1FFFFF) | (uint32_t)(vw + 0x1FFFFF)) < 0x3FFFFFu), 1)) {
+            v.x = (((vx + vw) * wi2) / vw + x) & xMask;
+            v.y = (((vw - vy) * hi2) / vw + y) & yMask;
+            if (__builtin_expect((uint32_t)(vz + 0x1FFFF) < 0x3FFFFu, 1)) {
+                v.z = (int32_t)(((uint32_t)(((int32_t)((uint32_t)vz << 14) / vw) + 0x3FFF)) << 9);
+            } else if ((uint32_t)(vz + (1 << 28)) < (1u << 29)) {
+                const double rz = (double)vz * 16384.0 / (double)vw;
+                if (rz > -4.0e6 && rz < 4.0e6)
+                    v.z = (int32_t)(((uint32_t)((int32_t)rz + 0x3FFF)) << 9);
+                else
+                    v.z = (int32_t)(((((int64_t)vz << 14) / vw) + 0x3FFF) << 9);
+            } else {
+                v.z = (int32_t)(((((int64_t)vz << 14) / vw) + 0x3FFF) << 9);
+            }
             continue;
         }
-        // v1.110: double precision exact path when every input fits within 2^28
+        if (((uint32_t)(vx + 0xFFFFF) | (uint32_t)(vy + 0xFFFFF) | (uint32_t)(vw + 0xFFFFF)) < 0x1FFFFFu) {
+            const int32_t vw2 = vw * 2;
+            v.x = (((vx + vw) * wi) / vw2 + x) & xMask;
+            v.y = (((vw - vy) * hi) / vw2 + y) & yMask;
+            if ((uint32_t)(vz + 0x1FFFF) < 0x3FFFFu) {
+                v.z = (int32_t)(((uint32_t)(((int32_t)((uint32_t)vz << 14) / vw) + 0x3FFF)) << 9);
+            } else if ((uint32_t)(vz + (1 << 28)) < (1u << 29)) {
+                const double rz = (double)vz * 16384.0 / (double)vw;
+                if (rz > -4.0e6 && rz < 4.0e6)
+                    v.z = (int32_t)(((uint32_t)((int32_t)rz + 0x3FFF)) << 9);
+                else
+                    v.z = (int32_t)(((((int64_t)vz << 14) / vw) + 0x3FFF) << 9);
+            } else {
+                v.z = (int32_t)(((((int64_t)vz << 14) / vw) + 0x3FFF) << 9);
+            }
+            continue;
+        }
+        // Double precision exact path when every input fits within 2^28
         {
             const int32_t lim = 1 << 28;
-            if (vw != 0 && vw > -lim && vw < lim && vx > -lim && vx < lim && vy > -lim && vy < lim && vz > -lim && vz < lim) {
+            if (vw > -lim && vw < lim && vx > -lim && vx < lim && vy > -lim && vy < lim && vz > -lim && vz < lim) {
                 const double den = (double)(vw * 2), dw = (double)vw;
                 const double rx = (double)(vx + vw) * dwScale / den;
                 const double ry = (double)(vw - vy) * dhScale / den;
                 const double rz = (double)vz * 16384.0 / dw;
                 if (rx > -2.0e9 && rx < 2.0e9 && ry > -2.0e9 && ry < 2.0e9 && rz > -4.0e6 && rz < 4.0e6) {
-                    verticesIn[i].x = ((int32_t)rx + x) & xMask;
-                    verticesIn[i].y = ((int32_t)ry + y) & yMask;
-                    verticesIn[i].z = (int32_t)(((uint32_t)((int32_t)rz + 0x3FFF)) << 9);
+                    v.x = ((int32_t)rx + x) & xMask;
+                    v.y = ((int32_t)ry + y) & yMask;
+                    v.z = (int32_t)(((uint32_t)((int32_t)rz + 0x3FFF)) << 9);
                     continue;
                 }
             }
         }
-        if (verticesIn[i].w != 0) {
-            verticesIn[i].x = (( (int64_t)verticesIn[i].x + verticesIn[i].w) * w / (verticesIn[i].w * 2) + x) & xMask;
-            verticesIn[i].y = ((-(int64_t)verticesIn[i].y + verticesIn[i].w) * h / (verticesIn[i].w * 2) + y) & yMask;
-            verticesIn[i].z = (((((int64_t)verticesIn[i].z << 14) / verticesIn[i].w) + 0x3FFF) << 9);
-        }
+        v.x = (((int64_t)vx + vw) * w / ((int64_t)vw * 2) + x) & xMask;
+        v.y = ((-(int64_t)vy + vw) * h / ((int64_t)vw * 2) + y) & yMask;
+        v.z = (int32_t)(((((int64_t)vz << 14) / vw) + 0x3FFF) << 9);
     }
 
     // Count vertices as processed and update the viewport
-    processCount = vertexCountIn;
+    processCount = n;
     memcpy(viewport, viewportNext, sizeof(viewport));
 }
 
@@ -652,6 +718,32 @@ void Gpu3D::swapBuffers() {
     }
 }
 
+void Gpu3D::updateClipMatrix() {
+    if (clipDirty) {
+        clip = coordinate * projection;
+        clipDirty = false;
+    }
+    const int32_t *m = clip.data;
+    uint64_t maxSum = 0;
+    for (int c = 0; c < 4; c++) {
+        const uint64_t a0 = (uint64_t)(m[c] < 0 ? -(int64_t)m[c] : (int64_t)m[c]);
+        const uint64_t a1 = (uint64_t)(m[4 + c] < 0 ? -(int64_t)m[4 + c] : (int64_t)m[4 + c]);
+        const uint64_t a2 = (uint64_t)(m[8 + c] < 0 ? -(int64_t)m[8 + c] : (int64_t)m[8 + c]);
+        const uint64_t colSum = a0 + a1 + a2;
+        if (colSum > maxSum) maxSum = colSum;
+    }
+    clipMaxCoord = (maxSum == 0ULL) ? 0x7FFFFFFFu : ((maxSum >= 0x80000000ULL) ? 0u : (uint32_t)(0x7FFFFFFFULL / maxSum));
+    clipSmall = (clipMaxCoord > 0x8000u) ? 1 : (clipMaxCoord ? 3 : 0);
+}
+
+void Gpu3D::texCoordMode3(Vertex &v, int32_t x, int32_t y, int32_t z) {
+    const int32_t *tm = texture.data;
+    const int32_t rx = (int32_t)((((int64_t)x * tm[0] + (int64_t)y * tm[4] + (int64_t)z * tm[8]) >> 12) + ((int32_t)s << 12));
+    const int32_t ry = (int32_t)((((int64_t)x * tm[1] + (int64_t)y * tm[5] + (int64_t)z * tm[9]) >> 12) + ((int32_t)t << 12));
+    v.s = rx >> 12;
+    v.t = ry >> 12;
+}
+
 void Gpu3D::addVertex() {
     // Set the new vertex
     if (vertexCountIn >= 6144) return;
@@ -661,42 +753,31 @@ void Gpu3D::addVertex() {
 
     // Transform the texture coordinates
     if (__builtin_expect(textureCoordMode == 3, 0)) {
-        const int32_t *tm = texture.data;
-        const int32_t rx = (int32_t)((((int64_t)x * tm[0] + (int64_t)y * tm[4] + (int64_t)z * tm[8]) >> 12) + ((int32_t)s << 12));
-        const int32_t ry = (int32_t)((((int64_t)x * tm[1] + (int64_t)y * tm[5] + (int64_t)z * tm[9]) >> 12) + ((int32_t)t << 12));
-        v.s = rx >> 12;
-        v.t = ry >> 12;
+        texCoordMode3(v, x, y, z);
     } else {
         v.s = savedVertex.s;
         v.t = savedVertex.t;
     }
 
-    // Update the clip matrix if necessary
-    if (__builtin_expect(clipDirty, 0)) {
-        clip = coordinate * projection;
-        clipDirty = false;
-        clipSmall = 2;
-    }
+    // Update the clip matrix & column bound lazily via cold out-of-line helper
+    if (__builtin_expect(clipDirty || clipSmall == 2, 0))
+        updateClipMatrix();
 
-    // Transform the vertex: w is always 1<<12. Compute exact column L1-norm bound once per clip matrix:
-    //   clipSmall == 1: maxColSum <= 0xFFFE  -> 32-bit exact for all 16-bit x,y,z in [-0x8000, 0x7FFF]
-    //   clipSmall == 3: maxColSum <= 0x3FFFC -> 32-bit exact for 14-bit x,y,z in [-0x2000, 0x1FFF]
-    //   otherwise: inline 3-term 64-bit transform (skips w*m[12..15] and Vertex struct copies).
+    // Transform the vertex: w is always 1<<12.
     {
         const int32_t *m = clip.data;
-        if (__builtin_expect(clipSmall == 2, 0)) {
-            uint64_t maxSum = 0;
-            for (int c = 0; c < 4; c++) {
-                const uint64_t a0 = (uint64_t)(m[c] < 0 ? -(int64_t)m[c] : (int64_t)m[c]);
-                const uint64_t a1 = (uint64_t)(m[4 + c] < 0 ? -(int64_t)m[4 + c] : (int64_t)m[4 + c]);
-                const uint64_t a2 = (uint64_t)(m[8 + c] < 0 ? -(int64_t)m[8 + c] : (int64_t)m[8 + c]);
-                const uint64_t colSum = a0 + a1 + a2;
-                if (colSum > maxSum) maxSum = colSum;
-            }
-            clipSmall = (maxSum <= 0xFFFEULL) ? 1 : ((maxSum <= 0x3FFFCULL) ? 3 : 0);
+        bool use32 = false;
+        if (__builtin_expect(clipSmall == 1, 1)) {
+            use32 = (((uint32_t)(x + 0x8000) | (uint32_t)(y + 0x8000) | (uint32_t)(z + 0x8000)) < 0x10000u);
+        } else if (clipSmall == 3) {
+            const uint32_t ax = (uint32_t)(x < 0 ? -x : x);
+            const uint32_t ay = (uint32_t)(y < 0 ? -y : y);
+            const uint32_t az = (uint32_t)(z < 0 ? -z : z);
+            uint32_t am = (ax > ay) ? ax : ay;
+            if (az > am) am = az;
+            use32 = (am < clipMaxCoord);
         }
-        if ((clipSmall == 1 && (((uint32_t)(x + 0x8000) | (uint32_t)(y + 0x8000) | (uint32_t)(z + 0x8000)) < 0x10000u)) ||
-            (clipSmall == 3 && (((uint32_t)(x + 0x2000) | (uint32_t)(y + 0x2000) | (uint32_t)(z + 0x2000)) < 0x4000u))) {
+        if (__builtin_expect(use32, 1)) {
             v.x = (int32_t)((uint32_t)m[12] + (uint32_t)((x * m[0] + y * m[4] + z * m[8]) >> 12));
             v.y = (int32_t)((uint32_t)m[13] + (uint32_t)((x * m[1] + y * m[5] + z * m[9]) >> 12));
             v.z = (int32_t)((uint32_t)m[14] + (uint32_t)((x * m[2] + y * m[6] + z * m[10]) >> 12));
@@ -745,183 +826,202 @@ void Gpu3D::addPolygon() {
         unclipped = &verticesIn[savedPolygon.vertices];
     }
 
-    // Get the components of the second and third vertices, relative to the first
-    const int32_t x1i = unclipped[1].x - unclipped[0].x;
-    const int32_t y1i = unclipped[1].y - unclipped[0].y;
-    const int32_t w1i = unclipped[1].w - unclipped[0].w;
-    const int32_t x2i = unclipped[2].x - unclipped[0].x;
-    const int32_t y2i = unclipped[2].y - unclipped[0].y;
-    const int32_t w2i = unclipped[2].w - unclipped[0].w;
+    // Branchless single-pass 6-plane frustum outcode check BEFORE 64-bit cross/dot product.
+    // Trivially rejects off-screen polygons immediately and passes exact anyOut mask to clipping.
+    uint32_t anyOut = 0, allOut = 0x3Fu;
+    for (int j = 0; j < size; j++) {
+        const Vertex &v = unclipped[j];
+        const int32_t vx = v.x, vy = v.y, vz = v.z, vw = v.w;
+        uint32_t out;
+        if (__builtin_expect((((uint32_t)(vx + 0x40000000) | (uint32_t)(vy + 0x40000000) |
+                               (uint32_t)(vz + 0x40000000) | (uint32_t)(vw + 0x40000000)) < 0x80000000u), 1)) {
+            out = (((uint32_t)(vx + vw) >> 31)) |
+                  (((uint32_t)(vw - vx) >> 31) << 1) |
+                  (((uint32_t)(vy + vw) >> 31) << 2) |
+                  (((uint32_t)(vw - vy) >> 31) << 3) |
+                  (((uint32_t)(vz + vw) >> 31) << 4) |
+                  (((uint32_t)(vw - vz) >> 31) << 5);
+        } else {
+            const int32_t nw = -vw;
+            out = (uint32_t)(vx < nw) | ((uint32_t)(-vx < nw) << 1) |
+                  ((uint32_t)(vy < nw) << 2) | ((uint32_t)(-vy < nw) << 3) |
+                  ((uint32_t)(vz < nw) << 4) | ((uint32_t)(-vz < nw) << 5);
+        }
+        allOut &= out;
+        anyOut |= out;
+    }
 
-    int64_t dot;
-    if ((((uint32_t)(x1i + 0x7FFF) | (uint32_t)(y1i + 0x7FFF) | (uint32_t)(w1i + 0x7FFF) |
-          (uint32_t)(x2i + 0x7FFF) | (uint32_t)(y2i + 0x7FFF) | (uint32_t)(w2i + 0x7FFF)) < 0xFFFFu)) {
-        // All deltas fit in signed 15-bit: each 32-bit cross component fits in signed 30-bit (exact, no shift)
-        const int32_t xc = y1i * w2i - w1i * y2i;
-        const int32_t yc = w1i * x2i - x1i * w2i;
-        const int32_t wc = x1i * y2i - y1i * x2i;
-        dot = (int64_t)xc * unclipped[0].x + (int64_t)yc * unclipped[0].y + (int64_t)wc * unclipped[0].w;
+    bool cull = false;
+    if (allOut) {
+        if (polygonType == 2) clockwise = !clockwise;
+        cull = true;
     } else {
-        const int64_t x1 = x1i, y1 = y1i, w1 = w1i;
-        const int64_t x2 = x2i, y2 = y2i, w2 = w2i;
-        int64_t xc = y1 * w2 - w1 * y2;
-        int64_t yc = w1 * x2 - x1 * w2;
-        int64_t wc = x1 * y2 - y1 * x2;
-        // Single-step exact 4-bit alignment to int32_t (identical to while-loop >> 4)
-        const uint64_t hi = (uint64_t)(xc ^ (xc >> 63)) | (uint64_t)(yc ^ (yc >> 63)) | (uint64_t)(wc ^ (wc >> 63));
-        const uint32_t top = (uint32_t)(hi >> 31);
-        if (top) {
-            const int shift = ((32 - __builtin_clz(top)) + 3) & ~3;
-            xc >>= shift;
-            yc >>= shift;
-            wc >>= shift;
-        }
-        dot = (int64_t)(int32_t)xc * unclipped[0].x + (int64_t)(int32_t)yc * unclipped[0].y + (int64_t)(int32_t)wc * unclipped[0].w;
-    }
+        // Get the components of the second and third vertices, relative to the first
+        const int32_t x1i = unclipped[1].x - unclipped[0].x;
+        const int32_t y1i = unclipped[1].y - unclipped[0].y;
+        const int32_t w1i = unclipped[1].w - unclipped[0].w;
+        const int32_t x2i = unclipped[2].x - unclipped[0].x;
+        const int32_t y2i = unclipped[2].y - unclipped[0].y;
+        const int32_t w2i = unclipped[2].w - unclipped[0].w;
 
-    // Separate from vertex store order, the renderer needs to know the raw polygon orientation to calculate edges
-    savedPolygon.clockwise = (dot < 0);
-
-    // Every other triangle strip polygon is stored clockwise instead of counter-clockwise
-    // Keep track of this, and reverse the dot product of clockwise polygons to accomodate
-    if (polygonType == 2) {
-        if (clockwise) dot = -dot;
-        clockwise = !clockwise;
-    }
-
-    // Check if the polygon should be culled, and inline the 6-plane outcode check
-    // before invoking clipPolygon() (skips ~88.6% of clipPolygon calls and stack work)
-    VSlot clippedSlots[10];
-    Vertex *const clipped = &clippedSlots[0].v;
-    bool cull = (!renderFront && dot > 0) || (!renderBack && dot < 0);
-    bool clip = false;
-    if (!cull) {
-        bool allInside = true;
-        for (int j = 0; j < size; j++) {
-            const Vertex &v = unclipped[j];
-            const int32_t w = v.w;
-            const uint32_t w2 = (uint32_t)w << 1;
-            if (w < 0 || w >= 0x40000000 ||
-                (uint32_t)(v.x + w) > w2 ||
-                (uint32_t)(v.y + w) > w2 ||
-                (uint32_t)(v.z + w) > w2) {
-                allInside = false;
-                break;
+        int64_t dot;
+        if ((((uint32_t)(x1i + 0x7FFF) | (uint32_t)(y1i + 0x7FFF) | (uint32_t)(w1i + 0x7FFF) |
+              (uint32_t)(x2i + 0x7FFF) | (uint32_t)(y2i + 0x7FFF) | (uint32_t)(w2i + 0x7FFF)) < 0xFFFFu)) {
+            const int32_t xc = y1i * w2i - w1i * y2i;
+            const int32_t yc = w1i * x2i - x1i * w2i;
+            const int32_t wc = x1i * y2i - y1i * x2i;
+            dot = (int64_t)xc * unclipped[0].x + (int64_t)yc * unclipped[0].y + (int64_t)wc * unclipped[0].w;
+        } else {
+            const int64_t x1 = x1i, y1 = y1i, w1 = w1i;
+            const int64_t x2 = x2i, y2 = y2i, w2 = w2i;
+            int64_t xc = y1 * w2 - w1 * y2;
+            int64_t yc = w1 * x2 - x1 * w2;
+            int64_t wc = x1 * y2 - y1 * x2;
+            const uint64_t hi = (uint64_t)(xc ^ (xc >> 63)) | (uint64_t)(yc ^ (yc >> 63)) | (uint64_t)(wc ^ (wc >> 63));
+            const uint32_t top = (uint32_t)(hi >> 31);
+            if (top) {
+                const int shift = ((32 - __builtin_clz(top)) + 3) & ~3;
+                xc >>= shift;
+                yc >>= shift;
+                wc >>= shift;
             }
+            dot = (int64_t)(int32_t)xc * unclipped[0].x + (int64_t)(int32_t)yc * unclipped[0].y + (int64_t)(int32_t)wc * unclipped[0].w;
         }
-        if (__builtin_expect(!allInside, 0)) {
-            clip = clipPolygon(unclipped, clipped, &savedPolygon.size);
+
+        // Separate from vertex store order, the renderer needs to know the raw polygon orientation to calculate edges
+        savedPolygon.clockwise = (dot < 0);
+
+        // Every other triangle strip polygon is stored clockwise instead of counter-clockwise
+        if (polygonType == 2) {
+            if (clockwise) dot = -dot;
+            clockwise = !clockwise;
         }
+
+        cull = (!renderFront && dot > 0) || (!renderBack && dot < 0);
     }
 
     // Discard polygons that should be culled or are outside of the view area
-    if (cull || savedPolygon.size == 0) {
+    if (cull) {
         switch (polygonType) {
-        case 0: case 1: // Separate polygons
-            // Discard the vertices
+        case 0: case 1:
             vertexCountIn -= size;
             return;
-
-        case 2: // Triangle strips
-            if (vertexCount == 3) { // First triangle in the strip
-                // Discard the first vertex, but keep the other 2 for the next triangle
+        case 2:
+            if (vertexCount == 3) {
                 verticesIn[vertexCountIn - 3] = verticesIn[vertexCountIn - 2];
                 verticesIn[vertexCountIn - 2] = verticesIn[vertexCountIn - 1];
                 vertexCountIn--;
                 vertexCount--;
-            }
-            else if (vertexCountIn < 6144) {
-                // End the previous strip, and start a new one with the last 2 vertices
+            } else if (vertexCountIn < 6144) {
                 verticesIn[vertexCountIn - 0] = verticesIn[vertexCountIn - 1];
                 verticesIn[vertexCountIn - 1] = verticesIn[vertexCountIn - 2];
                 vertexCountIn++;
                 vertexCount = 2;
             }
             return;
-
-        case 3: // Quad strips
-            if (vertexCount == 4) { // First quad in the strip
-                // Discard the first 2 vertices, but keep the other 2 for the next quad
+        case 3:
+            if (vertexCount == 4) {
                 verticesIn[vertexCountIn - 4] = verticesIn[vertexCountIn - 2];
                 verticesIn[vertexCountIn - 3] = verticesIn[vertexCountIn - 1];
                 vertexCountIn -= 2;
                 vertexCount -= 2;
-            }
-            else {
-                // End the previous strip, and start a new one with the last 2 vertices
+            } else {
                 vertexCount = 2;
             }
             return;
         }
     }
 
-    // Update the vertices of clipped polygons
+    if (__builtin_expect(anyOut != 0, 0)) {
+        clipAndStorePolygon(unclipped, anyOut, size);
+        return;
+    }
+
+    // Set the new unclipped polygon
+    polygonsIn[polygonCountIn] = savedPolygon;
+    polygonsIn[polygonCountIn].crossed = (polygonType == 3);
+    polygonsIn[polygonCountIn].paletteAddr <<= 4 - (savedPolygon.textureFmt == 2);
+    polygonCountIn++;
+}
+
+void Gpu3D::clipAndStorePolygon(Vertex *unclipped, uint32_t anyOut, uint8_t size) {
+    struct VSlot { Vertex v; VSlot(): v(G3dNoInit{}) {} } clippedSlots[10];
+    Vertex *const clipped = &clippedSlots[0].v;
+    const bool clip = clipPolygonWithMask(unclipped, clipped, &savedPolygon.size, anyOut);
+
+    if (savedPolygon.size == 0) {
+        switch (polygonType) {
+        case 0: case 1:
+            vertexCountIn -= size;
+            return;
+        case 2:
+            if (vertexCount == 3) {
+                verticesIn[vertexCountIn - 3] = verticesIn[vertexCountIn - 2];
+                verticesIn[vertexCountIn - 2] = verticesIn[vertexCountIn - 1];
+                vertexCountIn--;
+                vertexCount--;
+            } else if (vertexCountIn < 6144) {
+                verticesIn[vertexCountIn - 0] = verticesIn[vertexCountIn - 1];
+                verticesIn[vertexCountIn - 1] = verticesIn[vertexCountIn - 2];
+                vertexCountIn++;
+                vertexCount = 2;
+            }
+            return;
+        case 3:
+            if (vertexCount == 4) {
+                verticesIn[vertexCountIn - 4] = verticesIn[vertexCountIn - 2];
+                verticesIn[vertexCountIn - 3] = verticesIn[vertexCountIn - 1];
+                vertexCountIn -= 2;
+                vertexCount -= 2;
+            } else {
+                vertexCount = 2;
+            }
+            return;
+        }
+    }
+
     if (clip) {
         switch (polygonType) {
-        case 0: case 1: // Separate polygons
-            // Remove the unclipped vertices
+        case 0: case 1:
             vertexCountIn -= size;
-
-            // Add the clipped vertices
             for (int i = 0; i < savedPolygon.size; i++) {
                 if (vertexCountIn >= 6144) return;
-                verticesIn[vertexCountIn] = clipped[i];
-                vertexCountIn++;
+                verticesIn[vertexCountIn++] = clipped[i];
             }
             break;
-
-        case 2: { // Triangle strips
-            // Save the last 2 unclipped vertices before overwriting verticesIn
+        case 2: {
             const Vertex keep1 = unclipped[1];
             const Vertex keep2 = unclipped[2];
-
-            // Remove the unclipped vertices
             vertexCountIn -= (vertexCount == 3) ? 3 : 1;
             savedPolygon.vertices = vertexCountIn;
-
-            // Add the clipped vertices
             for (int i = 0; i < savedPolygon.size; i++) {
                 if (vertexCountIn >= 6144) return;
-                verticesIn[vertexCountIn] = clipped[i];
-                vertexCountIn++;
+                verticesIn[vertexCountIn++] = clipped[i];
             }
-
-            // End the previous strip, and start a new one with the last 2 vertices
             if (vertexCountIn < 6144) verticesIn[vertexCountIn++] = keep1;
             if (vertexCountIn < 6144) verticesIn[vertexCountIn++] = keep2;
             vertexCount = 2;
             break;
         }
-
-        case 3: // Quad strips
-            // Remove the unclipped vertices
+        case 3:
             vertexCountIn -= (vertexCount == 4) ? 4 : 2;
             savedPolygon.vertices = vertexCountIn;
-
-            // Add the clipped vertices
             for (int i = 0; i < savedPolygon.size; i++) {
                 if (vertexCountIn >= 6144) return;
-                verticesIn[vertexCountIn] = clipped[i];
-                vertexCountIn++;
+                verticesIn[vertexCountIn++] = clipped[i];
             }
-
-            // End the previous strip, and start a new one with the last 2 vertices
             for (int i = 0; i < 2; i++) {
                 if (vertexCountIn >= 6144) return;
-                verticesIn[vertexCountIn] = unclipped[3 - i];
-                vertexCountIn++;
+                verticesIn[vertexCountIn++] = unclipped[3 - i];
             }
             vertexCount = 2;
             break;
         }
     }
 
-    // Set the new polygon
     polygonsIn[polygonCountIn] = savedPolygon;
     polygonsIn[polygonCountIn].crossed = (polygonType == 3 && !clip);
     polygonsIn[polygonCountIn].paletteAddr <<= 4 - (savedPolygon.textureFmt == 2);
-
-    // Move to the next polygon
     polygonCountIn++;
 }
 
@@ -1333,14 +1433,15 @@ void Gpu3D::rebuildLightCache() {
         diffLR[i] = diffR * lr; diffLG[i] = diffG * lg; diffLB[i] = diffB * lb;
         ambLR[i]  = (ambR * lr) >> 6; ambLG[i] = (ambG * lg) >> 6; ambLB[i] = (ambB * lb) >> 6;
     }
+    lightFlags = (specularColor ? 1u : 0u) | (diffuseColor ? 2u : 0u) | (ambientColor ? 4u : 0u);
     lightCacheDirty = false;
 }
 
 void Gpu3D::normalCmd(uint32_t param) {
     // Get the normal vector directly into registers
-    int32_t ix = ((int16_t)((param & 0x000003FFu) << 6)) >> 3;
-    int32_t iy = ((int16_t)((param & 0x000FFC00u) >> 4)) >> 3;
-    int32_t iz = ((int16_t)((param & 0x3FF00000u) >> 14)) >> 3;
+    const int32_t ix = ((int32_t)(param << 22) >> 22) << 3;
+    const int32_t iy = ((int32_t)(param << 12) >> 22) << 3;
+    const int32_t iz = ((int32_t)(param << 2) >> 22) << 3;
 
     // Transform the texture coordinates
     if (__builtin_expect(textureCoordMode == 2, 0)) {
@@ -1385,58 +1486,114 @@ void Gpu3D::normalCmd(uint32_t param) {
         rebuildLightCache();
 
     int32_t r = emiR, g = emiG, b = emiB;
-    const bool hasSpec = (specularColor != 0);
-    const bool hasDiff = (diffuseColor != 0);
-    const bool hasAmb  = (ambientColor != 0);
-    const bool normSmall = (((uint32_t)(nx + 0x20000) | (uint32_t)(ny + 0x20000) | (uint32_t)(nz + 0x20000)) < 0x40000u);
-
-    for (uint8_t lmask = enabledLights; lmask; lmask &= (uint8_t)(lmask - 1)) {
-        const int i = __builtin_ctz((unsigned)lmask);
-
-        if (hasSpec) {
-            const Vector &hv = halfVector[i];
-            int shininessLevel = normSmall
-                ? -((hv.x * nx + hv.y * ny + hv.z * nz) >> 12)
-                : -(int)(((int64_t)hv.x * nx + (int64_t)hv.y * ny + (int64_t)hv.z * nz) >> 12);
-            if (shininessLevel > 0) {
-                if (shininessLevel > (1 << 12)) shininessLevel = (1 << 12);
-                shininessLevel = (shininessLevel * shininessLevel) >> 12;
-                if (shininessEnabled) shininessLevel = shininess[shininessLevel >> 5] << 4;
-                if (shininessLevel) {
-                    r += (specLR[i] * shininessLevel) >> 18;
-                    g += (specLG[i] * shininessLevel) >> 18;
-                    b += (specLB[i] * shininessLevel) >> 18;
+    const uint8_t lflags = lightFlags;
+    if (__builtin_expect((((uint32_t)(nx + 0x20000) | (uint32_t)(ny + 0x20000) | (uint32_t)(nz + 0x20000)) < 0x40000u), 1)) {
+        if (__builtin_expect((lflags & 1u) == 0, 1)) {
+            for (uint8_t lmask = enabledLights; lmask; lmask &= (uint8_t)(lmask - 1)) {
+                const int i = __builtin_ctz((unsigned)lmask);
+                if (lflags & 2u) {
+                    const Vector &lv = lightVector[i];
+                    int diffuseLevel = -((lv.x * nx + lv.y * ny + lv.z * nz) >> 12);
+                    if (diffuseLevel > 0) {
+                        if (diffuseLevel > (1 << 12)) diffuseLevel = (1 << 12);
+                        r += (diffLR[i] * diffuseLevel) >> 18;
+                        g += (diffLG[i] * diffuseLevel) >> 18;
+                        b += (diffLB[i] * diffuseLevel) >> 18;
+                    }
                 }
-            } else if (shininessEnabled && shininess[0]) {
-                const int s0 = shininess[0] << 4;
-                r += (specLR[i] * s0) >> 18;
-                g += (specLG[i] * s0) >> 18;
-                b += (specLB[i] * s0) >> 18;
+                if (lflags & 4u) {
+                    r += ambLR[i];
+                    g += ambLG[i];
+                    b += ambLB[i];
+                }
+                if (r > 0x3F) r = 0x3F;
+                if (g > 0x3F) g = 0x3F;
+                if (b > 0x3F) b = 0x3F;
             }
+            savedVertex.color = (b << 12) | (g << 6) | r;
+            return;
         }
-
-        if (hasDiff) {
-            const Vector &lv = lightVector[i];
-            int diffuseLevel = normSmall
-                ? -((lv.x * nx + lv.y * ny + lv.z * nz) >> 12)
-                : -(int)(((int64_t)lv.x * nx + (int64_t)lv.y * ny + (int64_t)lv.z * nz) >> 12);
-            if (diffuseLevel > 0) {
-                if (diffuseLevel > (1 << 12)) diffuseLevel = (1 << 12);
-                r += (diffLR[i] * diffuseLevel) >> 18;
-                g += (diffLG[i] * diffuseLevel) >> 18;
-                b += (diffLB[i] * diffuseLevel) >> 18;
+        for (uint8_t lmask = enabledLights; lmask; lmask &= (uint8_t)(lmask - 1)) {
+            const int i = __builtin_ctz((unsigned)lmask);
+            if (lflags & 1u) {
+                const Vector &hv = halfVector[i];
+                int shininessLevel = -((hv.x * nx + hv.y * ny + hv.z * nz) >> 12);
+                if (shininessLevel > 0) {
+                    if (shininessLevel > (1 << 12)) shininessLevel = (1 << 12);
+                    shininessLevel = (shininessLevel * shininessLevel) >> 12;
+                    if (shininessEnabled) shininessLevel = shininess[shininessLevel >> 5] << 4;
+                    if (shininessLevel) {
+                        r += (specLR[i] * shininessLevel) >> 18;
+                        g += (specLG[i] * shininessLevel) >> 18;
+                        b += (specLB[i] * shininessLevel) >> 18;
+                    }
+                } else if (shininessEnabled && shininess[0]) {
+                    const int s0 = shininess[0] << 4;
+                    r += (specLR[i] * s0) >> 18;
+                    g += (specLG[i] * s0) >> 18;
+                    b += (specLB[i] * s0) >> 18;
+                }
             }
+            if (lflags & 2u) {
+                const Vector &lv = lightVector[i];
+                int diffuseLevel = -((lv.x * nx + lv.y * ny + lv.z * nz) >> 12);
+                if (diffuseLevel > 0) {
+                    if (diffuseLevel > (1 << 12)) diffuseLevel = (1 << 12);
+                    r += (diffLR[i] * diffuseLevel) >> 18;
+                    g += (diffLG[i] * diffuseLevel) >> 18;
+                    b += (diffLB[i] * diffuseLevel) >> 18;
+                }
+            }
+            if (lflags & 4u) {
+                r += ambLR[i];
+                g += ambLG[i];
+                b += ambLB[i];
+            }
+            if (r > 0x3F) r = 0x3F;
+            if (g > 0x3F) g = 0x3F;
+            if (b > 0x3F) b = 0x3F;
         }
-
-        if (hasAmb) {
-            r += ambLR[i];
-            g += ambLG[i];
-            b += ambLB[i];
+    } else {
+        for (uint8_t lmask = enabledLights; lmask; lmask &= (uint8_t)(lmask - 1)) {
+            const int i = __builtin_ctz((unsigned)lmask);
+            if (lflags & 1u) {
+                const Vector &hv = halfVector[i];
+                int shininessLevel = -(int)(((int64_t)hv.x * nx + (int64_t)hv.y * ny + (int64_t)hv.z * nz) >> 12);
+                if (shininessLevel > 0) {
+                    if (shininessLevel > (1 << 12)) shininessLevel = (1 << 12);
+                    shininessLevel = (shininessLevel * shininessLevel) >> 12;
+                    if (shininessEnabled) shininessLevel = shininess[shininessLevel >> 5] << 4;
+                    if (shininessLevel) {
+                        r += (specLR[i] * shininessLevel) >> 18;
+                        g += (specLG[i] * shininessLevel) >> 18;
+                        b += (specLB[i] * shininessLevel) >> 18;
+                    }
+                } else if (shininessEnabled && shininess[0]) {
+                    const int s0 = shininess[0] << 4;
+                    r += (specLR[i] * s0) >> 18;
+                    g += (specLG[i] * s0) >> 18;
+                    b += (specLB[i] * s0) >> 18;
+                }
+            }
+            if (lflags & 2u) {
+                const Vector &lv = lightVector[i];
+                int diffuseLevel = -(int)(((int64_t)lv.x * nx + (int64_t)lv.y * ny + (int64_t)lv.z * nz) >> 12);
+                if (diffuseLevel > 0) {
+                    if (diffuseLevel > (1 << 12)) diffuseLevel = (1 << 12);
+                    r += (diffLR[i] * diffuseLevel) >> 18;
+                    g += (diffLG[i] * diffuseLevel) >> 18;
+                    b += (diffLB[i] * diffuseLevel) >> 18;
+                }
+            }
+            if (lflags & 4u) {
+                r += ambLR[i];
+                g += ambLG[i];
+                b += ambLB[i];
+            }
+            if (r > 0x3F) r = 0x3F;
+            if (g > 0x3F) g = 0x3F;
+            if (b > 0x3F) b = 0x3F;
         }
-
-        if (r > 0x3F) r = 0x3F;
-        if (g > 0x3F) g = 0x3F;
-        if (b > 0x3F) b = 0x3F;
     }
     savedVertex.color = (b << 12) | (g << 6) | r;
 }
@@ -1593,8 +1750,9 @@ void Gpu3D::beginVtxsCmd(uint32_t param) {
     if (vertexCount < 3 + (polygonType & 1))
         vertexCountIn -= vertexCount;
 
-    // Process the previous vertex list and start a new one
-    processVertices();
+    // Only flush pending vertices when the viewport actually changed; swapBuffers() processes the rest in one batch
+    if (__builtin_expect(memcmp(viewport, viewportNext, sizeof(viewport)) != 0, 0))
+        processVertices();
     polygonType = param & 0x00000003;
     vertexCount = 0;
     clockwise = false;
