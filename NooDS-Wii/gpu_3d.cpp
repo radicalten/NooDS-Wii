@@ -76,12 +76,26 @@ static inline Matrix multTrans(const uint32_t *params, const Matrix &m) {
 
 static inline Matrix mult33(const uint32_t *params, const Matrix &m) {
     Matrix r(G3dNoInit{});
-    for (int y = 0; y < 3; y++) {
-        const int64_t p0 = (int32_t)params[y * 3 + 0];
-        const int64_t p1 = (int32_t)params[y * 3 + 1];
-        const int64_t p2 = (int32_t)params[y * 3 + 2];
-        for (int x = 0; x < 4; x++) {
-            r.data[y * 4 + x] = (p0 * m.data[0 + x] + p1 * m.data[4 + x] + p2 * m.data[8 + x]) >> 12;
+    uint32_t u = 0;
+    for (int i = 0; i < 9; i++) u |= (uint32_t)((int32_t)params[i] + 26754);
+    for (int i = 0; i < 12; i++) u |= (uint32_t)(m.data[i] + 26754);
+    if (__builtin_expect(u < 53508u, 1)) {
+        for (int y = 0; y < 3; y++) {
+            const int32_t p0 = (int32_t)params[y * 3 + 0];
+            const int32_t p1 = (int32_t)params[y * 3 + 1];
+            const int32_t p2 = (int32_t)params[y * 3 + 2];
+            for (int x = 0; x < 4; x++) {
+                r.data[y * 4 + x] = (p0 * m.data[0 + x] + p1 * m.data[4 + x] + p2 * m.data[8 + x]) >> 12;
+            }
+        }
+    } else {
+        for (int y = 0; y < 3; y++) {
+            const int64_t p0 = (int32_t)params[y * 3 + 0];
+            const int64_t p1 = (int32_t)params[y * 3 + 1];
+            const int64_t p2 = (int32_t)params[y * 3 + 2];
+            for (int x = 0; x < 4; x++) {
+                r.data[y * 4 + x] = (p0 * m.data[0 + x] + p1 * m.data[4 + x] + p2 * m.data[8 + x]) >> 12;
+            }
         }
     }
     for (int x = 0; x < 4; x++) {
@@ -92,19 +106,39 @@ static inline Matrix mult33(const uint32_t *params, const Matrix &m) {
 
 static inline Matrix mult43(const uint32_t *params, const Matrix &m) {
     Matrix r(G3dNoInit{});
-    for (int y = 0; y < 3; y++) {
-        const int64_t p0 = (int32_t)params[y * 3 + 0];
-        const int64_t p1 = (int32_t)params[y * 3 + 1];
-        const int64_t p2 = (int32_t)params[y * 3 + 2];
-        for (int x = 0; x < 4; x++) {
-            r.data[y * 4 + x] = (p0 * m.data[0 + x] + p1 * m.data[4 + x] + p2 * m.data[8 + x]) >> 12;
+    uint32_t u = 0;
+    for (int i = 0; i < 12; i++) u |= (uint32_t)((int32_t)params[i] + 26754);
+    for (int i = 0; i < 12; i++) u |= (uint32_t)(m.data[i] + 26754);
+    if (__builtin_expect(u < 53508u, 1)) {
+        for (int y = 0; y < 3; y++) {
+            const int32_t p0 = (int32_t)params[y * 3 + 0];
+            const int32_t p1 = (int32_t)params[y * 3 + 1];
+            const int32_t p2 = (int32_t)params[y * 3 + 2];
+            for (int x = 0; x < 4; x++) {
+                r.data[y * 4 + x] = (p0 * m.data[0 + x] + p1 * m.data[4 + x] + p2 * m.data[8 + x]) >> 12;
+            }
         }
-    }
-    const int64_t p0 = (int32_t)params[9];
-    const int64_t p1 = (int32_t)params[10];
-    const int64_t p2 = (int32_t)params[11];
-    for (int x = 0; x < 4; x++) {
-        r.data[12 + x] = m.data[12 + x] + ((p0 * m.data[0 + x] + p1 * m.data[4 + x] + p2 * m.data[8 + x]) >> 12);
+        const int32_t p0 = (int32_t)params[9];
+        const int32_t p1 = (int32_t)params[10];
+        const int32_t p2 = (int32_t)params[11];
+        for (int x = 0; x < 4; x++) {
+            r.data[12 + x] = m.data[12 + x] + ((p0 * m.data[0 + x] + p1 * m.data[4 + x] + p2 * m.data[8 + x]) >> 12);
+        }
+    } else {
+        for (int y = 0; y < 3; y++) {
+            const int64_t p0 = (int32_t)params[y * 3 + 0];
+            const int64_t p1 = (int32_t)params[y * 3 + 1];
+            const int64_t p2 = (int32_t)params[y * 3 + 2];
+            for (int x = 0; x < 4; x++) {
+                r.data[y * 4 + x] = (p0 * m.data[0 + x] + p1 * m.data[4 + x] + p2 * m.data[8 + x]) >> 12;
+            }
+        }
+        const int64_t p0 = (int32_t)params[9];
+        const int64_t p1 = (int32_t)params[10];
+        const int64_t p2 = (int32_t)params[11];
+        for (int x = 0; x < 4; x++) {
+            r.data[12 + x] = m.data[12 + x] + ((p0 * m.data[0 + x] + p1 * m.data[4 + x] + p2 * m.data[8 + x]) >> 12);
+        }
     }
     return r;
 }
@@ -257,6 +291,7 @@ void Gpu3D::loadState(FILE *file) {
     fread(halfVector, sizeof(Vector), sizeof(halfVector) / sizeof(Vector), file);
     fread(lightColor, 4, sizeof(lightColor) / 4, file);
     lightCacheDirty = true;
+    normalFastIdx = -1;
     fread(shininess, 1, sizeof(shininess), file);
     fread(viewport, 2, sizeof(viewport) / 2, file);
     fread(viewportNext, 2, sizeof(viewportNext) / 2, file);
@@ -765,7 +800,24 @@ void Gpu3D::swapBuffers() {
 
 void Gpu3D::updateClipMatrix() {
     if (clipDirty) {
-        clip = coordinate * projection;
+        const int32_t *p = projection.data;
+        if (__builtin_expect((p[1] | p[2] | p[3] | p[4] | p[6] | p[7] | p[8] | p[9] | p[12] | p[13]) == 0, 1)) {
+            const int32_t *cd = coordinate.data;
+            int32_t *out = clip.data;
+            const int64_t p0 = p[0], p5 = p[5], p10 = p[10], p11 = p[11], p14 = p[14], p15 = p[15];
+            for (int y = 0; y < 4; y++) {
+                const int64_t c0 = cd[y * 4 + 0];
+                const int64_t c1 = cd[y * 4 + 1];
+                const int64_t c2 = cd[y * 4 + 2];
+                const int64_t c3 = cd[y * 4 + 3];
+                out[y * 4 + 0] = (c0 * p0) >> 12;
+                out[y * 4 + 1] = (c1 * p5) >> 12;
+                out[y * 4 + 2] = (c2 * p10 + c3 * p14) >> 12;
+                out[y * 4 + 3] = (c2 * p11 + c3 * p15) >> 12;
+            }
+        } else {
+            clip = coordinate * projection;
+        }
         clipDirty = false;
     }
     const int32_t *m = clip.data;
@@ -775,10 +827,40 @@ void Gpu3D::updateClipMatrix() {
         const uint64_t a1 = (uint64_t)(m[4 + c] < 0 ? -(int64_t)m[4 + c] : (int64_t)m[4 + c]);
         const uint64_t a2 = (uint64_t)(m[8 + c] < 0 ? -(int64_t)m[8 + c] : (int64_t)m[8 + c]);
         const uint64_t colSum = a0 + a1 + a2;
+        clipColMax[c] = (colSum == 0ULL) ? 0x7FFFFFFFu : ((colSum >= 0x80000000ULL) ? 0u : (uint32_t)(0x7FFFFFFFULL / colSum));
         if (colSum > maxSum) maxSum = colSum;
     }
     clipMaxCoord = (maxSum == 0ULL) ? 0x7FFFFFFFu : ((maxSum >= 0x80000000ULL) ? 0u : (uint32_t)(0x7FFFFFFFULL / maxSum));
     clipSmall = (clipMaxCoord > 0x8000u) ? 1 : (clipMaxCoord ? 3 : 0);
+}
+
+void Gpu3D::addVertexSlow(Vertex &v, int32_t x, int32_t y, int32_t z) {
+    const int32_t *m = clip.data;
+    const uint32_t ax = (uint32_t)(x < 0 ? -x : x);
+    const uint32_t ay = (uint32_t)(y < 0 ? -y : y);
+    const uint32_t az = (uint32_t)(z < 0 ? -z : z);
+    uint32_t am = (ax > ay) ? ax : ay;
+    if (az > am) am = az;
+    if (am < clipMaxCoord) {
+        v.x = (int32_t)((uint32_t)m[12] + (uint32_t)((x * m[0] + y * m[4] + z * m[8]) >> 12));
+        v.y = (int32_t)((uint32_t)m[13] + (uint32_t)((x * m[1] + y * m[5] + z * m[9]) >> 12));
+        v.z = (int32_t)((uint32_t)m[14] + (uint32_t)((x * m[2] + y * m[6] + z * m[10]) >> 12));
+        v.w = (int32_t)((uint32_t)m[15] + (uint32_t)((x * m[3] + y * m[7] + z * m[11]) >> 12));
+        return;
+    }
+    const int64_t lx = x, ly = y, lz = z;
+    v.x = (am < clipColMax[0])
+        ? (int32_t)((uint32_t)m[12] + (uint32_t)((x * m[0] + y * m[4] + z * m[8]) >> 12))
+        : (int32_t)((uint32_t)m[12] + (uint32_t)((lx * m[0] + ly * m[4] + lz * m[8]) >> 12));
+    v.y = (am < clipColMax[1])
+        ? (int32_t)((uint32_t)m[13] + (uint32_t)((x * m[1] + y * m[5] + z * m[9]) >> 12))
+        : (int32_t)((uint32_t)m[13] + (uint32_t)((lx * m[1] + ly * m[5] + lz * m[9]) >> 12));
+    v.z = (am < clipColMax[2])
+        ? (int32_t)((uint32_t)m[14] + (uint32_t)((x * m[2] + y * m[6] + z * m[10]) >> 12))
+        : (int32_t)((uint32_t)m[14] + (uint32_t)((lx * m[2] + ly * m[6] + lz * m[10]) >> 12));
+    v.w = (am < clipColMax[3])
+        ? (int32_t)((uint32_t)m[15] + (uint32_t)((x * m[3] + y * m[7] + z * m[11]) >> 12))
+        : (int32_t)((uint32_t)m[15] + (uint32_t)((lx * m[3] + ly * m[7] + lz * m[11]) >> 12));
 }
 
 void Gpu3D::texCoordMode3(Vertex &v, int32_t x, int32_t y, int32_t z) {
@@ -809,32 +891,15 @@ void Gpu3D::addVertex() {
         updateClipMatrix();
 
     // Transform the vertex: w is always 1<<12.
-    {
+    if (__builtin_expect(clipSmall == 1 &&
+        (((uint32_t)(x + 0x8000) | (uint32_t)(y + 0x8000) | (uint32_t)(z + 0x8000)) < 0x10000u), 1)) {
         const int32_t *m = clip.data;
-        bool use32 = false;
-        if (__builtin_expect(clipSmall == 1, 1)) {
-            use32 = (((uint32_t)(x + 0x8000) | (uint32_t)(y + 0x8000) | (uint32_t)(z + 0x8000)) < 0x10000u);
-        } else if (clipSmall == 3) {
-            const uint32_t ax = (uint32_t)(x < 0 ? -x : x);
-            const uint32_t ay = (uint32_t)(y < 0 ? -y : y);
-            const uint32_t az = (uint32_t)(z < 0 ? -z : z);
-            uint32_t am = (ax > ay) ? ax : ay;
-            if (az > am) am = az;
-            use32 = (am < clipMaxCoord);
-        }
-        if (__builtin_expect(use32, 1)) {
-            v.x = (int32_t)((uint32_t)m[12] + (uint32_t)((x * m[0] + y * m[4] + z * m[8]) >> 12));
-            v.y = (int32_t)((uint32_t)m[13] + (uint32_t)((x * m[1] + y * m[5] + z * m[9]) >> 12));
-            v.z = (int32_t)((uint32_t)m[14] + (uint32_t)((x * m[2] + y * m[6] + z * m[10]) >> 12));
-            v.w = (int32_t)((uint32_t)m[15] + (uint32_t)((x * m[3] + y * m[7] + z * m[11]) >> 12));
-        }
-        else {
-            const int64_t lx = x, ly = y, lz = z;
-            v.x = (int32_t)((uint32_t)m[12] + (uint32_t)((lx * m[0] + ly * m[4] + lz * m[8]) >> 12));
-            v.y = (int32_t)((uint32_t)m[13] + (uint32_t)((lx * m[1] + ly * m[5] + lz * m[9]) >> 12));
-            v.z = (int32_t)((uint32_t)m[14] + (uint32_t)((lx * m[2] + ly * m[6] + lz * m[10]) >> 12));
-            v.w = (int32_t)((uint32_t)m[15] + (uint32_t)((lx * m[3] + ly * m[7] + lz * m[11]) >> 12));
-        }
+        v.x = (int32_t)((uint32_t)m[12] + (uint32_t)((x * m[0] + y * m[4] + z * m[8]) >> 12));
+        v.y = (int32_t)((uint32_t)m[13] + (uint32_t)((x * m[1] + y * m[5] + z * m[9]) >> 12));
+        v.z = (int32_t)((uint32_t)m[14] + (uint32_t)((x * m[2] + y * m[6] + z * m[10]) >> 12));
+        v.w = (int32_t)((uint32_t)m[15] + (uint32_t)((x * m[3] + y * m[7] + z * m[11]) >> 12));
+    } else {
+        addVertexSlow(v, x, y, z);
     }
 
     // Move to the next vertex
@@ -857,22 +922,10 @@ void Gpu3D::addPolygon() {
     savedPolygon.size = size;
     savedPolygon.vertices = vertexCountIn - size;
 
-    // Avoid zero-initializing or copying unclipped vertices unless quad-strip reordering needs them
-    struct VSlot { Vertex v; VSlot(): v(G3dNoInit{}) {} } unclippedSlots[4];
-    Vertex *unclipped;
-    if (polygonType == 3) {
-        Vertex *unclippedBuf = &unclippedSlots[0].v;
-        unclippedBuf[0] = verticesIn[savedPolygon.vertices + 0];
-        unclippedBuf[1] = verticesIn[savedPolygon.vertices + 1];
-        unclippedBuf[2] = verticesIn[savedPolygon.vertices + 3];
-        unclippedBuf[3] = verticesIn[savedPolygon.vertices + 2];
-        unclipped = unclippedBuf;
-    } else {
-        unclipped = &verticesIn[savedPolygon.vertices];
-    }
+    Vertex *const unclipped = &verticesIn[savedPolygon.vertices];
 
     // Branchless single-pass 6-plane frustum outcode check BEFORE 64-bit cross/dot product.
-    // Trivially rejects off-screen polygons immediately and passes exact anyOut mask to clipping.
+    // Frustum outcode is vertex-order independent, so quad strips need no pre-cull reorder copy.
     uint32_t anyOut = 0, allOut = 0x3Fu;
     for (int j = 0; j < size; j++) {
         const Vertex &v = unclipped[j];
@@ -900,14 +953,25 @@ void Gpu3D::addPolygon() {
     if (allOut) {
         if (polygonType == 2) clockwise = !clockwise;
         cull = true;
-    } else {
+    }
+#if NOODS_HW3D && !NOODS_GX_ACCURACY_FALLBACK
+    else if (__builtin_expect(renderFront && renderBack, 0)) {
+        // Pure-GX hardware renderer never reads savedPolygon.clockwise; skip cross+dot on double-sided polygons
+        if (polygonType == 2) clockwise = !clockwise;
+    }
+#endif
+    else {
         // Get the components of the second and third vertices, relative to the first
-        const int32_t x1i = unclipped[1].x - unclipped[0].x;
-        const int32_t y1i = unclipped[1].y - unclipped[0].y;
-        const int32_t w1i = unclipped[1].w - unclipped[0].w;
-        const int32_t x2i = unclipped[2].x - unclipped[0].x;
-        const int32_t y2i = unclipped[2].y - unclipped[0].y;
-        const int32_t w2i = unclipped[2].w - unclipped[0].w;
+        // For quad strips (polygonType == 3), vertex order is (0, 1, 3, 2)
+        const Vertex &v0 = unclipped[0];
+        const Vertex &v1 = unclipped[1];
+        const Vertex &v2 = unclipped[polygonType == 3 ? 3 : 2];
+        const int32_t x1i = v1.x - v0.x;
+        const int32_t y1i = v1.y - v0.y;
+        const int32_t w1i = v1.w - v0.w;
+        const int32_t x2i = v2.x - v0.x;
+        const int32_t y2i = v2.y - v0.y;
+        const int32_t w2i = v2.w - v0.w;
 
         int64_t dot;
         if ((((uint32_t)(x1i + 0x7FFF) | (uint32_t)(y1i + 0x7FFF) | (uint32_t)(w1i + 0x7FFF) |
@@ -915,7 +979,7 @@ void Gpu3D::addPolygon() {
             const int32_t xc = y1i * w2i - w1i * y2i;
             const int32_t yc = w1i * x2i - x1i * w2i;
             const int32_t wc = x1i * y2i - y1i * x2i;
-            dot = (int64_t)xc * unclipped[0].x + (int64_t)yc * unclipped[0].y + (int64_t)wc * unclipped[0].w;
+            dot = (int64_t)xc * v0.x + (int64_t)yc * v0.y + (int64_t)wc * v0.w;
         } else {
             const int64_t x1 = x1i, y1 = y1i, w1 = w1i;
             const int64_t x2 = x2i, y2 = y2i, w2 = w2i;
@@ -924,13 +988,13 @@ void Gpu3D::addPolygon() {
             int64_t wc = x1 * y2 - y1 * x2;
             const uint64_t hi = (uint64_t)(xc ^ (xc >> 63)) | (uint64_t)(yc ^ (yc >> 63)) | (uint64_t)(wc ^ (wc >> 63));
             const uint32_t top = (uint32_t)(hi >> 31);
-            if (top) {
+            if (__builtin_expect(top != 0, 0)) {
                 const int shift = ((32 - __builtin_clz(top)) + 3) & ~3;
                 xc >>= shift;
                 yc >>= shift;
                 wc >>= shift;
             }
-            dot = (int64_t)(int32_t)xc * unclipped[0].x + (int64_t)(int32_t)yc * unclipped[0].y + (int64_t)(int32_t)wc * unclipped[0].w;
+            dot = (int64_t)(int32_t)xc * v0.x + (int64_t)(int32_t)yc * v0.y + (int64_t)(int32_t)wc * v0.w;
         }
 
         // Separate from vertex store order, the renderer needs to know the raw polygon orientation to calculate edges
@@ -990,7 +1054,15 @@ void Gpu3D::addPolygon() {
 }
 
 void Gpu3D::clipAndStorePolygon(Vertex *unclipped, uint32_t anyOut, uint8_t size) {
-    struct VSlot { Vertex v; VSlot(): v(G3dNoInit{}) {} } clippedSlots[10];
+    struct VSlot { Vertex v; VSlot(): v(G3dNoInit{}) {} } quadSlots[4], clippedSlots[10];
+    if (polygonType == 3) {
+        Vertex *const qb = &quadSlots[0].v;
+        qb[0] = unclipped[0];
+        qb[1] = unclipped[1];
+        qb[2] = unclipped[3];
+        qb[3] = unclipped[2];
+        unclipped = qb;
+    }
     Vertex *const clipped = &clippedSlots[0].v;
     const bool clip = clipPolygonWithMask(unclipped, clipped, &savedPolygon.size, anyOut);
 
@@ -1477,12 +1549,51 @@ void Gpu3D::rebuildLightCache() {
         specLR[i] = specR * lr; specLG[i] = specG * lg; specLB[i] = specB * lb;
         diffLR[i] = diffR * lr; diffLG[i] = diffG * lg; diffLB[i] = diffB * lb;
         ambLR[i]  = (ambR * lr) >> 6; ambLG[i] = (ambG * lg) >> 6; ambLB[i] = (ambB * lb) >> 6;
+        const int32_t br = emiR + ambLR[i];
+        const int32_t bg = emiG + ambLG[i];
+        const int32_t bb = emiB + ambLB[i];
+        lightBaseR[i] = br;
+        lightBaseG[i] = bg;
+        lightBaseB[i] = bb;
+        const int32_t cr = (br > 0x3F) ? 0x3F : br;
+        const int32_t cg = (bg > 0x3F) ? 0x3F : bg;
+        const int32_t cb = (bb > 0x3F) ? 0x3F : bb;
+        lightBaseColor[i] = (cb << 12) | (cg << 6) | cr;
     }
     lightFlags = (specularColor ? 1u : 0u) | (diffuseColor ? 2u : 0u) | (ambientColor ? 4u : 0u);
     lightCacheDirty = false;
 }
 
 void Gpu3D::normalCmd(uint32_t param) {
+#if NOODS_GX_NORMAL_MATH
+    if (__builtin_expect((uint32_t)normalFastIdx < 4u && directionSmall == 1, 1)) {
+        const int32_t ix = ((int32_t)(param << 22) >> 22) << 3;
+        const int32_t iy = ((int32_t)(param << 12) >> 22) << 3;
+        const int32_t iz = ((int32_t)(param << 2) >> 22) << 3;
+        const int32_t *m = direction.data;
+        const int32_t nx = (ix * m[0] + iy * m[4] + iz * m[8]) >> 12;
+        const int32_t ny = (ix * m[1] + iy * m[5] + iz * m[9]) >> 12;
+        const int32_t nz = (ix * m[2] + iy * m[6] + iz * m[10]) >> 12;
+        int32_t dl = -((fastLvX * nx + fastLvY * ny + fastLvZ * nz) >> 12);
+        if (dl <= 0) {
+            savedVertex.color = fastBaseColor;
+            return;
+        }
+        if (dl > (1 << 12)) dl = (1 << 12);
+        int32_t r = fastBaseR + ((fastDiffR * dl) >> 18);
+        int32_t g = fastBaseG + ((fastDiffG * dl) >> 18);
+        int32_t b = fastBaseB + ((fastDiffB * dl) >> 18);
+        if (r > 0x3F) r = 0x3F;
+        if (g > 0x3F) g = 0x3F;
+        if (b > 0x3F) b = 0x3F;
+        savedVertex.color = (b << 12) | (g << 6) | r;
+        return;
+    }
+#endif
+    normalCmdSlow(param);
+}
+
+void Gpu3D::normalCmdSlow(uint32_t param) {
     // Get the normal vector directly into registers
     const int32_t ix = ((int32_t)(param << 22) >> 22) << 3;
     const int32_t iy = ((int32_t)(param << 12) >> 22) << 3;
@@ -1503,17 +1614,19 @@ void Gpu3D::normalCmd(uint32_t param) {
         return;
     }
 
-    // Transform normal by directional matrix (32-bit exact when directionSmall)
+    // Transform normal by directional matrix (32-bit exact when directionSmall != 0)
     int32_t nx, ny, nz;
     const int32_t *m = direction.data;
 #if NOODS_GX_NORMAL_MATH
     if (__builtin_expect(directionSmall == 2, 0)) {
-        directionSmall = 1;
+        uint8_t ds = 1; // 1 = |m| < 43690 (guarantees |nx,ny,nz| < 0x20000), 3 = |m| < 131072, 0 = 64-bit
         for (int row = 0; row < 3; ++row)
             for (int col = 0; col < 3; ++col) {
                 const int32_t v = m[row * 4 + col];
-                if (v <= -131072 || v >= 131072) directionSmall = 0;
+                if (v <= -131072 || v >= 131072) { ds = 0; break; }
+                if (v <= -43690 || v >= 43690) ds = 3;
             }
+        directionSmall = ds;
     }
     if (__builtin_expect(directionSmall != 0, 1)) {
         nx = (ix * m[0] + iy * m[4] + iz * m[8]) >> 12;
@@ -1530,8 +1643,23 @@ void Gpu3D::normalCmd(uint32_t param) {
     if (__builtin_expect(lightCacheDirty, 0))
         rebuildLightCache();
 
-    int32_t r = emiR, g = emiG, b = emiB;
     const uint8_t lflags = lightFlags;
+#if NOODS_GX_NORMAL_MATH
+    // Populate single-light no-specular fast index when preconditions hold
+    if (normalFastIdx < 0 && textureCoordMode != 2 && (enabledLights & (enabledLights - 1)) == 0 && (lflags & 3u) == 2u) {
+        const int i = __builtin_ctz((unsigned)enabledLights);
+        const Vector &lv = lightVector[i];
+        if (((uint32_t)(lv.x + 5460) | (uint32_t)(lv.y + 5460) | (uint32_t)(lv.z + 5460)) < 10920u) {
+            normalFastIdx = (int8_t)i;
+            fastLvX = lv.x; fastLvY = lv.y; fastLvZ = lv.z;
+            fastDiffR = diffLR[i]; fastDiffG = diffLG[i]; fastDiffB = diffLB[i];
+            fastBaseR = lightBaseR[i]; fastBaseG = lightBaseG[i]; fastBaseB = lightBaseB[i];
+            fastBaseColor = lightBaseColor[i];
+        }
+    }
+#endif
+
+    int32_t r = emiR, g = emiG, b = emiB;
     if (__builtin_expect((((uint32_t)(nx + 0x20000) | (uint32_t)(ny + 0x20000) | (uint32_t)(nz + 0x20000)) < 0x40000u), 1)) {
         if (__builtin_expect((lflags & 1u) == 0, 1)) {
             for (uint8_t lmask = enabledLights; lmask; lmask &= (uint8_t)(lmask - 1)) {
@@ -1640,6 +1768,8 @@ void Gpu3D::normalCmd(uint32_t param) {
             if (b > 0x3F) b = 0x3F;
         }
     }
+
+    // Set the new vertex color
     savedVertex.color = (b << 12) | (g << 6) | r;
 }
 
@@ -1729,7 +1859,11 @@ void Gpu3D::texImageParamCmd(uint32_t param) {
     savedPolygon.flipT = param & BIT(19);
     savedPolygon.textureFmt = (param & 0x1C000000) >> 26;
     savedPolygon.transparent0 = param & BIT(29);
-    textureCoordMode = (param & 0xC0000000) >> 30;
+    const int newTexMode = (param & 0xC0000000) >> 30;
+    if (newTexMode != textureCoordMode) {
+        textureCoordMode = newTexMode;
+        normalFastIdx = -1;
+    }
 }
 
 void Gpu3D::plttBaseCmd(uint32_t param) {
@@ -1742,6 +1876,7 @@ void Gpu3D::difAmbCmd(uint32_t param) {
     diffuseColor = rgb5ToRgb6(param >> 0);
     ambientColor = rgb5ToRgb6(param >> 16);
     lightCacheDirty = true;
+    normalFastIdx = -1;
 
     // Directly set the vertex color
     if (param & BIT(15))
@@ -1753,6 +1888,7 @@ void Gpu3D::speEmiCmd(uint32_t param) {
     specularColor = rgb5ToRgb6(param >> 0);
     emissionColor = rgb5ToRgb6(param >> 16);
     lightCacheDirty = true;
+    normalFastIdx = -1;
 
     // Set the shininess table toggle
     shininessEnabled = param & BIT(15);
@@ -1771,12 +1907,14 @@ void Gpu3D::lightVectorCmd(uint32_t param) {
     halfVector[param >> 30].x = (lightVector[param >> 30].x) / 2;
     halfVector[param >> 30].y = (lightVector[param >> 30].y) / 2;
     halfVector[param >> 30].z = (lightVector[param >> 30].z - (1 << 12)) / 2;
+    normalFastIdx = -1;
 }
 
 void Gpu3D::lightColorCmd(uint32_t param) {
     // Set one of the light colors
     lightColor[param >> 30] = rgb5ToRgb6(param);
     lightCacheDirty = true;
+    normalFastIdx = -1;
 }
 
 void Gpu3D::shininessCmd(const uint32_t *params) {
@@ -1803,7 +1941,11 @@ void Gpu3D::beginVtxsCmd(uint32_t param) {
     clockwise = false;
 
     // Apply the polygon attributes
-    enabledLights = polygonAttr & 0x0000000F;
+    const uint8_t newLights = polygonAttr & 0x0000000F;
+    if (newLights != enabledLights) {
+        enabledLights = newLights;
+        normalFastIdx = -1;
+    }
     savedPolygon.mode = (polygonAttr & 0x00000030) >> 4;
     renderBack = polygonAttr & BIT(6);
     renderFront = polygonAttr & BIT(7);
