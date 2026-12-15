@@ -20,6 +20,10 @@
 
 #include <cstring>
 #include "core.h"
+#if NOODS_GX_HW_TNL
+extern void *Noods_MEM2_Alloc(size_t size);
+uint32_t g_gxHwTnlStats[8] = {}; // [0]=hwFrames, [1]=fallbacks, [2]=batches, [3]=verts, [4]=skinnedBatches, [5]=fallbackMask, [6]=posMtx, [7]=projMtx
+#endif
 #ifndef NOODS_GX_NORMAL_MATH
 #define NOODS_GX_NORMAL_MATH 0
 #endif
@@ -316,6 +320,10 @@ void Gpu3D::loadState(FILE *file) {
         fread(&entry, sizeof(entry), 1, file);
         fifo.push_back(entry);
     }
+#if NOODS_GX_HW_TNL
+    hwTnlOut = false;
+    resetHwTnlFrame();
+#endif
 }
 
 uint32_t Gpu3D::rgb5ToRgb6(uint16_t color) {
@@ -739,7 +747,350 @@ void Gpu3D::processVertices(bool skipZ) {
     memcpy(viewport, viewportNext, sizeof(viewport));
 }
 
+#if NOODS_GX_HW_TNL
+void Gpu3D::initHwTnlBuffers() {
+    if (hwVerts1) return;
+    hwVerts1   = (HwVertex*)Noods_MEM2_Alloc(HW_MAX_VERTS * sizeof(HwVertex));
+    hwVerts2   = (HwVertex*)Noods_MEM2_Alloc(HW_MAX_VERTS * sizeof(HwVertex));
+    hwBatches1 = (HwBatch*)Noods_MEM2_Alloc(HW_MAX_BATCHES * sizeof(HwBatch));
+    hwBatches2 = (HwBatch*)Noods_MEM2_Alloc(HW_MAX_BATCHES * sizeof(HwBatch));
+    hwPosMtx1  = (HwPosMtx*)Noods_MEM2_Alloc(HW_MAX_POS_MTX * sizeof(HwPosMtx));
+    hwPosMtx2  = (HwPosMtx*)Noods_MEM2_Alloc(HW_MAX_POS_MTX * sizeof(HwPosMtx));
+    hwProjMtx1 = (HwProjMtx*)Noods_MEM2_Alloc(HW_MAX_PROJ_MTX * sizeof(HwProjMtx));
+    hwProjMtx2 = (HwProjMtx*)Noods_MEM2_Alloc(HW_MAX_PROJ_MTX * sizeof(HwProjMtx));
+    hwVp1      = (HwViewport*)Noods_MEM2_Alloc(HW_MAX_VIEWPORTS * sizeof(HwViewport));
+    hwVp2      = (HwViewport*)Noods_MEM2_Alloc(HW_MAX_VIEWPORTS * sizeof(HwViewport));
+    hwVertsIn = hwVerts1;     hwVertsOut = hwVerts2;
+    hwBatchesIn = hwBatches1; hwBatchesOut = hwBatches2;
+    hwPosMtxIn = hwPosMtx1;   hwPosMtxOut = hwPosMtx2;
+    hwProjMtxIn = hwProjMtx1; hwProjMtxOut = hwProjMtx2;
+    hwVpIn = hwVp1;           hwVpOut = hwVp2;
+}
+
+void Gpu3D::resetHwTnlFrame() {
+    hwVertCountIn = 0;
+    hwBatchCountIn = 0;
+    hwPosCountIn = 0;
+    hwProjCountIn = 0;
+    hwVpCountIn = 0;
+    hwPosCur = 0;
+    hwProjCur = 0;
+    hwVpCur = 0;
+    hwLastColor = 0xFFFFFFFFu;
+    hwLastRgb8 = 0;
+    hwBatchOpen = false;
+    hwTnlFailed = false;
+    hwPosDirty = true;
+    hwProjDirty = true;
+    hwVpDirty = true;
+    hwWBufferIn = savedPolygon.wBuffer;
+#if NOODS_HW3D && !NOODS_GX_ACCURACY_FALLBACK
+    if (hwFallbackNextFrames > 0) {
+        hwFallbackNextFrames--;
+        hwTnlActive = false;
+    } else if (Settings::gx3D && !Settings::highRes3D && !Settings::threaded3D) {
+        if (!hwVerts1) initHwTnlBuffers();
+        hwTnlActive = (hwVerts1 && hwVerts2 && hwBatches1 && hwBatches2 &&
+                       hwPosMtx1 && hwPosMtx2 && hwProjMtx1 && hwProjMtx2 && hwVp1 && hwVp2);
+    } else {
+        hwTnlActive = false;
+    }
+#else
+    hwTnlActive = false;
+#endif
+}
+
+bool Gpu3D::snapshotHwPos() {
+    if (hwPosCountIn >= HW_MAX_POS_MTX) {
+        hwTnlFailed = true;
+        hwFallbackNextFrames = 4;
+        g_gxHwTnlStats[5] |= (1u << 3);
+        return false;
+    }
+    const int32_t *c = coordinate.data;
+    if (__builtin_expect((c[3] | c[7] | c[11]) != 0 || c[15] != 4096, 0)) {
+        hwTnlFailed = true;
+        hwFallbackNextFrames = 4;
+        g_gxHwTnlStats[5] |= (1u << 0);
+        return false;
+    }
+    constexpr float kInv4096 = 1.0f / 4096.0f;
+    HwPosMtx &dst = hwPosMtxIn[hwPosCountIn];
+    dst.m[0][0] = (float)c[0] * kInv4096;  dst.m[0][1] = (float)c[4] * kInv4096;
+    dst.m[0][2] = (float)c[8] * kInv4096;  dst.m[0][3] = (float)c[12] * kInv4096;
+    dst.m[1][0] = (float)c[1] * kInv4096;  dst.m[1][1] = (float)c[5] * kInv4096;
+    dst.m[1][2] = (float)c[9] * kInv4096;  dst.m[1][3] = (float)c[13] * kInv4096;
+    dst.m[2][0] = (float)c[2] * kInv4096;  dst.m[2][1] = (float)c[6] * kInv4096;
+    dst.m[2][2] = (float)c[10] * kInv4096; dst.m[2][3] = (float)c[14] * kInv4096;
+    hwPosCur = hwPosCountIn++;
+    hwPosDirty = false;
+    return true;
+}
+
+bool Gpu3D::snapshotHwProj() {
+    if (hwProjCountIn >= HW_MAX_PROJ_MTX) {
+        hwTnlFailed = true;
+        hwFallbackNextFrames = 4;
+        g_gxHwTnlStats[5] |= (1u << 4);
+        return false;
+    }
+    const int32_t *p = projection.data;
+    HwProjMtx &dst = hwProjMtxIn[hwProjCountIn];
+    memset(dst.m, 0, sizeof(dst.m));
+    dst.flipZ = 0;
+    dst.foldIntoPos = 0;
+    dst.pad = 0;
+    if (p[11] != 0 && p[15] == 0 && (p[1] | p[2] | p[3] | p[4] | p[6] | p[7] | p[12] | p[13]) == 0) {
+        dst.type = 0; // GX_PERSPECTIVE
+        if (p[11] < 0) {
+            const float s = 1.0f / -(float)p[11];
+            dst.m[0][0] = (float)p[0] * s;
+            dst.m[0][2] = (float)p[8] * s;
+            dst.m[1][1] = (float)p[5] * s;
+            dst.m[1][2] = (float)p[9] * s;
+            dst.m[2][2] = 0.5f * ((float)p[10] * s + 1.0f);
+            dst.m[2][3] = 0.5f * ((float)p[14] * s);
+            dst.m[3][2] = -1.0f;
+        } else {
+            const float s = 1.0f / (float)p[11];
+            dst.flipZ = 1;
+            dst.m[0][0] = (float)p[0] * s;
+            dst.m[0][2] = -(float)p[8] * s;
+            dst.m[1][1] = (float)p[5] * s;
+            dst.m[1][2] = -(float)p[9] * s;
+            dst.m[2][2] = 0.5f * (-(float)p[10] * s + 1.0f);
+            dst.m[2][3] = 0.5f * ((float)p[14] * s);
+            dst.m[3][2] = -1.0f;
+        }
+    } else if (p[11] == 0 && p[15] != 0 && (p[1] | p[2] | p[3] | p[4] | p[6] | p[7] | p[8] | p[9]) == 0) {
+        const float s = 1.0f / (float)p[15];
+        dst.type = 1; // GX_ORTHOGRAPHIC
+        dst.m[0][0] = (float)p[0] * s;
+        dst.m[0][3] = (float)p[12] * s;
+        dst.m[1][1] = (float)p[5] * s;
+        dst.m[1][3] = (float)p[13] * s;
+        dst.m[2][2] = 0.5f * ((float)p[10] * s);
+        dst.m[2][3] = 0.5f * ((float)p[14] * s - 1.0f);
+        dst.m[3][3] = 1.0f;
+    } else if ((p[3] | p[7] | p[11]) == 0 && p[15] != 0) {
+        const float s = 1.0f / (float)p[15];
+        dst.type = 1; // GX_ORTHOGRAPHIC (general affine folded into posMtx)
+        dst.foldIntoPos = 1;
+        dst.m[0][0] = (float)p[0] * s; dst.m[0][1] = (float)p[4] * s; dst.m[0][2] = (float)p[8] * s;  dst.m[0][3] = (float)p[12] * s;
+        dst.m[1][0] = (float)p[1] * s; dst.m[1][1] = (float)p[5] * s; dst.m[1][2] = (float)p[9] * s;  dst.m[1][3] = (float)p[13] * s;
+        dst.m[2][0] = 0.5f * (float)p[2] * s; dst.m[2][1] = 0.5f * (float)p[6] * s; dst.m[2][2] = 0.5f * (float)p[10] * s; dst.m[2][3] = 0.5f * ((float)p[14] * s - 1.0f);
+        dst.m[3][3] = 1.0f;
+    } else {
+        hwTnlFailed = true;
+        hwFallbackNextFrames = 4;
+        g_gxHwTnlStats[5] |= (1u << 1);
+        return false;
+    }
+    hwProjCur = (uint8_t)(hwProjCountIn++);
+    hwProjDirty = false;
+    return true;
+}
+
+bool Gpu3D::snapshotHwVp() {
+    if (hwVpCountIn >= HW_MAX_VIEWPORTS) {
+        hwTnlFailed = true;
+        hwFallbackNextFrames = 4;
+        g_gxHwTnlStats[5] |= (1u << 5);
+        return false;
+    }
+    HwViewport &vp = hwVpIn[hwVpCountIn];
+    vp.x = viewport[0]; vp.y = viewport[1]; vp.w = viewport[2]; vp.h = viewport[3];
+    hwVpCur = (uint8_t)(hwVpCountIn++);
+    hwVpDirty = false;
+    return true;
+}
+
+void Gpu3D::startHwBatch() {
+    if (hwTnlFailed) return;
+    // Reuse previous empty batch if it recorded 0 vertices
+    if (hwBatchOpen && hwBatchCountIn > 0 && hwBatchesIn[hwBatchCountIn - 1].vertCount == 0) {
+        hwBatchCountIn--;
+    }
+    if (hwBatchCountIn >= HW_MAX_BATCHES) {
+        hwTnlFailed = true;
+        hwFallbackNextFrames = 4;
+        g_gxHwTnlStats[5] |= (1u << 6);
+        return;
+    }
+    HwBatch &b = hwBatchesIn[hwBatchCountIn++];
+    b.textureAddr = savedPolygon.textureAddr;
+    b.paletteAddr = savedPolygon.paletteAddr << (4 - (savedPolygon.textureFmt == 2));
+    b.sizeS = savedPolygon.sizeS;
+    b.sizeT = savedPolygon.sizeT;
+    b.firstVert = hwVertCountIn;
+    b.vertCount = 0;
+    b.posMtxIdx = hwPosCur;
+    b.projMtxIdx = hwProjCur;
+    b.vpIdx = hwVpCur;
+    b.primType = (uint8_t)polygonType;
+    b.cullMode = (renderFront && renderBack) ? 0 : (renderFront ? 1 : (renderBack ? 2 : 3));
+    b.textureFmt = savedPolygon.textureFmt;
+    b.mode = savedPolygon.mode;
+    b.alpha = savedPolygon.alpha;
+    b.id = savedPolygon.id;
+    b.flags = 0;
+    b.bits = (savedPolygon.repeatS ? 1u : 0u) |
+             (savedPolygon.repeatT ? 2u : 0u) |
+             (savedPolygon.flipS ? 4u : 0u) |
+             (savedPolygon.flipT ? 8u : 0u) |
+             (savedPolygon.transparent0 ? 16u : 0u) |
+             (savedPolygon.transNewDepth ? 32u : 0u) |
+             (savedPolygon.depthTestEqual ? 64u : 0u) |
+             (savedPolygon.fog ? 128u : 0u);
+    hwBatchOpen = true;
+}
+
+void Gpu3D::splitHwBatchIfActive() {
+    if (!hwBatchOpen || hwTnlFailed || hwBatchCountIn == 0) return;
+    HwBatch &prev = hwBatchesIn[hwBatchCountIn - 1];
+    if (prev.vertCount == 0) {
+        prev.textureAddr = savedPolygon.textureAddr;
+        prev.paletteAddr = savedPolygon.paletteAddr << (4 - (savedPolygon.textureFmt == 2));
+        prev.sizeS = savedPolygon.sizeS;
+        prev.sizeT = savedPolygon.sizeT;
+        prev.textureFmt = savedPolygon.textureFmt;
+        prev.bits = (prev.bits & 0xE0u) |
+                    (savedPolygon.repeatS ? 1u : 0u) |
+                    (savedPolygon.repeatT ? 2u : 0u) |
+                    (savedPolygon.flipS ? 4u : 0u) |
+                    (savedPolygon.flipT ? 8u : 0u) |
+                    (savedPolygon.transparent0 ? 16u : 0u);
+        return;
+    }
+    const uint16_t prevFirst = prev.firstVert;
+    const uint16_t prevCount = prev.vertCount;
+    const uint8_t ptype = prev.primType;
+    const uint16_t prevPos = prev.posMtxIdx;
+    const uint8_t prevProj = prev.projMtxIdx;
+    const uint8_t prevVp = prev.vpIdx;
+    startHwBatch();
+    if (hwTnlFailed) return;
+    if ((ptype == 2 || ptype == 3) && prevCount >= 2 && hwVertCountIn + 2 <= HW_MAX_VERTS) {
+        HwBatch &nb = hwBatchesIn[hwBatchCountIn - 1];
+        nb.posMtxIdx = prevPos;
+        nb.projMtxIdx = prevProj;
+        nb.vpIdx = prevVp;
+        hwVertsIn[hwVertCountIn++] = hwVertsIn[prevFirst + prevCount - 2];
+        hwVertsIn[hwVertCountIn++] = hwVertsIn[prevFirst + prevCount - 1];
+        nb.vertCount = 2;
+        if (hwVertsIn[nb.firstVert].mtxIdx != nb.posMtxIdx || hwVertsIn[nb.firstVert + 1].mtxIdx != nb.posMtxIdx)
+            nb.flags |= HW_FLAG_SKINNED;
+    }
+}
+
+void Gpu3D::addVertexHw() {
+    if (__builtin_expect(!hwBatchOpen | hwTnlFailed, 0)) return;
+    if (__builtin_expect(hwVertCountIn >= HW_MAX_VERTS, 0)) {
+        hwTnlFailed = true;
+        hwFallbackNextFrames = 4;
+        g_gxHwTnlStats[5] |= (1u << 7);
+        return;
+    }
+    if (__builtin_expect((uint8_t)hwPosDirty | (uint8_t)hwProjDirty | (uint8_t)hwVpDirty, 0)) {
+        if (hwPosDirty && !snapshotHwPos()) return;
+        if (hwProjDirty && !snapshotHwProj()) return;
+        if (hwVpDirty && !snapshotHwVp()) return;
+    }
+
+    HwBatch &b = hwBatchesIn[hwBatchCountIn - 1];
+    if (__builtin_expect(b.vertCount == 0, 0)) {
+        b.posMtxIdx = hwPosCur;
+        b.projMtxIdx = hwProjCur;
+        b.vpIdx = hwVpCur;
+    } else if (__builtin_expect((hwPosCur != b.posMtxIdx) | (hwProjCur != b.projMtxIdx), 0)) {
+        if (hwPosCur != b.posMtxIdx)
+            b.flags |= HW_FLAG_SKINNED;
+        if (hwProjCur != b.projMtxIdx) {
+            hwTnlFailed = true;
+            hwFallbackNextFrames = 4;
+            g_gxHwTnlStats[5] |= (1u << 2);
+            return;
+        }
+    }
+
+    HwVertex &v = hwVertsIn[hwVertCountIn++];
+    const int32_t x = savedVertex.x, y = savedVertex.y, z = savedVertex.z;
+    v.x = (int16_t)x;
+    v.y = (int16_t)y;
+    v.z = (int16_t)z;
+    v.mtxIdx = hwPosCur;
+
+    if (__builtin_expect(textureCoordMode == 3, 0)) {
+        const int32_t *tm = texture.data;
+        const int32_t rx = (int32_t)((((int64_t)x * tm[0] + (int64_t)y * tm[4] + (int64_t)z * tm[8]) >> 12) + ((int32_t)s << 12));
+        const int32_t ry = (int32_t)((((int64_t)x * tm[1] + (int64_t)y * tm[5] + (int64_t)z * tm[9]) >> 12) + ((int32_t)t << 12));
+        v.s = (int16_t)(rx >> 12);
+        v.t = (int16_t)(ry >> 12);
+    } else {
+        v.s = savedVertex.s;
+        v.t = savedVertex.t;
+    }
+
+    const uint32_t col = savedVertex.color;
+    if (col != hwLastColor) {
+        hwLastColor = col;
+        const uint32_t r6 = col & 0x3Fu;
+        const uint32_t g6 = (col >> 6) & 0x3Fu;
+        const uint32_t b6 = (col >> 12) & 0x3Fu;
+        hwLastRgb8 = (((r6 << 2) | (r6 >> 4)) << 24) |
+                     (((g6 << 2) | (g6 >> 4)) << 16) |
+                     (((b6 << 2) | (b6 >> 4)) << 8);
+    }
+    v.rgba = hwLastRgb8 | (uint32_t)hwBatchAlpha8;
+    b.vertCount++;
+}
+#endif
+
 void Gpu3D::swapBuffers() {
+#if NOODS_GX_HW_TNL
+    if (hwTnlActive) {
+        if (hwBatchOpen && hwBatchCountIn > 0 && hwBatchesIn[hwBatchCountIn - 1].vertCount == 0)
+            hwBatchCountIn--;
+        if (!hwTnlFailed) {
+            SWAP(hwVertsOut, hwVertsIn);
+            SWAP(hwBatchesOut, hwBatchesIn);
+            SWAP(hwPosMtxOut, hwPosMtxIn);
+            SWAP(hwProjMtxOut, hwProjMtxIn);
+            SWAP(hwVpOut, hwVpIn);
+            hwVertCountOut = hwVertCountIn;
+            hwBatchCountOut = hwBatchCountIn;
+            hwPosCountOut = hwPosCountIn;
+            hwProjCountOut = hwProjCountIn;
+            hwVpCountOut = hwVpCountIn;
+            hwWBufferOut = hwWBufferIn;
+            hwTnlOut = true;
+            g_gxHwTnlStats[0]++;
+            g_gxHwTnlStats[2] += hwBatchCountOut;
+            g_gxHwTnlStats[3] += hwVertCountOut;
+            g_gxHwTnlStats[6] += hwPosCountOut;
+            g_gxHwTnlStats[7] += hwProjCountOut;
+        } else {
+            hwTnlOut = false;
+            g_gxHwTnlStats[1]++;
+        }
+        vertexCountOut = 0;
+        polygonCountOut = 0;
+        vertexCountIn = 0;
+        polygonCountIn = 0;
+        vertexCount = 0;
+        processCount = 0;
+        resetHwTnlFrame();
+        core->gpu.invalidate3D();
+        if (!fifo.empty() && fifo.size() >= paramCounts[fifo.front().command]) {
+            core->schedule(GPU3D_COMMANDS, 2);
+            state = GX_RUNNING;
+        } else {
+            state = GX_IDLE;
+        }
+        return;
+    }
+    hwTnlOut = false;
+#endif
     // On pure-GX commercial frames (above overlay threshold), GX never reads p->wShift,
     // and when W-buffering is active GX never reads v.z either.
 #if NOODS_HW3D && !NOODS_GX_ACCURACY_FALLBACK
@@ -787,6 +1138,9 @@ void Gpu3D::swapBuffers() {
     SWAP(polygonsOut, polygonsIn);
     polygonCountOut = polygonCountIn;
     polygonCountIn = 0;
+#if NOODS_GX_HW_TNL
+    resetHwTnlFrame();
+#endif
 
     // Invalidate the 3D so a new frame is drawn
     core->gpu.invalidate3D();
@@ -875,6 +1229,12 @@ void Gpu3D::texCoordMode3(Vertex &v, int32_t x, int32_t y, int32_t z) {
 }
 
 void Gpu3D::addVertex() {
+#if NOODS_GX_HW_TNL
+    if (__builtin_expect(hwTnlActive, 1)) {
+        addVertexHw();
+        return;
+    }
+#endif
     // Set the new vertex
     if (vertexCountIn >= 6144) return;
     Vertex &v = verticesIn[vertexCountIn];
@@ -1203,6 +1563,9 @@ void Gpu3D::mtxPopCmd(uint32_t param) {
             gxStat &= ~BIT(13);
             projection = projectionStack;
             clipDirty = true;
+#if NOODS_GX_HW_TNL
+            hwProjDirty = true;
+#endif
         }
         else {
             // Indicate a matrix stack underflow error
@@ -1228,6 +1591,9 @@ void Gpu3D::mtxPopCmd(uint32_t param) {
             directionSmall = 2;
 #endif
             clipDirty = true;
+#if NOODS_GX_HW_TNL
+            hwPosDirty = true;
+#endif
         }
         break;
     }
@@ -1279,6 +1645,9 @@ void Gpu3D::mtxRestoreCmd(uint32_t param) {
         // Restore from the single projection stack slot
         projection = projectionStack;
         clipDirty = true;
+#if NOODS_GX_HW_TNL
+        hwProjDirty = true;
+#endif
         break;
 
     case 1: case 2: { // Coordinate and directional stacks
@@ -1296,6 +1665,9 @@ void Gpu3D::mtxRestoreCmd(uint32_t param) {
         directionSmall = 2;
 #endif
         clipDirty = true;
+#if NOODS_GX_HW_TNL
+        hwPosDirty = true;
+#endif
         break;
    }
 
@@ -1312,11 +1684,17 @@ void Gpu3D::mtxIdentityCmd() {
     case 0: // Projection stack
         projection = Matrix();
         clipDirty = true;
+#if NOODS_GX_HW_TNL
+        hwProjDirty = true;
+#endif
         break;
 
     case 1: // Coordinate stack
         coordinate = Matrix();
         clipDirty = true;
+#if NOODS_GX_HW_TNL
+        hwPosDirty = true;
+#endif
         break;
 
     case 2: // Coordinate and directional stacks
@@ -1326,6 +1704,9 @@ void Gpu3D::mtxIdentityCmd() {
         directionSmall = 2;
 #endif
         clipDirty = true;
+#if NOODS_GX_HW_TNL
+        hwPosDirty = true;
+#endif
         break;
 
     case 3: // Texture stack
@@ -1343,11 +1724,17 @@ void Gpu3D::mtxLoad44Cmd(const uint32_t *params) {
     case 0: // Projection stack
         projection = matrix;
         clipDirty = true;
+#if NOODS_GX_HW_TNL
+        hwProjDirty = true;
+#endif
         break;
 
     case 1: // Coordinate stack
         coordinate = matrix;
         clipDirty = true;
+#if NOODS_GX_HW_TNL
+        hwPosDirty = true;
+#endif
         break;
 
     case 2: // Coordinate and directional stacks
@@ -1357,6 +1744,9 @@ void Gpu3D::mtxLoad44Cmd(const uint32_t *params) {
         directionSmall = 2;
 #endif
         clipDirty = true;
+#if NOODS_GX_HW_TNL
+        hwPosDirty = true;
+#endif
         break;
 
     case 3: // Texture stack
@@ -1376,11 +1766,17 @@ void Gpu3D::mtxLoad43Cmd(const uint32_t *params) {
     case 0: // Projection stack
         projection = matrix;
         clipDirty = true;
+#if NOODS_GX_HW_TNL
+        hwProjDirty = true;
+#endif
         break;
 
     case 1: // Coordinate stack
         coordinate = matrix;
         clipDirty = true;
+#if NOODS_GX_HW_TNL
+        hwPosDirty = true;
+#endif
         break;
 
     case 2: // Coordinate and directional stacks
@@ -1390,6 +1786,9 @@ void Gpu3D::mtxLoad43Cmd(const uint32_t *params) {
         directionSmall = 2;
 #endif
         clipDirty = true;
+#if NOODS_GX_HW_TNL
+        hwPosDirty = true;
+#endif
         break;
 
     case 3: // Texture stack
@@ -1407,11 +1806,17 @@ void Gpu3D::mtxMult44Cmd(const uint32_t *params) {
     case 0: // Projection stack
         projection = matrix * projection;
         clipDirty = true;
+#if NOODS_GX_HW_TNL
+        hwProjDirty = true;
+#endif
         break;
 
     case 1: // Coordinate stack
         coordinate = matrix * coordinate;
         clipDirty = true;
+#if NOODS_GX_HW_TNL
+        hwPosDirty = true;
+#endif
         break;
 
     case 2: // Coordinate and directional stacks
@@ -1421,6 +1826,9 @@ void Gpu3D::mtxMult44Cmd(const uint32_t *params) {
         directionSmall = 2;
 #endif
         clipDirty = true;
+#if NOODS_GX_HW_TNL
+        hwPosDirty = true;
+#endif
         break;
 
     case 3: // Texture stack
@@ -1435,11 +1843,17 @@ void Gpu3D::mtxMult43Cmd(const uint32_t *params) {
     case 0: // Projection stack
         projection = mult43(params, projection);
         clipDirty = true;
+#if NOODS_GX_HW_TNL
+        hwProjDirty = true;
+#endif
         break;
 
     case 1: // Coordinate stack
         coordinate = mult43(params, coordinate);
         clipDirty = true;
+#if NOODS_GX_HW_TNL
+        hwPosDirty = true;
+#endif
         break;
 
     case 2: // Coordinate and directional stacks
@@ -1449,6 +1863,9 @@ void Gpu3D::mtxMult43Cmd(const uint32_t *params) {
         directionSmall = 2;
 #endif
         clipDirty = true;
+#if NOODS_GX_HW_TNL
+        hwPosDirty = true;
+#endif
         break;
 
     case 3: // Texture stack
@@ -1463,11 +1880,17 @@ void Gpu3D::mtxMult33Cmd(const uint32_t *params) {
     case 0: // Projection stack
         projection = mult33(params, projection);
         clipDirty = true;
+#if NOODS_GX_HW_TNL
+        hwProjDirty = true;
+#endif
         break;
 
     case 1: // Coordinate stack
         coordinate = mult33(params, coordinate);
         clipDirty = true;
+#if NOODS_GX_HW_TNL
+        hwPosDirty = true;
+#endif
         break;
 
     case 2: // Coordinate and directional stacks
@@ -1477,6 +1900,9 @@ void Gpu3D::mtxMult33Cmd(const uint32_t *params) {
         directionSmall = 2;
 #endif
         clipDirty = true;
+#if NOODS_GX_HW_TNL
+        hwPosDirty = true;
+#endif
         break;
 
     case 3: // Texture stack
@@ -1491,11 +1917,17 @@ void Gpu3D::mtxScaleCmd(const uint32_t *params) {
     case 0: // Projection stack
         projection = multScale(params, projection);
         clipDirty = true;
+#if NOODS_GX_HW_TNL
+        hwProjDirty = true;
+#endif
         break;
 
     case 1: case 2: // Coordinate stack
         coordinate = multScale(params, coordinate);
         clipDirty = true;
+#if NOODS_GX_HW_TNL
+        hwPosDirty = true;
+#endif
         break;
 
     case 3: // Texture stack
@@ -1510,11 +1942,17 @@ void Gpu3D::mtxTransCmd(const uint32_t *params) {
     case 0: // Projection stack
         projection = multTrans(params, projection);
         clipDirty = true;
+#if NOODS_GX_HW_TNL
+        hwProjDirty = true;
+#endif
         break;
 
     case 1: // Coordinate stack
         coordinate = multTrans(params, coordinate);
         clipDirty = true;
+#if NOODS_GX_HW_TNL
+        hwPosDirty = true;
+#endif
         break;
 
     case 2: // Coordinate and directional stacks
@@ -1524,6 +1962,9 @@ void Gpu3D::mtxTransCmd(const uint32_t *params) {
         directionSmall = 2;
 #endif
         clipDirty = true;
+#if NOODS_GX_HW_TNL
+        hwPosDirty = true;
+#endif
         break;
 
     case 3: // Texture stack
@@ -1867,11 +2308,17 @@ void Gpu3D::texImageParamCmd(uint32_t param) {
         textureCoordMode = newTexMode;
         normalFastIdx = -1;
     }
+#if NOODS_GX_HW_TNL
+    if (hwTnlActive && hwBatchOpen) splitHwBatchIfActive();
+#endif
 }
 
 void Gpu3D::plttBaseCmd(uint32_t param) {
     // Set the palette base address
     savedPolygon.paletteAddr = param & 0x00001FFF;
+#if NOODS_GX_HW_TNL
+    if (hwTnlActive && hwBatchOpen) splitHwBatchIfActive();
+#endif
 }
 
 void Gpu3D::difAmbCmd(uint32_t param) {
@@ -1931,6 +2378,35 @@ void Gpu3D::shininessCmd(const uint32_t *params) {
 }
 
 void Gpu3D::beginVtxsCmd(uint32_t param) {
+#if NOODS_GX_HW_TNL
+    if (__builtin_expect(hwTnlActive, 1)) {
+        if (__builtin_expect(memcmp(viewport, viewportNext, sizeof(viewport)) != 0, 0)) {
+            memcpy(viewport, viewportNext, sizeof(viewport));
+            hwVpDirty = true;
+        }
+        polygonType = param & 0x00000003;
+        vertexCount = 0;
+        clockwise = false;
+        const uint8_t newLights = polygonAttr & 0x0000000F;
+        if (newLights != enabledLights) {
+            enabledLights = newLights;
+            normalFastIdx = -1;
+        }
+        savedPolygon.mode = (polygonAttr & 0x00000030) >> 4;
+        renderBack = polygonAttr & BIT(6);
+        renderFront = polygonAttr & BIT(7);
+        savedPolygon.transNewDepth = polygonAttr & BIT(11);
+        savedPolygon.depthTestEqual = polygonAttr & BIT(14);
+        savedPolygon.fog = polygonAttr & BIT(15);
+        savedPolygon.alpha = ((polygonAttr & 0x001F0000) >> 16) * 2;
+        if (savedPolygon.alpha > 0) savedPolygon.alpha++;
+        savedPolygon.id = (polygonAttr & 0x3F000000) >> 24;
+        hwBatchAlpha8 = (uint8_t)((savedPolygon.alpha << 2) | (savedPolygon.alpha >> 4));
+        if (hwBatchCountIn == 0) hwWBufferIn = savedPolygon.wBuffer;
+        startHwBatch();
+        return;
+    }
+#endif
     // Clipping a polygon strip starts a new strip with the last 2 vertices of the old one
     // Discard these vertices if they're unused
     if (vertexCount < 3 + (polygonType & 1))
@@ -2406,6 +2882,24 @@ void Gpu3D::writeGxStat(uint32_t mask, uint32_t value) {
 
 uint32_t Gpu3D::readRamCount() {
     // Read from the RAM_COUNT register
+#if NOODS_GX_HW_TNL
+    if (hwTnlActive) {
+        uint32_t estPolys = 0;
+        for (uint16_t i = 0; i < hwBatchCountIn; ++i) {
+            const HwBatch &b = hwBatchesIn[i];
+            const uint32_t n = b.vertCount;
+            switch (b.primType) {
+            case 0: estPolys += n / 3u; break;
+            case 1: estPolys += n >> 2; break;
+            case 2: if (n >= 3u) estPolys += n - 2u; break;
+            default: if (n >= 4u) estPolys += (n - 2u) >> 1; break;
+            }
+        }
+        const uint32_t vc = (hwVertCountIn < 6144u) ? hwVertCountIn : 6144u;
+        const uint32_t pc = (estPolys < 2048u) ? estPolys : 2048u;
+        return (vc << 16) | pc;
+    }
+#endif
     return (vertexCountIn << 16) | polygonCountIn;
 }
 

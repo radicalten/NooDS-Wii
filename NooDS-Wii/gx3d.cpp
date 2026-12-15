@@ -2514,3 +2514,568 @@ void Gpu3DRenderer::drawFrameGx() {
         ready[i] = 3;
     PPCIrqUnlockByMsr(st);
 }
+
+#if NOODS_GX_HW_TNL
+extern uint32_t g_gxHwTnlStats[8];
+
+void Gpu3DRenderer::drawFrameGxHwTnl() {
+    Gpu3D &g3 = core->gpu3D;
+    const int batchCount = g3.hwBatchCountOut;
+    s_frame++;
+    ++g_gx3dDbg[6];
+
+#if NOODS_GX_EMPTY_FAST
+#ifndef GX3D_FORCE_SHADOW
+    if (batchCount == 0 && !(disp3DCnt & BIT(14))) {
+        const uint32_t a5 = (clearColor >> 16) & 31u;
+        const uint32_t color = BIT(26) | rgba5ToRgba6(clearColor & 0x7FFFu) |
+                               ((a5 ? a5 * 2u + 1u : 0u) << 18);
+        const uint8_t cls = ((color & 0xFC0000u) == 0u) ? 0u : (((color & 0xFC0000u) == 0xFC0000u) ? 1u : 2u);
+        for (int y = 0; y < 192; ++y) {
+            for (int x = 0; x < 256; ++x)
+                framebuffer[0][y * 512 + x] = color;
+            hwLineAlphaClass[y] = cls;
+        }
+        hwDirectTex = nullptr;
+        hwClearOpaque = (a5 == 31u);
+        hwCpuUnpacked = true;
+        PPCIrqState irq = PPCIrqLockByMsr();
+        for (int i = 0; i < 192 * 2; ++i) ready[i] = 3;
+        PPCIrqUnlockByMsr(irq);
+        ++g_gx3dDbg[5];
+        return;
+    }
+#endif
+#endif
+
+    s_copyIdx = (s_copyIdx + 1) % 3;
+    uint8_t *dstCopyBuf = allocCopyBuf(s_copyIdx);
+
+    if (s_texCount >= MAX_TEX - 16 || s_texBytes > MAX_TEX_BYTES - (512 * 1024))
+        freeAllTextures();
+
+    const HwBatch *const batches = g3.hwBatchesOut;
+    const HwVertex *const allVerts = g3.hwVertsOut;
+    const HwPosMtx *const posMtxs = g3.hwPosMtxOut;
+    const HwProjMtx *const projMtxs = g3.hwProjMtxOut;
+    const HwViewport *const vps = g3.hwVpOut;
+
+    static int16_t hwTexIdx[HW_MAX_BATCHES];
+    static uint16_t hwShadowBatches[HW_MAX_BATCHES];
+    int shadowBatchCount = 0;
+    int shadowMaskCount = 0, shadowDrawCount = 0;
+    {
+        const HwBatch *lb = nullptr;
+        int lastIdx = -1;
+        for (int i = 0; i < batchCount; ++i) {
+            const HwBatch &b = batches[i];
+            if (b.mode == 3 && b.vertCount >= 3 && b.cullMode != 3) {
+                hwShadowBatches[shadowBatchCount++] = (uint16_t)i;
+                if (b.id == 0) shadowMaskCount++;
+                else if (b.alpha != 0) shadowDrawCount++;
+            }
+            if (b.textureFmt == 0 || b.sizeS < 8 || b.sizeT < 8 || b.cullMode == 3 || b.mode == 3) {
+                hwTexIdx[i] = -1;
+                continue;
+            }
+            const bool trans0 = (b.bits & 16u) != 0;
+            if (lb && lb->textureAddr == b.textureAddr && lb->paletteAddr == b.paletteAddr &&
+                lb->sizeS == b.sizeS && lb->sizeT == b.sizeT && lb->textureFmt == b.textureFmt &&
+                ((lb->bits & 16u) != 0) == trans0) {
+                hwTexIdx[i] = (int16_t)lastIdx;
+                continue;
+            }
+            _Polygon tmp;
+            tmp.textureAddr = b.textureAddr;
+            tmp.paletteAddr = b.paletteAddr;
+            tmp.sizeS = b.sizeS;
+            tmp.sizeT = b.sizeT;
+            tmp.textureFmt = b.textureFmt;
+            tmp.transparent0 = trans0;
+            hwTexIdx[i] = (int16_t)(lastIdx = gxGetTexture(&tmp));
+            lb = &b;
+        }
+    }
+
+    const bool wBuf = g3.hwWBufferOut;
+    const bool doHwShadows = (shadowMaskCount > 0 && shadowDrawCount > 0);
+
+    if (!s_scratch)
+        s_scratch = (uint8_t*)memalign(32, 256 * 192 / 2);
+
+    Wii_GxLock();
+    if (s_texDirty) {
+        GX_InvalidateTexAll();
+        s_texDirty = false;
+    }
+
+    // ---- base state + clear quad (ortho 0..256, 0..192) ----
+    GX_SetPixelFmt(GX_PF_RGBA6_Z24, GX_ZC_LINEAR);
+    GX_SetViewport(0, 0, 256, 192, 0, 1);
+    GX_SetScissor(0, 0, 256, 192);
+    Mtx44 orthoClear;
+    guOrtho(orthoClear, 0, 192, 0, 256, 0, 1);
+    GX_LoadProjectionMtx(orthoClear, GX_ORTHOGRAPHIC);
+    Mtx ident;
+    guMtxIdentity(ident);
+    GX_LoadPosMtxImm(ident, GX_PNMTX0);
+    GX_SetCurrentMtx(GX_PNMTX0);
+    GX_SetZCompLoc(GX_FALSE);
+    GX_SetCullMode(GX_CULL_NONE);
+    GX_SetClipMode(GX_CLIP_DISABLE);
+    GX_SetDither(GX_FALSE);
+    GX_SetColorUpdate(GX_TRUE);
+    GX_SetAlphaUpdate(GX_TRUE);
+    GX_SetDstAlpha(GX_DISABLE, 0);
+    GX_SetNumChans(1);
+    GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_REG, GX_SRC_VTX, GX_LIGHTNULL, GX_DF_NONE, GX_AF_NONE);
+    GX_ClearVtxDesc();
+    GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
+    GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
+    GX_SetVtxAttrFmt(GX_VTXFMT1, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
+    GX_SetVtxAttrFmt(GX_VTXFMT1, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+    GX_SetNumTexGens(1);
+    GX_SetTexCoordScaleManually(GX_TEXCOORD0, GX_FALSE, 0, 0);
+    GX_SetNumTevStages(1);
+
+    uint8_t clearA8 = 0;
+    float clearDVal = 0.99999f;
+    {
+        const uint32_t cc = clearColor;
+        const uint32_t cc6 = rgba5ToRgba6(cc & 0x7FFFu);
+        const uint8_t r = c6to8(cc6 & 0x3F), g = c6to8((cc6 >> 6) & 0x3F), b = c6to8((cc6 >> 12) & 0x3F);
+        const uint32_t a5 = (cc >> 16) & 0x1F;
+        const uint8_t a = c6to8(a5 ? (a5 * 2 + 1) : 0);
+        clearA8 = a;
+        float d = (wBuf || clearDepth == 0x7FFF) ? 0.99999f : (float)(clearDepth << 9) * (1.0f / 16777216.0f);
+        if (d > 0.99999f) d = 0.99999f;
+        clearDVal = d;
+        GX_SetZMode(GX_TRUE, GX_ALWAYS, GX_TRUE);
+        GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+        GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
+        GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+        GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+        GX_Begin(GX_QUADS, GX_VTXFMT1, 4);
+        GX_Position3f32(0, 0, -d);     GX_Color4u8(r, g, b, a);
+        GX_Position3f32(256, 0, -d);   GX_Color4u8(r, g, b, a);
+        GX_Position3f32(256, 192, -d); GX_Color4u8(r, g, b, a);
+        GX_Position3f32(0, 192, -d);   GX_Color4u8(r, g, b, a);
+        GX_End();
+    }
+
+    // ---- HW T&L XF pipeline setup ----
+    auto setHwVtxFormat = [&]() {
+        GX_ClearVtxDesc();
+        GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
+        GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
+        GX_SetVtxDesc(GX_VA_TEX0, GX_DIRECT);
+        GX_SetVtxAttrFmt(GX_VTXFMT2, GX_VA_POS, GX_POS_XYZ, GX_S16, 12);
+        GX_SetVtxAttrFmt(GX_VTXFMT2, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+        GX_SetVtxAttrFmt(GX_VTXFMT2, GX_VA_TEX0, GX_TEX_ST, GX_S16, 4);
+        GX_SetVtxAttrFmt(GX_VTXFMT3, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
+        GX_SetVtxAttrFmt(GX_VTXFMT3, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+        GX_SetVtxAttrFmt(GX_VTXFMT3, GX_VA_TEX0, GX_TEX_ST, GX_S16, 4);
+        GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
+        GX_SetTexCoordScaleManually(GX_TEXCOORD0, GX_TRUE, 1, 1);
+        GX_SetTexCoordBias(GX_TEXCOORD0, GX_FALSE, GX_FALSE);
+        GX_SetClipMode(GX_CLIP_ENABLE);
+    };
+    setHwVtxFormat();
+
+    const bool blendOn = (disp3DCnt & BIT(3)) != 0;
+    bool fogOk = false;
+    int curFog = 0;
+    float fogStart = 0.0f, fogEnd = 1.0f;
+    GXColor fogCol = {0, 0, 0, 0};
+    if ((disp3DCnt & BIT(7)) && !(disp3DCnt & BIT(6)) && !wBuf) {
+        const int step = 0x400 >> ((disp3DCnt & 0x0F00) >> 8);
+        int lo = 0, hi = 31, dmax = fogTable[31];
+        while (lo < 31 && fogTable[lo + 1] <= fogTable[0]) lo++;
+        while (hi > lo + 1 && fogTable[hi - 1] >= dmax) hi--;
+        if (dmax > 0 && step > 0) {
+            const float d0 = (float)(fogOffset + (lo + 1) * step) * (1.0f / 32768.0f);
+            float d1 = (float)(fogOffset + (hi + 1) * step) * (1.0f / 32768.0f);
+            d1 = d0 + (d1 - d0) * (127.0f / (float)dmax);
+            if (d1 > d0) {
+                const uint32_t fc = rgba5ToRgba6(fogColor & 0x7FFF);
+                fogCol = (GXColor){ c6to8(fc & 0x3F), c6to8((fc >> 6) & 0x3F), c6to8((fc >> 12) & 0x3F), 0xFF };
+                fogStart = d0; fogEnd = d1; fogOk = true;
+            }
+        }
+    }
+
+    GX_SetAlphaCompare(GX_GREATER, 0, GX_AOP_AND, GX_ALWAYS, 0);
+
+    Mtx44 identOrtho;
+    memset(identOrtho, 0, sizeof(identOrtho));
+    identOrtho[0][0] = 1.0f; identOrtho[1][1] = 1.0f; identOrtho[2][2] = 1.0f; identOrtho[3][3] = 1.0f;
+
+    int curProj = -1, curPos = -1, curVp = -1, curCull = -1;
+    int curTexKey = -1, curTev = 0;
+
+    auto submitBatch = [&](const int i, bool shadowOverride, uint32_t shadowRgba) {
+        const HwBatch &b = batches[i];
+        if (b.cullMode == 3) return;
+        int n = b.vertCount;
+        u8 gxPrim;
+        switch (b.primType) {
+        case 0: n = (n / 3) * 3; if (n < 3) return; gxPrim = GX_TRIANGLES; break;
+        case 1: n = n & ~3;      if (n < 4) return; gxPrim = GX_QUADS; break;
+        case 2:                  if (n < 3) return; gxPrim = GX_TRIANGLESTRIP; break;
+        default: n = n & ~1;     if (n < 4) return; gxPrim = GX_TRIANGLESTRIP; break;
+        }
+
+        if ((int)b.vpIdx != curVp) {
+            const HwViewport &vp = vps[b.vpIdx];
+            GX_SetViewport((f32)vp.x, (f32)vp.y, (f32)vp.w, (f32)vp.h, 0.0f, 1.0f);
+            curVp = b.vpIdx;
+        }
+        if ((int)b.cullMode != curCull) {
+            static const u8 kCull[3] = { GX_CULL_NONE, GX_CULL_FRONT, GX_CULL_BACK };
+            GX_SetCullMode(kCull[b.cullMode]);
+            curCull = b.cullMode;
+        }
+
+        const HwProjMtx &proj = projMtxs[b.projMtxIdx];
+        const bool skinned = (b.flags & HW_FLAG_SKINNED) != 0;
+        if (__builtin_expect(!proj.foldIntoPos && !proj.flipZ, 1)) {
+            if ((int)b.projMtxIdx != curProj) {
+                GX_LoadProjectionMtx(*(Mtx44*)proj.m, proj.type ? GX_ORTHOGRAPHIC : GX_PERSPECTIVE);
+                curProj = b.projMtxIdx;
+            }
+            if (!skinned) {
+                if ((int)b.posMtxIdx != curPos) {
+                    GX_LoadPosMtxImm(*(Mtx*)posMtxs[b.posMtxIdx].m, GX_PNMTX0);
+                    curPos = b.posMtxIdx;
+                }
+            } else if (curPos != -2) {
+                GX_LoadPosMtxImm(ident, GX_PNMTX0);
+                curPos = -2;
+            }
+        } else if (proj.flipZ) {
+            if ((int)b.projMtxIdx != curProj) {
+                GX_LoadProjectionMtx(*(Mtx44*)proj.m, GX_PERSPECTIVE);
+                curProj = b.projMtxIdx;
+            }
+            if (!skinned) {
+                Mtx tmp;
+                memcpy(tmp, posMtxs[b.posMtxIdx].m, sizeof(Mtx));
+                tmp[2][0] = -tmp[2][0]; tmp[2][1] = -tmp[2][1]; tmp[2][2] = -tmp[2][2]; tmp[2][3] = -tmp[2][3];
+                GX_LoadPosMtxImm(tmp, GX_PNMTX0);
+                curPos = -3;
+            } else if (curPos != -2) {
+                GX_LoadPosMtxImm(ident, GX_PNMTX0);
+                curPos = -2;
+            }
+        } else {
+            // General affine projection folded into GX_PNMTX0 with identity ortho
+            if (curProj != -2) {
+                GX_LoadProjectionMtx(identOrtho, GX_ORTHOGRAPHIC);
+                curProj = -2;
+            }
+            if (!skinned) {
+                Mtx tmp;
+                const auto &pm = posMtxs[b.posMtxIdx].m;
+                for (int r = 0; r < 3; ++r) {
+                    for (int c = 0; c < 3; ++c)
+                        tmp[r][c] = proj.m[r][0]*pm[0][c] + proj.m[r][1]*pm[1][c] + proj.m[r][2]*pm[2][c];
+                    tmp[r][3] = proj.m[r][0]*pm[0][3] + proj.m[r][1]*pm[1][3] + proj.m[r][2]*pm[2][3] + proj.m[r][3];
+                }
+                GX_LoadPosMtxImm(tmp, GX_PNMTX0);
+                curPos = -3;
+            } else if (curPos != -2) {
+                GX_LoadPosMtxImm(ident, GX_PNMTX0);
+                curPos = -2;
+            }
+        }
+
+        if (!shadowOverride) {
+            const int ti = hwTexIdx[i];
+            if (ti >= 0) {
+                TexEntry &e = s_tex[ti];
+                const uint8_t ws = (b.bits & 1u) ? ((b.bits & 4u) ? GX_MIRROR : GX_REPEAT) : GX_CLAMP;
+                const uint8_t wt = (b.bits & 2u) ? ((b.bits & 8u) ? GX_MIRROR : GX_REPEAT) : GX_CLAMP;
+                const int key = (ti << 4) | (ws << 2) | wt;
+                if (key != curTexKey) {
+                    if (e.wrapS != ws || e.wrapT != wt) {
+                        GX_InitTexObjWrapMode(&e.obj, ws, wt);
+                        e.wrapS = ws; e.wrapT = wt;
+                    }
+                    if (e.indexed) { GX_LoadTlut(&e.tlut, GX_TLUT0); ++g_gxIndexedStats[3]; }
+                    GX_LoadTexObj(&e.obj, GX_TEXMAP0);
+                    curTexKey = key;
+                }
+                const int tev = (b.mode == 1) ? 2 : 1;
+                if (tev != curTev) {
+                    GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
+                    GX_SetTevOp(GX_TEVSTAGE0, (tev == 2) ? GX_DECAL : GX_MODULATE);
+                    curTev = tev;
+                }
+            } else if (curTev != 0) {
+                GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+                GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+                curTev = 0;
+            }
+
+            const int wantFog = (fogOk && (b.bits & 128u)) ? 1 : 0;
+            if (wantFog != curFog) {
+                if (wantFog) GX_SetFog(GX_FOG_ORTHO_LIN, fogStart, fogEnd, 0.0f, 1.0f, fogCol);
+                else         GX_SetFog(GX_FOG_NONE, 0.0f, 1.0f, 0.0f, 1.0f, fogCol);
+                curFog = wantFog;
+            }
+        }
+
+        const HwVertex *const verts = &allVerts[b.firstVert];
+        if (__builtin_expect(!skinned, 1)) {
+            GX_Begin(gxPrim, GX_VTXFMT2, (u16)n);
+            if (__builtin_expect(!shadowOverride && b.mode != 2, 1)) {
+                for (int j = 0; j < n; ++j) {
+                    const HwVertex &v = verts[j];
+                    GX_Position3s16(v.x, v.y, v.z);
+                    GX_Color1u32(v.rgba);
+                    GX_TexCoord2s16(v.s, v.t);
+                }
+            } else if (shadowOverride) {
+                for (int j = 0; j < n; ++j) {
+                    const HwVertex &v = verts[j];
+                    GX_Position3s16(v.x, v.y, v.z);
+                    GX_Color1u32(shadowRgba);
+                    GX_TexCoord2s16(0, 0);
+                }
+            } else {
+                const uint32_t a8 = c6to8(b.alpha);
+                for (int j = 0; j < n; ++j) {
+                    const HwVertex &v = verts[j];
+                    const uint32_t tc = rgba5ToRgba6(toonTable[v.rgba >> 27]);
+                    const uint32_t r8 = c6to8(tc & 0x3Fu);
+                    const uint32_t g8 = c6to8((tc >> 6) & 0x3Fu);
+                    const uint32_t b8 = c6to8((tc >> 12) & 0x3Fu);
+                    GX_Position3s16(v.x, v.y, v.z);
+                    GX_Color1u32((r8 << 24) | (g8 << 16) | (b8 << 8) | a8);
+                    GX_TexCoord2s16(v.s, v.t);
+                }
+            }
+            GX_End();
+        } else {
+            ++g_gxHwTnlStats[4];
+            constexpr float kInv4096 = 1.0f / 4096.0f;
+            const uint32_t a8 = c6to8(b.alpha);
+            GX_Begin(gxPrim, GX_VTXFMT3, (u16)n);
+            for (int j = 0; j < n; ++j) {
+                const HwVertex &v = verts[j];
+                const auto &pm = posMtxs[v.mtxIdx].m;
+                const float vx = (float)v.x * kInv4096;
+                const float vy = (float)v.y * kInv4096;
+                const float vz = (float)v.z * kInv4096;
+                float ex = pm[0][0]*vx + pm[0][1]*vy + pm[0][2]*vz + pm[0][3];
+                float ey = pm[1][0]*vx + pm[1][1]*vy + pm[1][2]*vz + pm[1][3];
+                float ez = pm[2][0]*vx + pm[2][1]*vy + pm[2][2]*vz + pm[2][3];
+                if (proj.flipZ) ez = -ez;
+                else if (proj.foldIntoPos) {
+                    const float nx = proj.m[0][0]*ex + proj.m[0][1]*ey + proj.m[0][2]*ez + proj.m[0][3];
+                    const float ny = proj.m[1][0]*ex + proj.m[1][1]*ey + proj.m[1][2]*ez + proj.m[1][3];
+                    const float nz = proj.m[2][0]*ex + proj.m[2][1]*ey + proj.m[2][2]*ez + proj.m[2][3];
+                    ex = nx; ey = ny; ez = nz;
+                }
+                uint32_t rgba = shadowOverride ? shadowRgba : v.rgba;
+                if (!shadowOverride && b.mode == 2) {
+                    const uint32_t tc = rgba5ToRgba6(toonTable[v.rgba >> 27]);
+                    rgba = ((uint32_t)c6to8(tc & 0x3Fu) << 24) | ((uint32_t)c6to8((tc >> 6) & 0x3Fu) << 16) |
+                           ((uint32_t)c6to8((tc >> 12) & 0x3Fu) << 8) | a8;
+                }
+                GX_Position3f32(ex, ey, ez);
+                GX_Color1u32(rgba);
+                GX_TexCoord2s16(shadowOverride ? 0 : v.s, shadowOverride ? 0 : v.t);
+            }
+            GX_End();
+        }
+    };
+
+    // ---- Pass 1: Opaque batches ----
+    GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+    int zState = -1;
+    for (int i = 0; i < batchCount; ++i) {
+        const HwBatch &b = batches[i];
+        if (b.alpha < 0x3F || b.textureFmt == 1 || b.textureFmt == 6 || b.mode == 3 || b.vertCount < 3)
+            continue;
+        const int zs = (b.bits & 64u) ? 1 : 0;
+        if (zs != zState) {
+            GX_SetZMode(GX_TRUE, zs ? GX_LEQUAL : GX_LESS, GX_TRUE);
+            zState = zs;
+        }
+        submitBatch(i, false, 0);
+    }
+
+    // ---- Pass 2: Hardware GX Shadow Volumes ----
+    if (doHwShadows) {
+        ++g_gxDirect3DStats[1];
+        if (curFog) {
+            GX_SetFog(GX_FOG_NONE, 0.0f, 1.0f, 0.0f, 1.0f, fogCol);
+            curFog = 0;
+        }
+        GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+        GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+        curTev = 0;
+        GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
+
+        auto drawFullAlphaHw = [&](uint8_t a, float z, u8 zEn, u8 zCmp) {
+            GX_SetViewport(0, 0, 256, 192, 0, 1);
+            GX_LoadProjectionMtx(orthoClear, GX_ORTHOGRAPHIC);
+            GX_LoadPosMtxImm(ident, GX_PNMTX0);
+            GX_SetCullMode(GX_CULL_NONE);
+            GX_SetClipMode(GX_CLIP_DISABLE);
+            GX_ClearVtxDesc();
+            GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
+            GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
+            GX_SetColorUpdate(GX_FALSE);
+            GX_SetAlphaUpdate(GX_TRUE);
+            GX_SetZMode(zEn, zCmp, GX_FALSE);
+            GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+            GX_Begin(GX_QUADS, GX_VTXFMT1, 4);
+            GX_Position3f32(0, 0, -z);     GX_Color4u8(0, 0, 0, a);
+            GX_Position3f32(256, 0, -z);   GX_Color4u8(0, 0, 0, a);
+            GX_Position3f32(256, 192, -z); GX_Color4u8(0, 0, 0, a);
+            GX_Position3f32(0, 192, -z);   GX_Color4u8(0, 0, 0, a);
+            GX_End();
+            setHwVtxFormat();
+            curProj = -1; curPos = -1; curVp = -1; curCull = -1;
+        };
+
+        drawFullAlphaHw(0, 0.0f, GX_FALSE, GX_ALWAYS);
+        bool lastWasMask = false;
+        bool hasMask = false;
+        for (int s = 0; s < shadowBatchCount; ++s) {
+            const int bi = hwShadowBatches[s];
+            const HwBatch &b = batches[bi];
+            const bool mask = (b.id == 0);
+            if (mask && !lastWasMask) {
+                if (hasMask) drawFullAlphaHw(0, 0.0f, GX_FALSE, GX_ALWAYS);
+                hasMask = false;
+            }
+            lastWasMask = mask;
+            if (!mask && (b.alpha == 0 || !hasMask)) continue;
+
+            if (mask) {
+                hasMask = true;
+                GX_SetColorUpdate(GX_FALSE);
+                GX_SetAlphaUpdate(GX_TRUE);
+                GX_SetZMode(GX_TRUE, GX_GEQUAL, GX_FALSE);
+                GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+                submitBatch(bi, true, 0x000000FFu);
+            } else {
+                const uint32_t vrgba = allVerts[b.firstVert].rgba;
+                const uint32_t sa8 = blendOn ? (vrgba & 0xFFu) : 0xFFu;
+                const uint32_t srgb = (vrgba & 0xFFFFFF00u) | 0xFFu;
+                const u8 zCmp = (b.bits & 64u) ? GX_LEQUAL : GX_LESS;
+                GX_SetColorUpdate(GX_FALSE);
+                GX_SetAlphaUpdate(GX_TRUE);
+                GX_SetZMode(GX_TRUE, zCmp, GX_FALSE);
+                GX_SetBlendMode(GX_BM_BLEND, GX_BL_DSTALPHA, GX_BL_ZERO, GX_LO_CLEAR);
+                submitBatch(bi, true, sa8);
+                GX_SetColorUpdate(GX_TRUE);
+                GX_SetAlphaUpdate(GX_FALSE);
+                GX_SetBlendMode(GX_BM_BLEND, GX_BL_DSTALPHA, GX_BL_INVDSTALPHA, GX_LO_CLEAR);
+                submitBatch(bi, true, srgb);
+                GX_SetColorUpdate(GX_FALSE);
+                GX_SetAlphaUpdate(GX_TRUE);
+                GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+                submitBatch(bi, true, 0u);
+            }
+            ++g_gx3dDbg[0];
+        }
+
+        if (clearA8 == 0xFF) {
+            drawFullAlphaHw(0xFF, 0.0f, GX_FALSE, GX_ALWAYS);
+        } else {
+            drawFullAlphaHw(clearA8, 0.0f, GX_FALSE, GX_ALWAYS);
+            drawFullAlphaHw(0xFF, clearDVal, GX_TRUE, GX_GREATER);
+        }
+        GX_SetColorUpdate(GX_TRUE);
+        GX_SetAlphaUpdate(GX_TRUE);
+        GX_SetAlphaCompare(GX_GREATER, 0, GX_AOP_AND, GX_ALWAYS, 0);
+    }
+
+    // ---- Pass 3: Translucent batches ----
+    int transZState = -1;
+    if (!blendOn)
+        GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+    for (int i = 0; i < batchCount; ++i) {
+        const HwBatch &b = batches[i];
+        if (!(b.alpha < 0x3F || b.textureFmt == 1 || b.textureFmt == 6) || b.mode == 3 || b.vertCount < 3)
+            continue;
+        if (b.alpha == 0) continue;
+        const bool depthEq = (b.bits & 64u) != 0;
+        const bool transNewDepth = (b.bits & 32u) != 0;
+        if (blendOn) {
+            GX_SetZMode(GX_TRUE, depthEq ? GX_LEQUAL : GX_LESS, GX_FALSE);
+            GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+            GX_SetAlphaUpdate(GX_FALSE);
+            submitBatch(i, false, 0);
+            GX_SetZMode(GX_TRUE, GX_LEQUAL, transNewDepth ? GX_TRUE : GX_FALSE);
+            GX_SetBlendMode(GX_BM_BLEND, GX_BL_INVDSTALPHA, GX_BL_ONE, GX_LO_CLEAR);
+            GX_SetColorUpdate(GX_FALSE);
+            GX_SetAlphaUpdate(GX_TRUE);
+            submitBatch(i, false, 0);
+            GX_SetColorUpdate(GX_TRUE);
+        } else {
+            const int tzs = (depthEq ? 2 : 0) | (transNewDepth ? 1 : 0);
+            if (tzs != transZState) {
+                GX_SetZMode(GX_TRUE, depthEq ? GX_LEQUAL : GX_LESS, transNewDepth ? GX_TRUE : GX_FALSE);
+                transZState = tzs;
+            }
+            submitBatch(i, false, 0);
+        }
+    }
+
+    // ---- Restore GX state & zero-readback EFB texture copy ----
+    GX_SetTexCoordScaleManually(GX_TEXCOORD0, GX_FALSE, 0, 0);
+    GX_SetClipMode(GX_CLIP_DISABLE);
+    GX_SetCullMode(GX_CULL_NONE);
+    GX_SetViewport(0, 0, 256, 192, 0, 1);
+    GX_SetFog(GX_FOG_NONE, 0.0f, 1.0f, 0.0f, 1.0f, (GXColor){0, 0, 0, 0});
+
+    Wii_GxCopyFilter(false);
+#if !NOODS_GX_DIRECT_3D
+    DCInvalidateRange(dstCopyBuf, 256 * 192 * 4);
+#endif
+    GX_SetTexCopySrc(0, 0, 256, 192);
+    GX_SetTexCopyDst(256, 192, GX_TF_RGBA8, GX_FALSE);
+    GX_CopyTex(dstCopyBuf, GX_FALSE);
+    GX_PixModeSync();
+
+    Wii_GxRestoreDisplayState();
+    if (s_scratch) {
+        GX_SetTexCopySrc(0, 0, 256, 192);
+        GX_SetTexCopyDst(256, 192, GX_TF_I4, GX_FALSE);
+        GX_CopyTex(s_scratch, GX_TRUE);
+        GX_PixModeSync();
+    }
+#if NOODS_GX_UNLOCK_WAIT
+    GX_SetDrawDone();
+    Wii_GxUnlock();
+    GX_WaitDrawDone();
+#else
+    GX_Flush();
+    GX_DrawDone();
+    Wii_GxUnlock();
+#endif
+
+#if NOODS_GX_DIRECT_3D
+    hwDirectTex = dstCopyBuf;
+    ++hwDirectTexGen;
+    hwClearOpaque = (clearA8 == 0xFF);
+    hwCpuUnpacked = false;
+    ++g_gxDirect3DStats[0];
+#else
+    unpackEfbRgba8(dstCopyBuf, framebuffer[0], hwLineAlphaClass);
+    hwDirectTex = nullptr;
+    hwClearOpaque = (clearA8 == 0xFF);
+    hwCpuUnpacked = true;
+#endif
+
+    PPCIrqState st = PPCIrqLockByMsr();
+    for (int i = 0; i < 192 * 2; i++)
+        ready[i] = 3;
+    PPCIrqUnlockByMsr(st);
+}
+#endif
