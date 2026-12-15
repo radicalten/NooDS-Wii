@@ -5099,10 +5099,20 @@ bool ArmPpcJit::emitPcDestLoadTerminatorArm(uint32_t *&p, Interpreter *cpu, uint
         emitReloadPinned(p);
         *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R1, JIT_LR_SAVE_OFF);
         *p++ = JitPpc::mtlr(JitPpc::R0);
-        // SUBS PC, LR, #4 restores CPSR from SPSR (may enter User mode / change MPU perms):
-        // exit cleanly to dispatcher instead of chaining through s_dynStub.
+        // SUBS PC, LR, #4 restores CPSR from SPSR: exit to dispatcher if restored mode is
+        // User (0x10) so MPU privilege checks apply; otherwise chain through s_dynStub.
         if (prefixCycles != 0) *p++ = JitPpc::addi(JitPpc::R3, JitPpc::R3, (int16_t)prefixCycles);
-        emitExitReturn(p, false);
+        *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R31, offCpsr);
+        *p++ = JitPpc::rlwinm(JitPpc::R4, JitPpc::R4, 0, 27, 31);
+        *p++ = JitPpc::cmpwi(0, JitPpc::R4, 0x10);
+        uint32_t *bUserMode = p++;
+        if (emitDynLink(p)) {
+            *bUserMode = JitPpc::beq(0, (int16_t)((p - bUserMode) * 4));
+            emitExitReturn(p, false);
+        } else {
+            *bUserMode = JitPpc::beq(0, (int16_t)((p - bUserMode) * 4));
+            emitExitReturn(p, false);
+        }
         return true;
     } else if (isAddPcLsl) {
         emitLoadGuestReg(p, JitPpc::R8, (uint8_t)(opcode & 0xFu));
