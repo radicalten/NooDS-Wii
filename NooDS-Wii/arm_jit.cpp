@@ -5749,7 +5749,12 @@ bool ArmPpcJit::emitNativePushPop(uint32_t *&p, Interpreter *cpu, uint16_t regMa
     }
 
     uint8_t baseIn = regOrLoad(p, baseReg, JitPpc::R3);
-    if (startDelta != 0) {
+    const bool directSingleBase = (m == 1 && !userBank && startDelta == 0 &&
+                                   !(isLoad && writeback && (regMask & (1u << baseReg))));
+    uint8_t addrReg = JitPpc::R3;
+    if (directSingleBase) {
+        addrReg = baseIn;
+    } else if (startDelta != 0) {
         *p++ = JitPpc::addi(JitPpc::R3, baseIn, (int16_t)startDelta);
     } else if (baseIn != JitPpc::R3) {
         *p++ = JitPpc::mr(JitPpc::R3, baseIn);
@@ -5758,11 +5763,11 @@ bool ArmPpcJit::emitNativePushPop(uint32_t *&p, Interpreter *cpu, uint16_t regMa
         s_regCache.emitFlushDirty(p);
     }
     // Require word alignment & all m words inside the same 2 KB codeLineBits / 4 KB page window!
-    *p++ = JitPpc::andi_rc(JitPpc::R0, JitPpc::R3, 3u);
+    *p++ = JitPpc::andi_rc(JitPpc::R0, addrReg, 3u);
     slowFix[slowCnt++] = p++; // bne slow
     if (m > 1) {
-        *p++ = JitPpc::addi(JitPpc::R4, JitPpc::R3, (int16_t)(4 * (m - 1)));
-        *p++ = JitPpc::xor_(JitPpc::R5, JitPpc::R3, JitPpc::R4);
+        *p++ = JitPpc::addi(JitPpc::R4, addrReg, (int16_t)(4 * (m - 1)));
+        *p++ = JitPpc::xor_(JitPpc::R5, addrReg, JitPpc::R4);
         *p++ = JitPpc::srwi(JitPpc::R5, JitPpc::R5, 11);
         *p++ = JitPpc::cmpwi(0, JitPpc::R5, 0);
         slowFix[slowCnt++] = p++; // bne slow
@@ -5770,7 +5775,7 @@ bool ArmPpcJit::emitNativePushPop(uint32_t *&p, Interpreter *cpu, uint16_t regMa
     const uint32_t tblOff = (uint32_t)(offsetof(Core, memory) + (isLoad
         ? (cpu->arm7 ? offsetof(Memory, readMap7) : offsetof(Memory, readMap9A))
         : (cpu->arm7 ? offsetof(Memory, writeMap7) : offsetof(Memory, writeMap9A))));
-    *p++ = JitPpc::rlwinm(JitPpc::R5, JitPpc::R3, 22, 10, 29); // (address >> 12) * 4
+    *p++ = JitPpc::rlwinm(JitPpc::R5, addrReg, 22, 10, 29); // (address >> 12) * 4
     emitLoadTablePtr(p, JitPpc::R6, JitPpc::R5, (uint32_t)(uintptr_t)cpu->core + tblOff);
     if (!isLoad) {
         *p++ = JitPpc::andi_rc(JitPpc::R0, JitPpc::R6, 1u);
@@ -5779,9 +5784,12 @@ bool ArmPpcJit::emitNativePushPop(uint32_t *&p, Interpreter *cpu, uint16_t regMa
     *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
     uint32_t *bNull = p++;
 
-    // R7 = host stack pointer inside the mapped 4 KB page!
-    *p++ = JitPpc::rlwinm(JitPpc::R7, JitPpc::R3, 0, 20, 29);
-    *p++ = JitPpc::add(JitPpc::R7, JitPpc::R6, JitPpc::R7);
+    // R7 = page offset (m==1 uses hardware R6+R7 indexing; m>1 materializes host pointer R6+R7)
+    *p++ = JitPpc::rlwinm(JitPpc::R7, addrReg, 0, 20, 29);
+    const bool indexedSingle = (m == 1 && !userBank);
+    if (!indexedSingle) {
+        *p++ = JitPpc::add(JitPpc::R7, JitPpc::R6, JitPpc::R7);
+    }
 
     const int16_t offRegUsr = (int16_t)offsetof(Interpreter, registersUsr);
     int slot = 0;
@@ -5798,20 +5806,20 @@ bool ArmPpcJit::emitNativePushPop(uint32_t *&p, Interpreter *cpu, uint16_t regMa
             }
         } else if (isLoad) {
             uint8_t dst = regOrScratch((uint8_t)reg, JitPpc::R8);
-            *p++ = JitPpc::lwbrx(dst, 0, JitPpc::R7);
+            *p++ = JitPpc::lwbrx(dst, indexedSingle ? JitPpc::R6 : 0, JitPpc::R7);
             commitGuestReg(p, (uint8_t)reg, dst);
         } else {
             uint8_t src = regOrLoad(p, (uint8_t)reg, JitPpc::R8);
-            *p++ = JitPpc::stwbrx(src, 0, JitPpc::R7);
+            *p++ = JitPpc::stwbrx(src, indexedSingle ? JitPpc::R6 : 0, JitPpc::R7);
         }
         slot++;
     }
     if (writeback) {
         uint8_t baseDst = regOrScratch(baseReg, JitPpc::R3);
         if (wbFromStart != 0) {
-            *p++ = JitPpc::addi(baseDst, JitPpc::R3, (int16_t)wbFromStart);
-        } else if (baseDst != JitPpc::R3) {
-            *p++ = JitPpc::mr(baseDst, JitPpc::R3);
+            *p++ = JitPpc::addi(baseDst, addrReg, (int16_t)wbFromStart);
+        } else if (baseDst != addrReg) {
+            *p++ = JitPpc::mr(baseDst, addrReg);
         }
         commitGuestReg(p, baseReg, baseDst);
     }
@@ -6749,37 +6757,61 @@ bool ArmPpcJit::emitNativeSwpArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode
     const uint8_t rm = (uint8_t)(opcode & 0xFu);
 
     uint8_t rnR = regOrLoad(p, rn, JitPpc::R3);
-    if (rnR != JitPpc::R3) *p++ = JitPpc::mr(JitPpc::R3, rnR);
     uint8_t rmR = regOrLoad(p, rm, JitPpc::R8);
-    if (rmR != JitPpc::R8) *p++ = JitPpc::mr(JitPpc::R8, rmR);
 
     uint32_t *bUnalign = nullptr;
     if (!isByte) {
-        *p++ = JitPpc::andi_rc(JitPpc::R0, JitPpc::R3, 3u);
+        *p++ = JitPpc::andi_rc(JitPpc::R0, rnR, 3u);
         bUnalign = p++;
     }
 
     const uint32_t wmTblOff = (uint32_t)(offsetof(Core, memory) + (cpu->arm7 ? offsetof(Memory, writeMap7) : offsetof(Memory, writeMap9A)));
     const uint32_t rmTblOff = (uint32_t)(offsetof(Core, memory) + (cpu->arm7 ? offsetof(Memory, readMap7)  : offsetof(Memory, readMap9A)));
-    *p++ = JitPpc::rlwinm(JitPpc::R5, JitPpc::R3, 22, 10, 29); // (addr >> 12) * 4
+    *p++ = JitPpc::rlwinm(JitPpc::R5, rnR, 22, 10, 29); // (addr >> 12) * 4
     emitLoadTablePtr(p, JitPpc::R6, JitPpc::R5, (uint32_t)(uintptr_t)cpu->core + wmTblOff);
     *p++ = JitPpc::andi_rc(JitPpc::R0, JitPpc::R6, 1u);
     uint32_t *bBusy = p++;
     *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
     uint32_t *bSlowW = p++;
 
-    emitLoadImm32(p, JitPpc::R4, (uint32_t)(uintptr_t)cpu->core + rmTblOff);
-    *p++ = JitPpc::lwzx(JitPpc::R9, JitPpc::R4, JitPpc::R5);
-    *p++ = JitPpc::cmpwi(0, JitPpc::R9, 0);
-    uint32_t *bSlowR = p++;
+    // On ARM7 writeMap7[p] != nullptr always matches readMap7[p]; on ARM9 TCM load-only mode can differ.
+    uint8_t rdBase = JitPpc::R6;
+    uint32_t *bSlowR = nullptr;
+    if (!cpu->arm7) {
+        emitLoadTablePtr(p, JitPpc::R9, JitPpc::R5, (uint32_t)(uintptr_t)cpu->core + rmTblOff);
+        *p++ = JitPpc::cmpwi(0, JitPpc::R9, 0);
+        bSlowR = p++;
+        rdBase = JitPpc::R9;
+    }
 
-    *p++ = JitPpc::rlwinm(JitPpc::R7, JitPpc::R3, 0, 20, (uint8_t)(isByte ? 31 : 29));
-    if (isByte) *p++ = JitPpc::lbzx(JitPpc::R10, JitPpc::R9, JitPpc::R7);
-    else        *p++ = JitPpc::lwbrx(JitPpc::R10, JitPpc::R9, JitPpc::R7);
-    if (isByte) *p++ = JitPpc::stbx(JitPpc::R8, JitPpc::R6, JitPpc::R7);
-    else        *p++ = JitPpc::stwbrx(JitPpc::R8, JitPpc::R6, JitPpc::R7);
-    emitStoreGuestReg(p, JitPpc::R10, rd);
-    uint32_t *bOver = p++;
+    *p++ = JitPpc::rlwinm(JitPpc::R7, rnR, 0, 20, (uint8_t)(isByte ? 31 : 29));
+    // Avoid clobbering rmR before the store when rd == rm; otherwise load directly into cached rd!
+    uint8_t dst = (rd == rm) ? JitPpc::R10 : regOrScratch(rd, JitPpc::R10);
+    if (isByte) *p++ = JitPpc::lbzx(dst, rdBase, JitPpc::R7);
+    else        *p++ = JitPpc::lwbrx(dst, rdBase, JitPpc::R7);
+    if (isByte) *p++ = JitPpc::stbx(rmR, JitPpc::R6, JitPpc::R7);
+    else        *p++ = JitPpc::stwbrx(rmR, JitPpc::R6, JitPpc::R7);
+    if (rd == rm) {
+        emitStoreGuestReg(p, dst, rd);
+    } else {
+        commitGuestReg(p, rd, dst);
+    }
+
+    const int needBr = (bUnalign ? 1 : 0) + (bSlowR ? 1 : 0) + 2;
+    const bool coldSlow = (canUseColdBuf(32) && s_coldBranchCnt + needBr <= MAX_COLD_BRANCHES);
+    uint32_t *bOver = nullptr;
+    uint32_t *hotJoin = nullptr;
+    if (coldSlow) {
+        hotJoin = p;
+        uint32_t coldOff = (uint32_t)(s_coldP - s_coldBuf);
+        if (bUnalign) s_coldBranches[s_coldBranchCnt++] = {bUnalign, coldOff, 1};
+        s_coldBranches[s_coldBranchCnt++] = {bBusy, coldOff, 1};
+        s_coldBranches[s_coldBranchCnt++] = {bSlowW, coldOff, 0};
+        if (bSlowR) s_coldBranches[s_coldBranchCnt++] = {bSlowR, coldOff, 0};
+        p = s_coldP;
+    } else {
+        bOver = p++;
+    }
 
     uint32_t *slow = p;
     uintptr_t helper = resolveArmHandler(opcode);
@@ -6788,12 +6820,18 @@ bool ArmPpcJit::emitNativeSwpArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode
     emitLoadImm32(p, JitPpc::R12, (uint32_t)helper);
     emitSlowCall(p);
 
-    uint32_t *join = p;
-    if (bUnalign) *bUnalign = JitPpc::bne((int16_t)((slow - bUnalign) * 4));
-    *bBusy  = JitPpc::bne((int16_t)((slow - bBusy) * 4));
-    *bSlowW = JitPpc::beq((int16_t)((slow - bSlowW) * 4));
-    *bSlowR = JitPpc::beq((int16_t)((slow - bSlowR) * 4));
-    *bOver  = JitPpc::b((int32_t)((join - bOver) * 4));
+    if (coldSlow) {
+        emitColdJumpBack(p, hotJoin);
+        s_coldP = p;
+        p = hotJoin;
+    } else {
+        uint32_t *join = p;
+        if (bUnalign) *bUnalign = JitPpc::bne((int16_t)((slow - bUnalign) * 4));
+        *bBusy  = JitPpc::bne((int16_t)((slow - bBusy) * 4));
+        *bSlowW = JitPpc::beq((int16_t)((slow - bSlowW) * 4));
+        if (bSlowR) *bSlowR = JitPpc::beq((int16_t)((slow - bSlowR) * 4));
+        *bOver  = JitPpc::b((int32_t)((join - bOver) * 4));
+    }
 
     outCycles = (cpu->arm7 << 1) + 2;
     return true;

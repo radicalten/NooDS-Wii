@@ -635,12 +635,8 @@ static void UpdateFileBrowser(const std::string& path) {
     displayOffset     = 0;
 }
 
-#if NOODS_TEST_MOVE_TEMP
-// Test only: allocate after the shared JIT arena has been reserved.
+// Allocate in MEM2 after the shared JIT arena so MEM1 stays free for the JIT code pool.
 static uint32_t *tempBuffer = nullptr;
-#else
-alignas(32) static uint32_t tempBuffer[NDS_SCREEN_WIDTH * NDS_SCREEN_HEIGHT * 8];
-#endif
 static uint32_t *g_lastFrame = tempBuffer;
 static bool g_lastFrameIsTex = false;      // v1.112: last frame went out as textures; harness re-derives it // most recent finished frame (test harness reads it)
 
@@ -1228,16 +1224,13 @@ static sptr EmulatorThreadMain(void* /*arg*/) {
             const char* errMsg = nullptr;
             try {
                 ndsCore = new Core(ndsRom, gbaRom);
-#if NOODS_TEST_MOVE_TEMP
                 if (!tempBuffer) {
                     const size_t n = NDS_SCREEN_WIDTH * NDS_SCREEN_HEIGHT * 8u * sizeof(uint32_t);
                     tempBuffer = (uint32_t*)Noods_MEM2_Alloc(n);
-                    SYS_Report("[NOODS] TEST_TEMP_ALLOC ptr=%p bytes=%u\n", tempBuffer, (unsigned)n);
                     if (!tempBuffer) { delete ndsCore; ndsCore = nullptr; throw std::bad_alloc(); }
                     memset(tempBuffer, 0, n);
                     g_lastFrame = tempBuffer;
                 }
-#endif
 #if NOODS_TEST_MEM_DIAG
                 SYS_Report("[NOODS] TEST_CORE_READY\n");
 #endif
