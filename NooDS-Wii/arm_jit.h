@@ -144,6 +144,12 @@ class Interpreter;
 #ifndef NOODS_SKIP_FALSE
 #define NOODS_SKIP_FALSE 1 // v1.121: an ARM instruction whose condition is false is skipped in the dispatcher
 #endif
+#ifndef NOODS_DIRECT_CHAIN
+#define NOODS_DIRECT_CHAIN 1 // Direct block chaining for static s_linkStub exits (ARM9 solo + ARM7 DS)
+#endif
+#ifndef NOODS_JIT_LINK_STATS
+#define NOODS_JIT_LINK_STATS 0 // Instrument s_linkStub / direct-chain / s_dynStub transition counts
+#endif
 extern "C" int jit_enter(void *code, Interpreter *cpu, uint32_t maxIters = 1);
 extern "C" void jit_exit(void);
 extern "C" int jit_fallback_arm(Interpreter *cpu, uint32_t opcode);
@@ -480,6 +486,9 @@ public:
 
     // Broadway D-cache / I-cache synchronization
     static void flushCodeRange(void *start, size_t byteCount);
+#if NOODS_DIRECT_CHAIN
+    static void *patchDirectLink(uint32_t *patchSitePlus4, BlockEntry *targetEntry, int kind, int thumb, Interpreter *cpu);
+#endif
 
     static const Stats &getStats() { return stats; }
     static const uint32_t *getCodePool() { return codePool; }

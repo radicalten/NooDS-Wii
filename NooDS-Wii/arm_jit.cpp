@@ -569,6 +569,113 @@ static void *jitAllocMem2(size_t bytes) {
 #endif
 }
 
+#if NOODS_JIT_LINK_STATS
+static uint32_t g_linkStubCalls[4] = {};
+static uint32_t g_linkStubHits[4] = {};
+static uint32_t g_directChainHits[2] = {};
+static uint32_t g_dynStubCalls[2] = {};
+static uint32_t g_directPatched = 0;
+static uint32_t g_directUnpatched = 0;
+static uint32_t g_directTramps = 0;
+#endif
+
+#if NOODS_DIRECT_CHAIN
+static constexpr uint32_t MAX_LINK_EDGES = 65536u;
+struct DirectLinkEdge {
+    uint32_t *patchSite;   // nullptr once unpatched
+    uint32_t  origInstr;   // original bl s_linkStubPatch instruction
+    int32_t   nextSlot;    // next edge targeting same (tblIdx, slot)
+    int32_t   nextPage;    // next edge targeting same (cpuIdx, pageIdx)
+    uint32_t  slotAndTbl;  // (tblIdx << 16) | slot (tblIdx: 0=ARM9 solo, 1=ARM7)
+};
+static DirectLinkEdge *s_linkEdges = nullptr;
+static int32_t (*s_slotEdgeHead)[ArmPpcJit::BLOCK_TABLE_SIZE] = nullptr;
+static uint32_t *(*s_directEntry)[ArmPpcJit::BLOCK_TABLE_SIZE] = nullptr;
+static int32_t (*s_pageEdgeHead)[ArmPpcJit::PAGE_EPOCH_SIZE] = nullptr;
+static uint32_t s_linkEdgeCount = 0;
+static uint32_t *s_linkStubPatch[8] = {};
+
+static inline void flushPatchedWord(uint32_t *addr) {
+#if defined(GEKKO) || defined(__powerpc__)
+    asm volatile("dcbst 0, %0\n\tsync\n\ticbi 0, %0\n\tsync\n\tisync" :: "r"(addr) : "memory");
+#else
+    (void)addr;
+#endif
+}
+
+static void ensureDirectChainTables() {
+    if (s_linkEdges) return;
+    s_linkEdges = static_cast<DirectLinkEdge *>(jitAllocMem2(sizeof(DirectLinkEdge) * MAX_LINK_EDGES));
+    s_slotEdgeHead = static_cast<int32_t (*)[ArmPpcJit::BLOCK_TABLE_SIZE]>(
+        jitAllocMem2(sizeof(int32_t) * 2u * ArmPpcJit::BLOCK_TABLE_SIZE));
+    s_directEntry = static_cast<uint32_t *(*)[ArmPpcJit::BLOCK_TABLE_SIZE]>(
+        jitAllocMem2(sizeof(uint32_t *) * 2u * ArmPpcJit::BLOCK_TABLE_SIZE));
+    s_pageEdgeHead = static_cast<int32_t (*)[ArmPpcJit::PAGE_EPOCH_SIZE]>(
+        jitAllocMem2(sizeof(int32_t) * 2u * ArmPpcJit::PAGE_EPOCH_SIZE));
+}
+
+static void resetDirectLinks() {
+    s_linkEdgeCount = 0;
+    std::memset(s_linkStubPatch, 0, sizeof(s_linkStubPatch));
+    if (s_slotEdgeHead) std::memset(s_slotEdgeHead, 0xFF, sizeof(int32_t) * 2u * ArmPpcJit::BLOCK_TABLE_SIZE);
+    if (s_directEntry)  std::memset(s_directEntry,  0,    sizeof(uint32_t *) * 2u * ArmPpcJit::BLOCK_TABLE_SIZE);
+    if (s_pageEdgeHead) std::memset(s_pageEdgeHead, 0xFF, sizeof(int32_t) * 2u * ArmPpcJit::PAGE_EPOCH_SIZE);
+}
+
+static inline void unpatchDirectSlot(int tblIdx, size_t slot) {
+    if (!s_slotEdgeHead) return;
+    int32_t e = s_slotEdgeHead[tblIdx][slot];
+    if (e != -1) {
+        s_slotEdgeHead[tblIdx][slot] = -1;
+        while (e != -1) {
+            DirectLinkEdge &ed = s_linkEdges[e];
+            if (ed.patchSite) {
+                *ed.patchSite = ed.origInstr;
+                flushPatchedWord(ed.patchSite);
+                ed.patchSite = nullptr;
+#if NOODS_JIT_LINK_STATS
+                g_directUnpatched++;
+#endif
+            }
+            e = ed.nextSlot;
+        }
+    }
+    s_directEntry[tblIdx][slot] = nullptr;
+}
+
+static inline void unpatchDirectPage(int cpuIdx, size_t pageIdx) {
+    if (!s_pageEdgeHead) return;
+    int32_t e = s_pageEdgeHead[cpuIdx][pageIdx];
+    if (e == -1) return;
+    s_pageEdgeHead[cpuIdx][pageIdx] = -1;
+    while (e != -1) {
+        DirectLinkEdge &ed = s_linkEdges[e];
+        if (ed.patchSite) {
+            *ed.patchSite = ed.origInstr;
+            flushPatchedWord(ed.patchSite);
+            ed.patchSite = nullptr;
+#if NOODS_JIT_LINK_STATS
+            g_directUnpatched++;
+#endif
+        }
+        const int tblIdx = (int)(ed.slotAndTbl >> 16);
+        const size_t slot = (size_t)(ed.slotAndTbl & 0xFFFFu);
+        s_directEntry[tblIdx][slot] = nullptr;
+        e = ed.nextPage;
+    }
+}
+
+static void unpatchDirectCpu(int cpuIdx) {
+    if (!s_pageEdgeHead) return;
+    for (size_t p = 0; p < ArmPpcJit::PAGE_EPOCH_SIZE; p++) {
+        if (s_pageEdgeHead[cpuIdx][p] != -1)
+            unpatchDirectPage(cpuIdx, p);
+    }
+    std::memset(s_slotEdgeHead[cpuIdx], 0xFF, sizeof(int32_t) * ArmPpcJit::BLOCK_TABLE_SIZE);
+    std::memset(s_directEntry[cpuIdx],  0,    sizeof(uint32_t *) * ArmPpcJit::BLOCK_TABLE_SIZE);
+}
+#endif
+
 void ArmPpcJit::ensureTables() {
     if (ArmPpcJit::blockTable[0]) return;
     const size_t blkBytes = sizeof(ArmPpcJit::BlockEntry) * ArmPpcJit::BLOCK_TABLE_SIZE;
@@ -581,6 +688,9 @@ void ArmPpcJit::ensureTables() {
         jitAllocMem2(sizeof(uint32_t) * CAND_CONTEXTS * ArmPpcJit::BLOCK_TABLE_SIZE));
     s_candHits = static_cast<uint8_t (*)[ArmPpcJit::BLOCK_TABLE_SIZE]>(
         jitAllocMem2(sizeof(uint8_t) * CAND_CONTEXTS * ArmPpcJit::BLOCK_TABLE_SIZE));
+#if NOODS_DIRECT_CHAIN
+    ensureDirectChainTables();
+#endif
 }
 static inline unsigned candidateContext(unsigned cpuIdx) {
     return (NOODS_JIT_CONTEXT_CANDIDATES && cpuIdx == 0 && ArmPpcJit::soloBit) ? 2u : cpuIdx;
@@ -1066,6 +1176,10 @@ bool ArmPpcJit::makeStepBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcod
     const size_t words = (size_t)(p - start);
     poolWordsUsed += words;
     flushCodeRange(start, words * sizeof(uint32_t));
+#if NOODS_DIRECT_CHAIN
+    if (bTbl == blockTable[2]) unpatchDirectSlot(0, (size_t)(bp - blockTable[2]));
+    else if (bTbl == blockTable[1]) unpatchDirectSlot(1, (size_t)(bp - blockTable[1]));
+#endif
     bp->pc = instrPC;
     bp->opcode0 = opcode;
     bp->opcode1 = opcode1;
@@ -1597,6 +1711,16 @@ void ArmPpcJit::init() {
     std::memset(s_candHits, 0, sizeof(uint8_t) * CAND_CONTEXTS * BLOCK_TABLE_SIZE);
     std::memset(pageHasBlockBits, 0, sizeof(pageHasBlockBits));
     std::memset(codeLineBits, 0, sizeof(codeLineBits));
+#if NOODS_DIRECT_CHAIN
+    resetDirectLinks();
+#endif
+#if NOODS_JIT_LINK_STATS
+    std::memset(g_linkStubCalls, 0, sizeof(g_linkStubCalls));
+    std::memset(g_linkStubHits, 0, sizeof(g_linkStubHits));
+    std::memset(g_directChainHits, 0, sizeof(g_directChainHits));
+    std::memset(g_dynStubCalls, 0, sizeof(g_dynStubCalls));
+    g_directPatched = g_directUnpatched = g_directTramps = 0;
+#endif
     for (int c = 0; c < 2; c++) {
         for (size_t i = 0; i < PAGE_EPOCH_SIZE; i++)
             pageEpoch[c][i] = 1;
@@ -1639,6 +1763,9 @@ void ArmPpcJit::wrapPool() {
     poolWordsUsed = 0;
     s_dynStub = nullptr; s_dynStub7 = nullptr;
     std::memset(s_linkStub, 0, sizeof(s_linkStub));
+#if NOODS_DIRECT_CHAIN
+    resetDirectLinks();
+#endif
     s_slowTramp = nullptr;
     s_jitExit = nullptr;
     s_smcCheck = nullptr;
@@ -3889,6 +4016,26 @@ void ArmPpcJit::emitLinkStub(Interpreter *cpu, bool thumb) {
     // address split for "lis r, hi; lwz r, lo(r)"
     auto hi = [](const void *a) { return (int16_t)(((uint32_t)(uintptr_t)a + 0x8000u) >> 16); };
     auto lo = [](const void *a) { return (int16_t)((uint32_t)(uintptr_t)a & 0xFFFFu); };
+#if NOODS_DIRECT_CHAIN
+    const bool directEligible = (kind == 0 || kind == 2);
+    uint32_t *patchEntry = nullptr;
+    uint32_t *normalEntry = p;
+    if (directEligible) {
+        patchEntry = p;
+        *p++ = mflr(R29);
+        *p++ = b(8); // skip li R29, 0
+        normalEntry = p;
+        *p++ = li(R29, 0);
+    }
+#else
+    uint32_t *normalEntry = p;
+#endif
+#if NOODS_JIT_LINK_STATS
+    *p++ = lis(R5, hi(&g_linkStubCalls[kind]));
+    *p++ = lwz(R9, R5, lo(&g_linkStubCalls[kind]));
+    *p++ = addi(R9, R9, 1);
+    *p++ = stw(R9, R5, lo(&g_linkStubCalls[kind]));
+#endif
     // Tail-call entry: preserve baseCycles in R3 (NDS derives it from R11 >> shift) and prefetch pipeline.
     if (kind != 3) {
         if (shift) *p++ = srwi(R3, R11, shift);
@@ -4014,6 +4161,31 @@ void ArmPpcJit::emitLinkStub(Interpreter *cpu, bool thumb) {
     *p++ = stw(R9, R31, offR15);
     *p++ = addi(R4, R4, (int16_t)step);
     *p++ = stw(R4, R31, offPcDat);
+#if NOODS_JIT_LINK_STATS
+    *p++ = lis(R5, hi(&g_linkStubHits[kind]));
+    *p++ = lwz(R9, R5, lo(&g_linkStubHits[kind]));
+    *p++ = addi(R9, R9, 1);
+    *p++ = stw(R9, R5, lo(&g_linkStubHits[kind]));
+#endif
+#if NOODS_DIRECT_CHAIN
+    if (directEligible) {
+        *p++ = cmpwi(0, R29, 0);
+        uint32_t *bSkipPatch = p++;
+        *p++ = mr(R3, R29);
+        *p++ = mr(R4, R8);
+        *p++ = li(R5, (int16_t)kind);
+        *p++ = li(R6, thumb ? 1 : 0);
+        *p++ = mr(R7, R31);
+        emitLoadImm32(p, R12, (uint32_t)(uintptr_t)&ArmPpcJit::patchDirectLink);
+        *p++ = mtctr(R12);
+        *p++ = bctrl();
+        *p++ = lwz(R0, R1, JIT_LR_SAVE_OFF);
+        *p++ = mtlr(R0);
+        *p++ = mtctr(R3);
+        *p++ = bctr();
+        *bSkipPatch = beq((int16_t)((p - bSkipPatch) * 4));
+    }
+#endif
     *p++ = lwz(R0, R1, JIT_LR_SAVE_OFF);
     *p++ = mtlr(R0);
     *p++ = lwz(R12, R8, 28);
@@ -4076,8 +4248,132 @@ void ArmPpcJit::emitLinkStub(Interpreter *cpu, bool thumb) {
     const size_t words = (size_t)(p - start);
     poolWordsUsed += words;
     flushCodeRange(start, words * sizeof(uint32_t));
-    s_linkStub[kind * 2 + (thumb ? 1 : 0)] = start;
+    s_linkStub[kind * 2 + (thumb ? 1 : 0)] = normalEntry;
+#if NOODS_DIRECT_CHAIN
+    s_linkStubPatch[kind * 2 + (thumb ? 1 : 0)] = patchEntry;
+#endif
 }
+
+#if NOODS_DIRECT_CHAIN
+void *ArmPpcJit::patchDirectLink(uint32_t *patchSitePlus4, BlockEntry *targetEntry, int kind, int thumb, Interpreter *cpu) {
+    void *const code = targetEntry->code;
+    uint32_t *const patchSite = patchSitePlus4 - 1;
+    if (!code || patchSite < codePool || patchSite >= codePool + poolWordsUsed) return code;
+    const int tblIdx = (kind == 2) ? 1 : 0;
+    BlockEntry *const bTbl = tblIdx ? blockTable[1] : blockTable[2];
+    const size_t slot = (size_t)(targetEntry - bTbl);
+    if (slot >= BLOCK_TABLE_SIZE) return code;
+    uint32_t *const stub = s_linkStub[kind * 2 + (thumb ? 1 : 0)];
+    if (!stub) return code;
+
+    // Step blocks and loop blocks stay on s_linkStub (patch bl -> b s_linkStub so we don't re-enter patchDirectLink).
+    if ((targetEntry->instrCount & 0x8000u) != 0u || ((targetEntry->prefixCycles >> 8) & 0xFFu) != 0u) {
+        *patchSite = JitPpc::b((int32_t)((stub - patchSite) * 4));
+        flushPatchedWord(patchSite);
+        return code;
+    }
+
+    uint32_t *tramp = s_directEntry[tblIdx][slot];
+    if (!tramp) {
+        // Never trigger wrapPool() from inside a live block transition.
+        if (poolWordsUsed + 40u > poolLimitWords) return code;
+        using namespace JitPpc;
+        Core *const core = cpu->core;
+        const uint32_t step = thumb ? 2u : 4u;
+        const uint32_t shift = (kind == 2) ? 1u : 0u;
+        const int32_t targetPref = (int32_t)((uint32_t)(targetEntry->prefixCycles & 0xFFu) << shift);
+        const int16_t offR15   = (int16_t)(offsetof(Interpreter, registersUsr) + 15 * 4);
+        const int16_t offPcDat = (int16_t)offsetof(Interpreter, pcData);
+        auto hi = [](const void *a) { return (int16_t)(((uint32_t)(uintptr_t)a + 0x8000u) >> 16); };
+        auto lo = [](const void *a) { return (int16_t)((uint32_t)(uintptr_t)a & 0xFFFFu); };
+
+        tramp = codePool + poolWordsUsed;
+        uint32_t *p = tramp;
+        uint32_t *slowBranches[4];
+        int slowKinds[4]; // 0 = bge, 1 = bne
+        int nSlow = 0;
+
+        *p++ = lis(R6, hi(&core->globalCycles));
+        *p++ = lwz(R12, R6, lo(&core->globalCycles));
+        *p++ = add(R12, R12, R11);
+        *p++ = lis(R5, hi(&ArmPpcJit::linkLimit));
+        *p++ = lwz(R5, R5, lo(&ArmPpcJit::linkLimit));
+        *p++ = cmplw(0, R12, R5);
+        slowKinds[nSlow] = 0; slowBranches[nSlow++] = p++;
+        if (targetPref > 0) {
+            *p++ = addi(R9, R12, (int16_t)targetPref);
+            *p++ = cmplw(0, R9, R5);
+            slowKinds[nSlow] = 0; slowBranches[nSlow++] = p++;
+        }
+        if (!thumb && (targetEntry->opcode0 >> 28) != 0xEu) {
+            const uint32_t cond = targetEntry->opcode0 >> 28;
+            *p++ = li(R9, (int16_t)(cond << 4));
+#if NOODS_JIT_PINNED
+            *p++ = rlwimi(R9, PINNED_CPSR_PPC, 4, 28, 31);
+#else
+            *p++ = lwz(R0, R31, (int16_t)offsetof(Interpreter, cpsr));
+            *p++ = rlwimi(R9, R0, 4, 28, 31);
+#endif
+            *p++ = addis(R9, R9, hi(&Interpreter::condition[0]));
+            *p++ = lbz(R9, R9, lo(&Interpreter::condition[0]));
+            *p++ = cmpwi(0, R9, 1);
+            slowKinds[nSlow] = 1; slowBranches[nSlow++] = p++;
+        }
+        *p++ = stw(R12, R6, lo(&core->globalCycles));
+        *p++ = stw(R12, R31, (int16_t)offsetof(Interpreter, cycles));
+        *p++ = addi(R9, R10, (int16_t)(2u * step));
+        *p++ = stw(R9, R31, offR15);
+        *p++ = addi(R4, R4, (int16_t)step);
+        *p++ = stw(R4, R31, offPcDat);
+#if !NOODS_JIT_PINNED
+        *p++ = lwz(R0, R1, JIT_LR_SAVE_OFF);
+        *p++ = mtlr(R0);
+#endif
+#if NOODS_JIT_LINK_STATS
+        *p++ = lis(R5, hi(&g_directChainHits[tblIdx]));
+        *p++ = lwz(R9, R5, lo(&g_directChainHits[tblIdx]));
+        *p++ = addi(R9, R9, 1);
+        *p++ = stw(R9, R5, lo(&g_directChainHits[tblIdx]));
+#endif
+        uint32_t *const targetCode = static_cast<uint32_t *>(code);
+        *p = b((int32_t)((targetCode - p) * 4)); p++;
+
+        uint32_t *const slowLabel = p;
+        for (int i = 0; i < nSlow; i++) {
+            const int16_t disp = (int16_t)((slowLabel - slowBranches[i]) * 4);
+            *slowBranches[i] = (slowKinds[i] == 0) ? bge(disp) : bne(disp);
+        }
+        *p = b((int32_t)((stub - p) * 4)); p++;
+
+        const size_t words = (size_t)(p - tramp);
+        poolWordsUsed += words;
+        flushCodeRange(tramp, words * sizeof(uint32_t));
+        s_directEntry[tblIdx][slot] = tramp;
+#if NOODS_JIT_LINK_STATS
+        g_directTramps++;
+#endif
+    }
+
+    if (s_linkEdgeCount >= MAX_LINK_EDGES) return code;
+    const int32_t eIdx = (int32_t)s_linkEdgeCount++;
+    const size_t pageIdx = (targetEntry->pc >> 12) & (PAGE_EPOCH_SIZE - 1);
+    DirectLinkEdge &ed = s_linkEdges[eIdx];
+    ed.patchSite = patchSite;
+    ed.origInstr = *patchSite;
+    ed.nextSlot = s_slotEdgeHead[tblIdx][slot];
+    s_slotEdgeHead[tblIdx][slot] = eIdx;
+    ed.nextPage = s_pageEdgeHead[tblIdx][pageIdx];
+    s_pageEdgeHead[tblIdx][pageIdx] = eIdx;
+    ed.slotAndTbl = ((uint32_t)tblIdx << 16) | (uint32_t)slot;
+
+    *patchSite = JitPpc::b((int32_t)((tramp - patchSite) * 4));
+    flushPatchedWord(patchSite);
+#if NOODS_JIT_LINK_STATS
+    g_directPatched++;
+#endif
+    return code;
+}
+#endif
 
 bool ArmPpcJit::emitLinkTry(uint32_t *&p, Interpreter *cpu, uint32_t targetPC, bool thumb, int32_t baseCycles, bool helperInBlock) {
     (void)helperInBlock;
@@ -4112,7 +4408,13 @@ bool ArmPpcJit::emitLinkTry(uint32_t *&p, Interpreter *cpu, uint32_t targetPC, b
     emitLoadImm32(p, R10, targetPC);
     *p++ = li(R11, (int16_t)scaled);
     if (kind == 3) *p++ = li(R3, (int16_t)baseCycles);
-    *p = b((int32_t)((stub - p) * 4)); p++;
+#if NOODS_DIRECT_CHAIN
+    uint32_t *const pStub = s_linkStubPatch[kind * 2 + (thumb ? 1 : 0)];
+    if (pStub) {
+        *p = bl((int32_t)((pStub - p) * 4)); p++;
+    } else
+#endif
+    { *p = b((int32_t)((stub - p) * 4)); p++; }
     return true;
 }
 
@@ -4138,6 +4440,12 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
     auto hi = [](const void *a) { return (int16_t)(((uint32_t)(uintptr_t)a + 0x8000u) >> 16); };
     auto lo = [](const void *a) { return (int16_t)((uint32_t)(uintptr_t)a & 0xFFFFu); };
 
+#if NOODS_JIT_LINK_STATS
+    *p++ = lis(R10, hi(&g_dynStubCalls[0]));
+    *p++ = lwz(R9, R10, lo(&g_dynStubCalls[0]));
+    *p++ = addi(R9, R9, 1);
+    *p++ = stw(R9, R10, lo(&g_dynStubCalls[0]));
+#endif
     // 1. Cheap single-word time / timeslice check FIRST (R3 = finished block cycles, preserved on fail)
     *p++ = lis(R10, hi(&core->globalCycles));
     *p++ = lwz(R10, R10, lo(&core->globalCycles));
@@ -4276,6 +4584,12 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
     uint32_t *const start7 = p;
     uint32_t *fails7[32]; int failKind7[32]; int nf7 = 0;
     auto fail7 = [&](int k) { failKind7[nf7] = k; fails7[nf7++] = p++; };
+#if NOODS_JIT_LINK_STATS
+    *p++ = lis(R10, hi(&g_dynStubCalls[1]));
+    *p++ = lwz(R9, R10, lo(&g_dynStubCalls[1]));
+    *p++ = addi(R9, R9, 1);
+    *p++ = stw(R9, R10, lo(&g_dynStubCalls[1]));
+#endif
     *p++ = lis(R10, hi(&core->globalCycles));
     *p++ = lwz(R10, R10, lo(&core->globalCycles));
     *p++ = slwi(R28, R3, 1);
@@ -9426,6 +9740,10 @@ FORCE_INLINE int ArmPpcJit::tryExecuteBlock(Interpreter *cpu, uint32_t instrPC, 
             if (bp->opcode0 != opcode) g_evCnt[10]++;
             else if (bp->opcode1 != opcode1) g_evCnt[10] += 0x10000;
         }
+#if NOODS_DIRECT_CHAIN
+        if (bTbl == blockTable[2]) unpatchDirectSlot(0, (size_t)(bp - blockTable[2]));
+        else if (bTbl == blockTable[1]) unpatchDirectSlot(1, (size_t)(bp - blockTable[1]));
+#endif
         if (!compileBlock(cpu, instrPC, opcode, thumb, (*bp))) {
             if (!makeStepBlock(cpu, instrPC, opcode, opcode1, thumb)) // v1.121
             s_candHits[candidateContext(cpuIdx)][bIdx] = 0xFFu;
@@ -9814,6 +10132,9 @@ void ArmPpcJit::invalidateMpuExec() {
             bits &= bits - 1u;
             size_t p = (w << 5) | b;
             if (++pageEpoch[0][p] == 0) pageEpoch[0][p] = 1;
+#if NOODS_DIRECT_CHAIN
+            unpatchDirectPage(0, p);
+#endif
         }
     }
 }
@@ -9827,6 +10148,9 @@ void ArmPpcJit::invalidateAddr(bool arm7, uint32_t addr) {
         JIT_STAT(stats.smcInvalidations[cpuIdx]++);
         pageEpoch[cpuIdx][pageIdx]++;
         if (pageEpoch[cpuIdx][pageIdx] == 0) pageEpoch[cpuIdx][pageIdx] = 1;
+#if NOODS_DIRECT_CHAIN
+        unpatchDirectPage(cpuIdx, pageIdx);
+#endif
     }
 }
 
@@ -9841,6 +10165,9 @@ void ArmPpcJit::invalidateSharedAddr(uint32_t addr) {
             JIT_STAT(stats.smcInvalidations[c]++);
             pageEpoch[c][pageIdx]++;
             if (pageEpoch[c][pageIdx] == 0) pageEpoch[c][pageIdx] = 1;
+#if NOODS_DIRECT_CHAIN
+            unpatchDirectPage(c, pageIdx);
+#endif
         }
     }
 }
@@ -9862,6 +10189,9 @@ void ArmPpcJit::invalidateRange(bool arm7, uint32_t startAddr, uint32_t endAddr)
                 JIT_STAT(stats.smcInvalidations[c]++);
                 pageEpoch[c][pageIdx]++;
                 if (pageEpoch[c][pageIdx] == 0) pageEpoch[c][pageIdx] = 1;
+#if NOODS_DIRECT_CHAIN
+                unpatchDirectPage(c, pageIdx);
+#endif
             }
         }
         w |= 1u; // Skip second half of same 4 KB page since pageEpoch already bumped!
@@ -9894,6 +10224,9 @@ void ArmPpcJit::invalidateMapRange(bool arm7, uint32_t startAddr, uint32_t endAd
             if (p < pStart || p > pEnd) continue;
             pageEpoch[cpuIdx][p]++;
             if (pageEpoch[cpuIdx][p] == 0) pageEpoch[cpuIdx][p] = 1;
+#if NOODS_DIRECT_CHAIN
+            unpatchDirectPage(cpuIdx, p);
+#endif
 #if NOODS_JIT_RANGE_INVALIDATE
             // All descriptors headed by this page are discarded below. Do not
             // retain a historical code bit that makes every future VRAM rebank
@@ -9934,6 +10267,9 @@ void ArmPpcJit::invalidateCpu(bool arm7) {
     }
     std::memset(blockTable[cpuIdx], 0, sizeof(BlockEntry) * BLOCK_TABLE_SIZE); if (cpuIdx == 0) std::memset(blockTable[2], 0, sizeof(BlockEntry) * BLOCK_TABLE_SIZE);
     std::memset(pageHasBlockBits[cpuIdx], 0, sizeof(pageHasBlockBits[cpuIdx]));
+#if NOODS_DIRECT_CHAIN
+    unpatchDirectCpu(cpuIdx);
+#endif
     JIT_STAT(stats.mapInvalidations[cpuIdx]++);
 }
 
@@ -10077,6 +10413,15 @@ void ArmPpcJit::dumpStats(FILE *f) {
     if (!f) return;
     // runOpcode calls may execute a JIT block; they are not an instruction count.
     fprintf(f, "JIT_DISPATCH_STATS enabled=%u\n", (unsigned)NOODS_JIT_DISPATCH_STATS);
+#if NOODS_JIT_LINK_STATS
+    fprintf(f, "JIT_LINK_STATS directChain=%u linkCalls=[%u,%u,%u,%u] linkHits=[%u,%u,%u,%u] directHits=[%u,%u] dynCalls=[%u,%u] patched=%u unpatched=%u tramps=%u\n",
+        (unsigned)NOODS_DIRECT_CHAIN,
+        g_linkStubCalls[0], g_linkStubCalls[1], g_linkStubCalls[2], g_linkStubCalls[3],
+        g_linkStubHits[0], g_linkStubHits[1], g_linkStubHits[2], g_linkStubHits[3],
+        g_directChainHits[0], g_directChainHits[1],
+        g_dynStubCalls[0], g_dynStubCalls[1],
+        g_directPatched, g_directUnpatched, g_directTramps);
+#endif
 #if NOODS_JIT_DISPATCH_STATS
     fprintf(f, "JIT_INTERP arm9=%u arm7=%u\n", g_interpCount[0], g_interpCount[1]);
     fprintf(f, "JIT_FD9 enter=%u wrap=%u miss=%u stale=%u step=%u mpu=%u budget=%u\n",
