@@ -274,7 +274,7 @@ inline float inv16Size(uint16_t sz) {
 
 // Unpack GX RGBA8 4x4 tiles (AR pairs, then GB pairs) into the 3D line buffers.
 // Uses paired 32-bit loads on big-endian host to halve memory loads per tile row.
-inline void unpackEfbRgba8(const uint8_t *copyBuf, uint32_t *fb, uint8_t *alphaClass) {
+static __attribute__((noinline)) void unpackEfbRgba8(const uint8_t *copyBuf, uint32_t *fb, uint8_t *alphaClass) {
     const uint8_t *tile = copyBuf;
     for (int ty = 0; ty < 192; ty += 4) {
         uint32_t and0 = 0xFC00FC00u, and1 = 0xFC00FC00u, and2 = 0xFC00FC00u, and3 = 0xFC00FC00u;
@@ -290,12 +290,12 @@ inline void unpackEfbRgba8(const uint8_t *copyBuf, uint32_t *fb, uint8_t *alphaC
                 uint32_t p0 = baseBit, p1 = baseBit; \
                 __asm__( \
                     "rlwimi %0, %2, 24,  8, 13\n\t" \
-                    "rlwimi %0, %2, 14, 26, 31\n\t" \
-                    "rlwimi %0, %3, 12, 20, 25\n\t" \
-                    "rlwimi %0, %3, 26, 14, 19\n\t" \
                     "rlwimi %1, %2,  8,  8, 13\n\t" \
+                    "rlwimi %0, %2, 14, 26, 31\n\t" \
                     "rlwimi %1, %2, 30, 26, 31\n\t" \
+                    "rlwimi %0, %3, 12, 20, 25\n\t" \
                     "rlwimi %1, %3, 28, 20, 25\n\t" \
+                    "rlwimi %0, %3, 26, 14, 19\n\t" \
                     "rlwimi %1, %3, 10, 14, 19" \
                     : "+r"(p0), "+r"(p1) \
                     : "r"(AR), "r"(GB) \
@@ -355,6 +355,8 @@ void gx3dReleaseCaches() {
 }
 
 uint32_t g_gx3dDbg[8];
+static uint16_t s_shadowPolys[2048];
+static int s_shadowPolyCount = 0;
 extern uint32_t g_vramGen; // memory.cpp: counts VRAM mapping changes
 extern uint32_t g_vramTex3DGen[4]; // memory.cpp: per-slot 3D texture VRAM generation
 extern uint32_t g_vramPal3DGen[6]; // memory.cpp: per-slot 3D palette VRAM generation
@@ -863,9 +865,8 @@ int Gpu3DRenderer::gxGetTexture(_Polygon *p) {
 // behind the scene; a shadow polygon with another ID is drawn where it is visible, the mask
 // is set, and the pixel does not belong to a polygon with the same ID (so an object does not
 // shadow itself). A pixel takes one shadow per ID.
-void Gpu3DRenderer::gxDrawShadows() {
+__attribute__((noinline)) void Gpu3DRenderer::gxDrawShadows() {
     Gpu3D &g3 = core->gpu3D;
-    const int polyCount = g3.polygonCountOut;
     uint32_t *const fb = framebuffer[0];
     if (!s_shadowIdInit) {
         memset(s_shadowId, 0xFF, sizeof(s_shadowId));
@@ -884,7 +885,6 @@ void Gpu3DRenderer::gxDrawShadows() {
     const bool blendOn = (disp3DCnt & BIT(3)) != 0;
 
     auto one = [&](const _Polygon *p, const Vertex *verts) {
-        if (p->mode != 3 || p->size < 3) return;
         const bool mask = (p->id == 0);
         if (mask && !lastWasMask) {
             bumpStencilGen();
@@ -896,25 +896,13 @@ void Gpu3DRenderer::gxDrawShadows() {
             if (stencilY0 >= stencilY1) { g_gx3dDbg[0]++; return; }
         }
 
-        // vertices: screen position and the same depth value that was sent to GX
+        // Integer Y bounds check first to skip float depth divisions on off-stencil/empty polys
         const int n = p->size;
-        float vx[10], vy[10], vd[10];
         int yMin = 192, yMax = 0;
         for (int j = 0; j < n; j++) {
-            const Vertex *v = &verts[j];
-            const float fw = v->w ? (float)(uint32_t)v->w : 1.0f;
-            float d = p->wBuffer ? (1.0f - gxWMin / fw) : (float)(uint32_t)v->z * (1.0f / 16777216.0f);
-            if (d < 0.0f) d = 0.0f;
-            if (d > 0.99998f) d = 0.99998f;
-            vx[j] = (float)v->x; vy[j] = (float)v->y; vd[j] = d * 16777215.0f;
-            if (v->y < yMin) yMin = v->y;
-            if (v->y > yMax) yMax = v->y;
-        }
-        if (p->crossed && n >= 4) {
-            float t;
-            t = vx[2]; vx[2] = vx[3]; vx[3] = t;
-            t = vy[2]; vy[2] = vy[3]; vy[3] = t;
-            t = vd[2]; vd[2] = vd[3]; vd[3] = t;
+            const int vyi = verts[j].y;
+            if (vyi < yMin) yMin = vyi;
+            if (vyi > yMax) yMax = vyi;
         }
         if (yMin < 0) yMin = 0;
         if (yMax > 192) yMax = 192;
@@ -923,6 +911,34 @@ void Gpu3DRenderer::gxDrawShadows() {
             if (yMax > stencilY1) yMax = stencilY1;
         }
         if (yMin >= yMax) { g_gx3dDbg[0]++; return; }
+
+        // vertices: screen position and the same depth value that was sent to GX
+        float vx[10], vy[10], vd[10];
+        if (p->wBuffer) {
+            for (int j = 0; j < n; j++) {
+                const Vertex *v = &verts[j];
+                const float fw = v->w ? (float)(uint32_t)v->w : 1.0f;
+                float d = 1.0f - gxWMin / fw;
+                if (d < 0.0f) d = 0.0f;
+                if (d > 0.99998f) d = 0.99998f;
+                vx[j] = (float)v->x; vy[j] = (float)v->y; vd[j] = d * 16777215.0f;
+            }
+        } else {
+            constexpr float kInv24 = 1.0f / 16777216.0f;
+            for (int j = 0; j < n; j++) {
+                const Vertex *v = &verts[j];
+                float d = (float)(uint32_t)v->z * kInv24;
+                if (d < 0.0f) d = 0.0f;
+                if (d > 0.99998f) d = 0.99998f;
+                vx[j] = (float)v->x; vy[j] = (float)v->y; vd[j] = d * 16777215.0f;
+            }
+        }
+        if (p->crossed && n >= 4) {
+            float t;
+            t = vx[2]; vx[2] = vx[3]; vx[3] = t;
+            t = vy[2]; vy[2] = vy[3]; vy[3] = t;
+            t = vd[2]; vd[2] = vd[3]; vd[3] = t;
+        }
 
         // Precompute non-horizontal edges once per polygon (avoids per-scanline fdivs)
         int eCount = 0;
@@ -999,22 +1015,31 @@ void Gpu3DRenderer::gxDrawShadows() {
                     x++;
                     dFix += dStepFix;
                 }
+                const uint32_t curGen4 = (uint32_t)curGen * 0x01010101u;
                 const uint32_t *zTile = (const uint32_t*)(zrow4 + ((x >> 2) << 6));
                 for (; x + 4 <= x1; x += 4, zTile += 16) {
                     const uint32_t hi01 = zTile[0], lo01 = zTile[8];
-                    const int32_t zb0 = (int32_t)(((hi01 & 0x00FF0000u) | (lo01 >> 16)) << 7);
-                    if (dFix >= zb0) { stRow[x] = curGen; if (x < hitMin) hitMin = x; hitMax = x + 1; }
-                    dFix += dStepFix;
-                    const int32_t zb1 = (int32_t)((((hi01 & 0x000000FFu) << 16) | (lo01 & 0xFFFFu)) << 7);
-                    if (dFix >= zb1) { stRow[x + 1] = curGen; if (x + 1 < hitMin) hitMin = x + 1; hitMax = x + 2; }
-                    dFix += dStepFix;
                     const uint32_t hi23 = zTile[1], lo23 = zTile[9];
+                    const int32_t d0 = dFix;
+                    const int32_t d1 = d0 + dStepFix;
+                    const int32_t d2 = d1 + dStepFix;
+                    const int32_t d3 = d2 + dStepFix;
+                    dFix = d3 + dStepFix;
+                    const int32_t zb0 = (int32_t)(((hi01 & 0x00FF0000u) | (lo01 >> 16)) << 7);
+                    const int32_t zb1 = (int32_t)((((hi01 & 0x000000FFu) << 16) | (lo01 & 0xFFFFu)) << 7);
                     const int32_t zb2 = (int32_t)(((hi23 & 0x00FF0000u) | (lo23 >> 16)) << 7);
-                    if (dFix >= zb2) { stRow[x + 2] = curGen; if (x + 2 < hitMin) hitMin = x + 2; hitMax = x + 3; }
-                    dFix += dStepFix;
                     const int32_t zb3 = (int32_t)((((hi23 & 0x000000FFu) << 16) | (lo23 & 0xFFFFu)) << 7);
-                    if (dFix >= zb3) { stRow[x + 3] = curGen; if (x + 3 < hitMin) hitMin = x + 3; hitMax = x + 4; }
-                    dFix += dStepFix;
+                    const bool h0 = d0 >= zb0, h1 = d1 >= zb1, h2 = d2 >= zb2, h3 = d3 >= zb3;
+                    if (h0 & h1 & h2 & h3) {
+                        *(uint32_t*)(stRow + x) = curGen4;
+                        if (x < hitMin) hitMin = x;
+                        hitMax = x + 4;
+                    } else if (h0 | h1 | h2 | h3) {
+                        if (h0) { stRow[x] = curGen; if (x < hitMin) hitMin = x; hitMax = x + 1; }
+                        if (h1) { stRow[x + 1] = curGen; if (x + 1 < hitMin) hitMin = x + 1; hitMax = x + 2; }
+                        if (h2) { stRow[x + 2] = curGen; if (x + 2 < hitMin) hitMin = x + 2; hitMax = x + 3; }
+                        if (h3) { stRow[x + 3] = curGen; if (x + 3 < hitMin) hitMin = x + 3; hitMax = x + 4; }
+                    }
                 }
                 for (; x < x1; x++, dFix += dStepFix) {
                     const uint8_t *zt = zrow4 + ((x >> 2) << 6) + ((x & 3) << 1);
@@ -1039,17 +1064,14 @@ void Gpu3DRenderer::gxDrawShadows() {
                 const uint8_t pid = p->id;
                 int32_t dFix = (int32_t)(d * 128.0f);
                 const int32_t dStepFix = (int32_t)(dStep * 128.0f);
+                const uint32_t curGen4 = (uint32_t)curGen * 0x01010101u;
                 bool wroteRow = false;
-                for (int x = x0; x < x1; x++, dFix += dStepFix) {
-                    if (stRow[x] != curGen) continue;
-                    const uint8_t *zt = zrow4 + ((x >> 2) << 6) + ((x & 3) << 1);
-                    const int32_t zbFix = (int32_t)((((uint32_t)zt[1] << 16) | ((uint32_t)zt[32] << 8) | zt[33]) << 7);
-                    if (dFix >= zbFix) continue;
-                    if (shRow[x] == pid) continue;
-                    const uint32_t dstId = irow8[((x >> 3) << 5) + (x & 7)] >> 2;
-                    if (dstId == pid) continue;
-                    shRow[x] = pid;
-                    uint32_t &px = fbRow[x];
+                auto shadePx = [&](int pxIdx) {
+                    if (shRow[pxIdx] == pid) return;
+                    const uint32_t dstId = irow8[((pxIdx >> 3) << 5) + (pxIdx & 7)] >> 2;
+                    if (dstId == pid) return;
+                    shRow[pxIdx] = pid;
+                    uint32_t &px = fbRow[pxIdx];
                     const uint32_t c = px;
                     uint32_t r = c & 0x3F, g = (c >> 6) & 0x3F, b = (c >> 12) & 0x3F, a = (c >> 18) & 0x3F;
                     if (blendOn && a) {
@@ -1063,14 +1085,57 @@ void Gpu3DRenderer::gxDrawShadows() {
                     px = BIT(26) | (a << 18) | (b << 12) | (g << 6) | r;
                     wroteRow = true;
                     g_gx3dDbg[1]++;
+                };
+                int x = x0;
+                while (x < x1 && (x & 3)) {
+                    if (stRow[x] == curGen) {
+                        const uint8_t *zt = zrow4 + ((x >> 2) << 6) + ((x & 3) << 1);
+                        const int32_t zbFix = (int32_t)((((uint32_t)zt[1] << 16) | ((uint32_t)zt[32] << 8) | zt[33]) << 7);
+                        if (dFix < zbFix) shadePx(x);
+                    }
+                    x++;
+                    dFix += dStepFix;
+                }
+                const uint32_t *zTile = (const uint32_t*)(zrow4 + ((x >> 2) << 6));
+                for (; x + 4 <= x1; x += 4, zTile += 16) {
+                    const uint32_t st4 = *(const uint32_t*)(stRow + x);
+                    const uint32_t diff = st4 ^ curGen4;
+                    if ((((diff - 0x01010101u) & ~diff) & 0x80808080u) == 0u) {
+                        dFix += dStepFix * 4;
+                        continue;
+                    }
+                    const uint32_t hi01 = zTile[0], lo01 = zTile[8];
+                    const uint32_t hi23 = zTile[1], lo23 = zTile[9];
+                    const int32_t d0 = dFix;
+                    const int32_t d1 = d0 + dStepFix;
+                    const int32_t d2 = d1 + dStepFix;
+                    const int32_t d3 = d2 + dStepFix;
+                    dFix = d3 + dStepFix;
+                    const int32_t zb0 = (int32_t)(((hi01 & 0x00FF0000u) | (lo01 >> 16)) << 7);
+                    const int32_t zb1 = (int32_t)((((hi01 & 0x000000FFu) << 16) | (lo01 & 0xFFFFu)) << 7);
+                    const int32_t zb2 = (int32_t)(((hi23 & 0x00FF0000u) | (lo23 >> 16)) << 7);
+                    const int32_t zb3 = (int32_t)((((hi23 & 0x000000FFu) << 16) | (lo23 & 0xFFFFu)) << 7);
+                    if ((d0 < zb0) && ((diff & 0xFF000000u) == 0u)) shadePx(x);
+                    if ((d1 < zb1) && ((diff & 0x00FF0000u) == 0u)) shadePx(x + 1);
+                    if ((d2 < zb2) && ((diff & 0x0000FF00u) == 0u)) shadePx(x + 2);
+                    if ((d3 < zb3) && ((diff & 0x000000FFu) == 0u)) shadePx(x + 3);
+                }
+                for (; x < x1; x++, dFix += dStepFix) {
+                    if (stRow[x] == curGen) {
+                        const uint8_t *zt = zrow4 + ((x >> 2) << 6) + ((x & 3) << 1);
+                        const int32_t zbFix = (int32_t)((((uint32_t)zt[1] << 16) | ((uint32_t)zt[32] << 8) | zt[33]) << 7);
+                        if (dFix < zbFix) shadePx(x);
+                    }
                 }
                 if (wroteRow) dirtyRows[y >> 5] |= 1u << (y & 31);
             }
         }
         g_gx3dDbg[0]++;
     };
-    for (int i = 0; i < polyCount && i < 2048; i++)
-        one(&g3.polygonsOut[i], &g3.verticesOut[g3.polygonsOut[i].vertices]);
+    for (int s = 0; s < s_shadowPolyCount; s++) {
+        const _Polygon *p = &g3.polygonsOut[s_shadowPolys[s]];
+        one(p, &g3.verticesOut[p->vertices]);
+    }
     for (int w = 0; w < 6; w++) {
         uint32_t m = dirtyRows[w];
         while (m) {
@@ -1302,6 +1367,7 @@ void Gpu3DRenderer::drawFrameGx() {
     bool wBuf = false;
     float wMin = 1.0f;
     int shadowMaskCount = 0, shadowDrawCount = 0;
+    s_shadowPolyCount = 0;
 #if NOODS_V130_GX
     uint32_t vertexCount = 0;
 #endif
@@ -1317,6 +1383,7 @@ void Gpu3DRenderer::drawFrameGx() {
                     vertexCount += p->size;
 #endif
                 if (p->mode == 3 && p->size >= 3) {
+                    s_shadowPolys[s_shadowPolyCount++] = (uint16_t)i;
                     if (p->id == 0) shadowMaskCount++;
                     else if (p->alpha != 0) shadowDrawCount++;
                 }
@@ -1403,6 +1470,63 @@ void Gpu3DRenderer::drawFrameGx() {
                     for (int j = 0; j < n; ++j) {
                         const Vertex *v = &baseV[j];
                         float d = (float)(uint32_t)v->z * kInv24;
+                        if (d < 0.0f) d = 0.0f;
+                        if (d > 0.99998f) d = 0.99998f;
+                        GxVertex &out = outBase[j];
+                        out.pos[0] = (float)v->x + GX3D_OFS_X;
+                        out.pos[1] = (float)v->y + GX3D_OFS_Y;
+                        out.pos[2] = -d;
+                        out.tex[0] = 0.0f; out.tex[1] = 0.0f; out.tex[2] = 1.0f;
+                        const uint32_t col = v->color;
+                        const uint32_t r8 = c6to8(col & 0x3Fu);
+                        const uint32_t g8 = c6to8((col >> 6) & 0x3Fu);
+                        const uint32_t b8 = c6to8((col >> 12) & 0x3Fu);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+                        *(uint32_t*)out.color = (r8 << 24) | (g8 << 16) | (b8 << 8) | a8;
+#else
+                        out.color[0] = (uint8_t)r8; out.color[1] = (uint8_t)g8; out.color[2] = (uint8_t)b8; out.color[3] = (uint8_t)a8;
+#endif
+                    }
+                }
+                continue;
+            }
+            if (useWBuf && !isToon && !crossed
+#if NOODS_GX_EDGE_EXPERIMENT
+                && !expCoverage
+#endif
+            ) {
+                if (hasTex) {
+                    const float sScaleW = sScale * fwMax;
+                    const float tScaleW = tScale * fwMax;
+                    for (int j = 0; j < n; ++j) {
+                        const Vertex *v = &baseV[j];
+                        const float fw = v->w ? (float)(uint32_t)v->w : 1.0f;
+                        const float invFw = 1.0f / fw;
+                        float d = 1.0f - wMin * invFw;
+                        if (d < 0.0f) d = 0.0f;
+                        if (d > 0.99998f) d = 0.99998f;
+                        GxVertex &out = outBase[j];
+                        out.pos[0] = (float)v->x + GX3D_OFS_X;
+                        out.pos[1] = (float)v->y + GX3D_OFS_Y;
+                        out.pos[2] = -d;
+                        out.tex[0] = (float)v->s * sScaleW * invFw;
+                        out.tex[1] = (float)v->t * tScaleW * invFw;
+                        out.tex[2] = fwMax * invFw;
+                        const uint32_t col = v->color;
+                        const uint32_t r8 = c6to8(col & 0x3Fu);
+                        const uint32_t g8 = c6to8((col >> 6) & 0x3Fu);
+                        const uint32_t b8 = c6to8((col >> 12) & 0x3Fu);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+                        *(uint32_t*)out.color = (r8 << 24) | (g8 << 16) | (b8 << 8) | a8;
+#else
+                        out.color[0] = (uint8_t)r8; out.color[1] = (uint8_t)g8; out.color[2] = (uint8_t)b8; out.color[3] = (uint8_t)a8;
+#endif
+                    }
+                } else {
+                    for (int j = 0; j < n; ++j) {
+                        const Vertex *v = &baseV[j];
+                        const float fw = v->w ? (float)(uint32_t)v->w : 1.0f;
+                        float d = 1.0f - wMin / fw;
                         if (d < 0.0f) d = 0.0f;
                         if (d > 0.99998f) d = 0.99998f;
                         GxVertex &out = outBase[j];
@@ -2115,9 +2239,11 @@ void Gpu3DRenderer::drawFrameGx() {
         // v1.111: only polygons that share an ID with a shadow matter (the ID is used to stop
         // an object shadowing itself), so only those are drawn again.
         uint64_t shadowIds = 0;
-        for (int i = 0; i < polyCount && i < 2048; i++)
-            if (g3.polygonsOut[i].mode == 3 && g3.polygonsOut[i].id != 0)
-                shadowIds |= 1ull << (g3.polygonsOut[i].id & 63);
+        for (int s = 0; s < s_shadowPolyCount; s++) {
+            const _Polygon &sp = g3.polygonsOut[s_shadowPolys[s]];
+            if (sp.id != 0)
+                shadowIds |= 1ull << (sp.id & 63);
+        }
 #ifdef GX3D_FORCE_SHADOW
         shadowIds |= 1ull << 5;
 #endif

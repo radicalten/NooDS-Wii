@@ -284,7 +284,7 @@ private:
     static bool clipPolygon(Vertex *unclipped, Vertex *clipped, uint8_t *size);
     static bool clipPolygonWithMask(Vertex *unclipped, Vertex *clipped, uint8_t *size, uint32_t anyOut);
 
-    void processVertices();
+    void processVertices(bool skipZ = false);
     void addVertex();
     __attribute__((noinline)) void updateClipMatrix();
     __attribute__((noinline)) void texCoordMode3(Vertex &v, int32_t x, int32_t y, int32_t z);

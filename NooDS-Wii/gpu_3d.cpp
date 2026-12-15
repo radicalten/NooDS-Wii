@@ -581,7 +581,7 @@ void Gpu3D::runCommands() {
     }
 }
 
-void Gpu3D::processVertices() {
+void Gpu3D::processVertices(bool skipZ) {
     const int n = vertexCountIn;
     if (processCount == n) {
         memcpy(viewport, viewportNext, sizeof(viewport));
@@ -603,6 +603,38 @@ void Gpu3D::processVertices() {
     const int32_t wi2 = wi >> 1, hi2 = hi >> 1;
     const double dwScale = (double)w, dhScale = (double)h;
     Vertex *const vBuf = verticesIn;
+
+    if (skipZ && evenWH) {
+        // W-buffered pure-GX frame: hardware GX uses v.w exclusively and never reads v.z
+        for (int i = processCount; i < n; i++) {
+            Vertex &v = vBuf[i];
+            const int32_t vw = v.w;
+            if (__builtin_expect(vw == 0, 0)) continue;
+            const int32_t vx = v.x, vy = v.y;
+            if (__builtin_expect((((uint32_t)(vx + 0x1FFFFF) | (uint32_t)(vy + 0x1FFFFF) | (uint32_t)(vw + 0x1FFFFF)) < 0x3FFFFFu), 1)) {
+                v.x = (((vx + vw) * wi2) / vw + x) & xMask;
+                v.y = (((vw - vy) * hi2) / vw + y) & yMask;
+                continue;
+            }
+            const int32_t lim = 1 << 28;
+            if (vw > -lim && vw < lim && vx > -lim && vx < lim && vy > -lim && vy < lim) {
+                const double den = (double)(vw * 2);
+                const double rx = (double)(vx + vw) * dwScale / den;
+                const double ry = (double)(vw - vy) * dhScale / den;
+                if (rx > -2.0e9 && rx < 2.0e9 && ry > -2.0e9 && ry < 2.0e9) {
+                    v.x = ((int32_t)rx + x) & xMask;
+                    v.y = ((int32_t)ry + y) & yMask;
+                    continue;
+                }
+            }
+            v.x = (((int64_t)vx + vw) * w / ((int64_t)vw * 2) + x) & xMask;
+            v.y = ((-(int64_t)vy + vw) * h / ((int64_t)vw * 2) + y) & yMask;
+        }
+        processCount = n;
+        memcpy(viewport, viewportNext, sizeof(viewport));
+        return;
+    }
+
     for (int i = processCount; i < n; i++) {
         Vertex &v = vBuf[i];
         const int32_t vw = v.w;
@@ -670,28 +702,41 @@ void Gpu3D::processVertices() {
 }
 
 void Gpu3D::swapBuffers() {
+    // On pure-GX commercial frames (above overlay threshold), GX never reads p->wShift,
+    // and when W-buffering is active GX never reads v.z either.
+#if NOODS_HW3D && !NOODS_GX_ACCURACY_FALLBACK
+    const bool pureGx = Settings::gx3D && !Settings::highRes3D && !Settings::threaded3D &&
+                        polygonCountIn > NOODS_GX_OVERLAY_MAX_POLYS;
+    const bool skipZ = pureGx && polygonsIn[0].wBuffer;
+#else
+    const bool pureGx = false;
+    const bool skipZ = false;
+#endif
+
     // Process final vertices and reset the count
-    processVertices();
+    processVertices(skipZ);
     processCount = 0;
 
-    // Determine each polygon's W-shift value to be used for reducing (or expanding) W values to 16 bits
-    for (int i = 0; i < polygonCountIn; i++) {
-        _Polygon *p = &polygonsIn[i];
+    // Determine each polygon's W-shift value (only used by the software 3D renderer)
+    if (!pureGx) {
+        for (int i = 0; i < polygonCountIn; i++) {
+            _Polygon *p = &polygonsIn[i];
 
-        // Find the polygon's greatest W value
-        uint32_t value = verticesIn[p->vertices].w;
-        for (int j = 1; j < p->size; j++)
-            if ((uint32_t)verticesIn[p->vertices + j].w > value)
-                value = verticesIn[p->vertices + j].w;
+            // Find the polygon's greatest W value
+            uint32_t value = verticesIn[p->vertices].w;
+            for (int j = 1; j < p->size; j++)
+                if ((uint32_t)verticesIn[p->vertices + j].w > value)
+                    value = verticesIn[p->vertices + j].w;
 
-        // Reduce precision in 4-bit increments until the value fits in a 16-bit range
-        while ((value >> p->wShift) > 0xFFFF)
-            p->wShift += 4;
+            // Reduce precision in 4-bit increments until the value fits in a 16-bit range
+            while ((value >> p->wShift) > 0xFFFF)
+                p->wShift += 4;
 
-        // If precision wasn't reduced, increase it until the value doesn't fit in a 16-bit range
-        if (p->wShift == 0 && value != 0)
-            while ((value << -(p->wShift - 4)) <= 0xFFFF)
-                p->wShift -= 4;
+            // If precision wasn't reduced, increase it until the value doesn't fit in a 16-bit range
+            if (p->wShift == 0 && value != 0)
+                while ((value << -(p->wShift - 4)) <= 0xFFFF)
+                    p->wShift -= 4;
+        }
     }
 
     // Swap the vertex buffers
