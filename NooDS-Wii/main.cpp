@@ -111,6 +111,7 @@ static uint32_t* frontBuffer = nullptr;
 static uint32_t* backBuffer  = nullptr;
 static volatile bool frontIs565 = false, backIs565 = false; // v1.112: buffer holds GX RGB565 textures
 static Gpu::Direct3DInfo frontDirect3D = {}, backDirect3D = {};
+static Gpu::DirectM5Info frontDirectM5 = {}, backDirectM5 = {};
 static uint32_t* emuBuffer   = nullptr; // v1.110: the emulator thread draws here, then swaps with backBuffer
 
 // Optional cumulative renderer profiler counters (ticks), populated only by PROFILE=1 builds.
@@ -1016,6 +1017,7 @@ struct NoodsTestHarness {
 #endif
             { extern uint32_t g_gx3dDbg[8]; fprintf(f, "GX3D shadowPolys=%u shadowPx=%u z0=%06X id0=%02X zraw=%08X emptyFast=%u frames=%u\n", g_gx3dDbg[0], g_gx3dDbg[1], g_gx3dDbg[2], g_gx3dDbg[3], g_gx3dDbg[4], g_gx3dDbg[5], g_gx3dDbg[6]); }
             { extern uint32_t g_gxDirect3DStats[4]; fprintf(f, "DIRECT_GX3D frames=%u hwShadows=%u lazyUnpacks=%u presents=%u\n", g_gxDirect3DStats[0], g_gxDirect3DStats[1], g_gxDirect3DStats[2], g_gxDirect3DStats[3]); }
+            { extern uint32_t g_gxDirectM5Stats[5]; fprintf(f, "DIRECT_GXM5 frames=%u fallbacks=%u bakes=%u presents=%u prioBackfills=%u\n", g_gxDirectM5Stats[0], g_gxDirectM5Stats[1], g_gxDirectM5Stats[2], g_gxDirectM5Stats[3], g_gxDirectM5Stats[4]); }
 #if NOODS_GX_HW_TNL
             { extern uint32_t g_gxHwTnlStats[8]; fprintf(f, "HW_TNL frames=%u fallbacks=%u batches=%u verts=%u skinned=%u fbMask=%u posMtx=%u projMtx=%u\n", g_gxHwTnlStats[0], g_gxHwTnlStats[1], g_gxHwTnlStats[2], g_gxHwTnlStats[3], g_gxHwTnlStats[4], g_gxHwTnlStats[5], g_gxHwTnlStats[6], g_gxHwTnlStats[7]); }
 #endif
@@ -1364,6 +1366,7 @@ static sptr EmulatorThreadMain(void* /*arg*/) {
             uint32_t *const frameTarget = directFrame ? emuBuffer : tempBuffer;
             bool gotFrame;
             Gpu::Direct3DInfo d3dInfo = {};
+            Gpu::DirectM5Info dm5Info = {};
             if (texFrame) {
                 struct TexSlotGen { void *buf; uint32_t topGen; uint32_t botGen; uint32_t topStrips[48]; uint32_t botStrips[48]; };
                 static TexSlotGen s_texSlots[3] = {};
@@ -1387,7 +1390,7 @@ static sptr EmulatorThreadMain(void* /*arg*/) {
                 bool topDirty = true, botDirty = true;
                 uint32_t topRange = 48u, botRange = 48u;
                 gotFrame = ndsCore->gpu.getFrameTex565(tTop, tBot, &slot->topGen, &slot->botGen, &topDirty, &botDirty,
-                                                       slot->topStrips, slot->botStrips, &topRange, &botRange, &d3dInfo);
+                                                       slot->topStrips, slot->botStrips, &topRange, &botRange, &d3dInfo, &dm5Info);
                 if (gotFrame) {
                     // one bit that changes when a screen updates, so a texture cache keyed on
                     // content (Dolphin) never mistakes a new frame for the old one
@@ -1417,6 +1420,7 @@ static sptr EmulatorThreadMain(void* /*arg*/) {
                 if (newFrameReady) framesOverwritten++;
                 backIs565 = texFrame;
                 backDirect3D = texFrame ? d3dInfo : Gpu::Direct3DInfo{};
+                backDirectM5 = texFrame ? dm5Info : Gpu::DirectM5Info{};
                 if (directFrame) {
                     emuBuffer  = backBuffer;
                     backBuffer = frameTarget;
@@ -2341,6 +2345,7 @@ int main(int /*argc*/, char** /*argv*/) {
                     backBuffer    = tmp;
                     const bool tf = frontIs565; frontIs565 = backIs565; backIs565 = tf;
                     const Gpu::Direct3DInfo td3 = frontDirect3D; frontDirect3D = backDirect3D; backDirect3D = td3;
+                    const Gpu::DirectM5Info tdm = frontDirectM5; frontDirectM5 = backDirectM5; backDirectM5 = tdm;
                     newFrameReady = false;
                     perf.renderFrameCount++;
                 }
@@ -2444,6 +2449,28 @@ int main(int /*argc*/, char** /*argv*/) {
             Wii_VideoSetDirect3D(frontDirect3D.tex3d, frontDirect3D.texGen, frontDirect3D.screenIdx, frontDirect3D.backdropRgb6, frontDirect3D.opaque3d, frontDirect3D.behindTex, frontDirect3D.behindGen);
         else
             Wii_VideoSetDirect3D(nullptr, 0, -1, 0, false);
+        if (isPreTiled && frontDirectM5.screenIdx >= 0) {
+            WiiDirectM5Info wi = {};
+            wi.screenIdx = frontDirectM5.screenIdx;
+            wi.backdropRgb6 = frontDirectM5.backdropRgb6;
+            for (int k = 0; k < 2; k++) {
+                wi.layers[k].tex = frontDirectM5.layers[k].tex;
+                wi.layers[k].texGen = frontDirectM5.layers[k].texGen;
+                wi.layers[k].width = frontDirectM5.layers[k].width;
+                wi.layers[k].height = frontDirectM5.layers[k].height;
+                wi.layers[k].startX = frontDirectM5.layers[k].startX;
+                wi.layers[k].startY = frontDirectM5.layers[k].startY;
+                wi.layers[k].pa = frontDirectM5.layers[k].pa;
+                wi.layers[k].pb = frontDirectM5.layers[k].pb;
+                wi.layers[k].pc = frontDirectM5.layers[k].pc;
+                wi.layers[k].pd = frontDirectM5.layers[k].pd;
+                wi.layers[k].prio = frontDirectM5.layers[k].prio;
+                wi.layers[k].wrap = frontDirectM5.layers[k].wrap;
+            }
+            Wii_VideoSetDirectM5(&wi);
+        } else {
+            Wii_VideoSetDirectM5(nullptr);
+        }
         Wii_VideoRender(renderTop, renderBottom, isGba, haveFrame || modeChanged || !activeRom);
         uint64_t videoT1 = PPCGetTickCount();
         Wii_VideoFlushAsync();

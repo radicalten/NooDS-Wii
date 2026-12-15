@@ -51,8 +51,27 @@ public:
         uint32_t backdropRgb6 = 0;
         bool opaque3d = false;
     };
+    struct DirectM5Layer {
+        const void *tex = nullptr;
+        uint32_t texGen = 0;
+        uint16_t width = 0;
+        uint16_t height = 0;
+        int32_t startX = 0;
+        int32_t startY = 0;
+        int16_t pa = 0;
+        int16_t pb = 0;
+        int16_t pc = 0;
+        int16_t pd = 0;
+        uint8_t prio = 4;
+        bool wrap = false;
+    };
+    struct DirectM5Info {
+        DirectM5Layer layers[2]; // [0] = BG2, [1] = BG3
+        int screenIdx = -1;      // 0 = top, 1 = bottom, -1 = none
+        uint32_t backdropRgb6 = 0;
+    };
     // v1.112: finished DS frame written directly as two GX RGB565 (or RGB5A3 overlay) textures (4x4 tiles)
-    bool getFrameTex565(uint8_t *top, uint8_t *bottom, uint32_t *slotTopGen = nullptr, uint32_t *slotBotGen = nullptr, bool *topDirty = nullptr, bool *botDirty = nullptr, uint32_t *slotTopStrips = nullptr, uint32_t *slotBotStrips = nullptr, uint32_t *topDirtyRange = nullptr, uint32_t *botDirtyRange = nullptr, Direct3DInfo *direct3DOut = nullptr);
+    bool getFrameTex565(uint8_t *top, uint8_t *bottom, uint32_t *slotTopGen = nullptr, uint32_t *slotBotGen = nullptr, bool *topDirty = nullptr, bool *botDirty = nullptr, uint32_t *slotTopStrips = nullptr, uint32_t *slotBotStrips = nullptr, uint32_t *topDirtyRange = nullptr, uint32_t *botDirtyRange = nullptr, Direct3DInfo *direct3DOut = nullptr, DirectM5Info *directM5Out = nullptr);
     void peekFrame(uint32_t *out); // current 2D output as ABGR8 (test harness)
 
     void gbaHblankDma();
