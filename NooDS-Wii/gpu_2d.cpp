@@ -78,6 +78,28 @@ uint32_t g_gbaAffineStats[3]; // verified lines, mismatched lines, bypassed wind
 #if NOODS_GBA_AFFINE_VERIFY
 static bool s_affineReference = false;
 #endif
+#ifndef NOODS_OBJ_CACHE_VERIFY
+#define NOODS_OBJ_CACHE_VERIFY 0
+#endif
+#if NOODS_OBJ_CACHE_VERIFY
+uint32_t g_objCacheVerifyStats[4] = {};
+struct ObjCacheVerifyGuard {
+    bool active = false;
+    const uint32_t *fb = nullptr;
+    uint32_t *mismatchCounter = nullptr;
+    uint32_t ref[256];
+    void arm(const uint32_t *linePtr, uint32_t *hitCtr, uint32_t *misCtr) {
+        active = true;
+        fb = linePtr;
+        mismatchCounter = misCtr;
+        memcpy(ref, linePtr, sizeof(ref));
+        ++(*hitCtr);
+    }
+    ~ObjCacheVerifyGuard() {
+        if (active && memcmp(ref, fb, sizeof(ref)) != 0) ++(*mismatchCounter);
+    }
+};
+#endif
 uint32_t g_dsObjStats[8]; // 4bpp, 8bpp, affine, window, dual passes, wrong fields, extended, reserved
 uint32_t g_soloTextStats[6]; // calls, 4bpp, 8bpp, raw, pixel mismatches, raw mismatches
 
@@ -1096,6 +1118,9 @@ void Gpu2D::composeDirectGxM5ForPeek(uint32_t *outRgb8) {
 }
 
 void Gpu2D::drawScanline(int line) {
+#if NOODS_OBJ_CACHE_VERIFY
+    ObjCacheVerifyGuard objVerifyGuard;
+#endif
     V180_PROFILE_SCOPE(0);
     V180_PROFILE_INC(12);
 #if NOODS_GX_2D
@@ -1187,11 +1212,15 @@ void Gpu2D::drawScanline(int line) {
                     curD3DObjKey.objHash0 = lineMayHaveObj ? objLineHash0[line] : 0ULL;
                     curD3DObjKey.objHash1 = lineMayHaveObj ? objLineHash1[line] : 0ULL;
                     if (directGx3DObjValid[line] && directGx3DObjKey[line] == curD3DObjKey) {
+#if NOODS_OBJ_CACHE_VERIFY
+                        objVerifyGuard.arm(&framebuffer[line * 256], &g_objCacheVerifyStats[0], &g_objCacheVerifyStats[1]);
+#else
                         winMaskValid = false;
                         objectLineCount = 0;
                         objectLineHasWin = false;
                         l1Needed = false;
                         return;
+#endif
                     }
                 }
             }
@@ -1284,6 +1313,9 @@ void Gpu2D::drawScanline(int line) {
                     curM5ObjKey.objHash0 = objLineHash0[line];
                     curM5ObjKey.objHash1 = objLineHash1[line];
                     if (directGxM5ObjValid[line] && directGxM5ObjKey[line] == curM5ObjKey) {
+#if NOODS_OBJ_CACHE_VERIFY
+                        objVerifyGuard.arm(&framebuffer[line * 256], &g_objCacheVerifyStats[2], &g_objCacheVerifyStats[3]);
+#else
                         objectLineCount = 0;
                         objectLineHasWin = false;
                         winMaskValid = false;
@@ -1292,6 +1324,7 @@ void Gpu2D::drawScanline(int line) {
                         if (dispCnt & BIT(10)) { internalX[0] += bgPB[0]; internalY[0] += bgPD[0]; }
                         if (dispCnt & BIT(11)) { internalX[1] += bgPB[1]; internalY[1] += bgPD[1]; }
                         return;
+#endif
                     }
                 }
                 directGxM5ObjValid[line] = false;
