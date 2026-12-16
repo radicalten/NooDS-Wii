@@ -259,7 +259,7 @@ void Gpu3D::loadState(FILE *file) {
     fread(coordinateStack, sizeof(Matrix), sizeof(coordinateStack) / sizeof(Matrix), file);
     fread(&direction, sizeof(direction), 1, file);
 #if NOODS_GX_NORMAL_MATH
-    directionSmall = 2; // the derived cache is not serialized
+    directionSmall = 2; invalidateNormalCache(); // the derived cache is not serialized
 #endif
     fread(directionStack, sizeof(Matrix), sizeof(coordinateStack) / sizeof(Matrix), file);
     fread(&texture, sizeof(texture), 1, file);
@@ -295,7 +295,7 @@ void Gpu3D::loadState(FILE *file) {
     fread(halfVector, sizeof(Vector), sizeof(halfVector) / sizeof(Vector), file);
     fread(lightColor, 4, sizeof(lightColor) / 4, file);
     lightCacheDirty = true;
-    normalFastIdx = -1;
+    normalFastIdx = -1; invalidateNormalCache();
     fread(shininess, 1, sizeof(shininess), file);
     fread(viewport, 2, sizeof(viewport) / 2, file);
     fread(viewportNext, 2, sizeof(viewportNext) / 2, file);
@@ -1660,7 +1660,7 @@ void Gpu3D::mtxPopCmd(uint32_t param) {
             coordinate = coordinateStack[pointer];
             direction = directionStack[pointer];
 #if NOODS_GX_NORMAL_MATH
-            directionSmall = 2;
+            directionSmall = 2; invalidateNormalCache();
 #endif
             clipDirty = true;
 #if NOODS_GX_HW_TNL
@@ -1734,7 +1734,7 @@ void Gpu3D::mtxRestoreCmd(uint32_t param) {
         coordinate = coordinateStack[address];
         direction = directionStack[address];
 #if NOODS_GX_NORMAL_MATH
-        directionSmall = 2;
+        directionSmall = 2; invalidateNormalCache();
 #endif
         clipDirty = true;
 #if NOODS_GX_HW_TNL
@@ -1773,7 +1773,7 @@ void Gpu3D::mtxIdentityCmd() {
         coordinate = Matrix();
         direction = Matrix();
 #if NOODS_GX_NORMAL_MATH
-        directionSmall = 2;
+        directionSmall = 2; invalidateNormalCache();
 #endif
         clipDirty = true;
 #if NOODS_GX_HW_TNL
@@ -1813,7 +1813,7 @@ void Gpu3D::mtxLoad44Cmd(const uint32_t *params) {
         coordinate = matrix;
         direction = matrix;
 #if NOODS_GX_NORMAL_MATH
-        directionSmall = 2;
+        directionSmall = 2; invalidateNormalCache();
 #endif
         clipDirty = true;
 #if NOODS_GX_HW_TNL
@@ -1855,7 +1855,7 @@ void Gpu3D::mtxLoad43Cmd(const uint32_t *params) {
         coordinate = matrix;
         direction = matrix;
 #if NOODS_GX_NORMAL_MATH
-        directionSmall = 2;
+        directionSmall = 2; invalidateNormalCache();
 #endif
         clipDirty = true;
 #if NOODS_GX_HW_TNL
@@ -1895,7 +1895,7 @@ void Gpu3D::mtxMult44Cmd(const uint32_t *params) {
         coordinate = matrix * coordinate;
         direction = matrix * direction;
 #if NOODS_GX_NORMAL_MATH
-        directionSmall = 2;
+        directionSmall = 2; invalidateNormalCache();
 #endif
         clipDirty = true;
 #if NOODS_GX_HW_TNL
@@ -1932,7 +1932,7 @@ void Gpu3D::mtxMult43Cmd(const uint32_t *params) {
         coordinate = mult43(params, coordinate);
         direction = mult43(params, direction);
 #if NOODS_GX_NORMAL_MATH
-        directionSmall = 2;
+        directionSmall = 2; invalidateNormalCache();
 #endif
         clipDirty = true;
 #if NOODS_GX_HW_TNL
@@ -1969,7 +1969,7 @@ void Gpu3D::mtxMult33Cmd(const uint32_t *params) {
         coordinate = mult33(params, coordinate);
         direction = mult33(params, direction);
 #if NOODS_GX_NORMAL_MATH
-        directionSmall = 2;
+        directionSmall = 2; invalidateNormalCache();
 #endif
         clipDirty = true;
 #if NOODS_GX_HW_TNL
@@ -2031,7 +2031,7 @@ void Gpu3D::mtxTransCmd(const uint32_t *params) {
         coordinate = multTrans(params, coordinate);
         direction = multTrans(params, direction);
 #if NOODS_GX_NORMAL_MATH
-        directionSmall = 2;
+        directionSmall = 2; invalidateNormalCache();
 #endif
         clipDirty = true;
 #if NOODS_GX_HW_TNL
@@ -2086,34 +2086,60 @@ void Gpu3D::rebuildLightCache() {
 
 void Gpu3D::normalCmd(uint32_t param) {
 #if NOODS_GX_NORMAL_MATH
-    if (__builtin_expect((uint32_t)normalFastIdx < 4u && directionSmall == 1, 1)) {
-        const int32_t ix = (int32_t)(param << 22) >> 22;
-        const int32_t iy = (int32_t)(param << 12) >> 22;
-        const int32_t iz = (int32_t)(param << 2) >> 22;
-        const int32_t *m = direction.data;
-        const int32_t nx = (ix * m[0] + iy * m[4] + iz * m[8]) >> 9;
-        const int32_t ny = (ix * m[1] + iy * m[5] + iz * m[9]) >> 9;
-        const int32_t nz = (ix * m[2] + iy * m[6] + iz * m[10]) >> 9;
-        int32_t dl = -((fastLvX * nx + fastLvY * ny + fastLvZ * nz) >> 12);
-        if (dl <= 0) {
-            savedVertex.color = fastBaseColor;
+    if (__builtin_expect(textureCoordMode != 2, 1)) {
+        const uint32_t key = param & 0x3FFFFFFFu;
+        NormalCacheEntry &ce = normalCache[(key ^ (key >> 10) ^ (key >> 20)) & 63u];
+        if (__builtin_expect(ce.epoch == normalCacheEpoch && ce.key == key, 1)) {
+            savedVertex.color = ce.color;
 #if NOODS_GX_HW_TNL
-            hwCurRgb8 = fastBaseRgb8;
-            hwCurRgba = fastBaseRgb8 | (uint32_t)hwBatchAlpha8;
+            hwCurRgb8 = ce.rgb8;
+            hwCurRgba = ce.rgb8 | (uint32_t)hwBatchAlpha8;
 #endif
             return;
         }
-        if (dl > (1 << 12)) dl = (1 << 12);
-        int32_t r = fastBaseR + ((fastDiffR * dl) >> 18);
-        int32_t g = fastBaseG + ((fastDiffG * dl) >> 18);
-        int32_t b = fastBaseB + ((fastDiffB * dl) >> 18);
-        if (r > 0x3F) r = 0x3F;
-        if (g > 0x3F) g = 0x3F;
-        if (b > 0x3F) b = 0x3F;
-        savedVertex.color = (b << 12) | (g << 6) | r;
+        if (__builtin_expect((uint32_t)normalFastIdx < 4u && directionSmall == 1, 1)) {
+            const int32_t ix = (int32_t)(param << 22) >> 22;
+            const int32_t iy = (int32_t)(param << 12) >> 22;
+            const int32_t iz = (int32_t)(param << 2) >> 22;
+            const int32_t *m = direction.data;
+            const int32_t nx = (ix * m[0] + iy * m[4] + iz * m[8]) >> 9;
+            const int32_t ny = (ix * m[1] + iy * m[5] + iz * m[9]) >> 9;
+            const int32_t nz = (ix * m[2] + iy * m[6] + iz * m[10]) >> 9;
+            int32_t dl = -((fastLvX * nx + fastLvY * ny + fastLvZ * nz) >> 12);
+            if (dl <= 0) {
+                savedVertex.color = fastBaseColor;
 #if NOODS_GX_HW_TNL
-        hwCurRgb8 = ((uint32_t)kRgb6To8[r] << 24) | ((uint32_t)kRgb6To8[g] << 16) | ((uint32_t)kRgb6To8[b] << 8);
-        hwCurRgba = hwCurRgb8 | (uint32_t)hwBatchAlpha8;
+                hwCurRgb8 = fastBaseRgb8;
+                hwCurRgba = fastBaseRgb8 | (uint32_t)hwBatchAlpha8;
+#endif
+                ce.key = key; ce.epoch = normalCacheEpoch; ce.color = fastBaseColor;
+#if NOODS_GX_HW_TNL
+                ce.rgb8 = fastBaseRgb8;
+#endif
+                return;
+            }
+            if (dl > (1 << 12)) dl = (1 << 12);
+            int32_t r = fastBaseR + ((fastDiffR * dl) >> 18);
+            int32_t g = fastBaseG + ((fastDiffG * dl) >> 18);
+            int32_t b = fastBaseB + ((fastDiffB * dl) >> 18);
+            if (r > 0x3F) r = 0x3F;
+            if (g > 0x3F) g = 0x3F;
+            if (b > 0x3F) b = 0x3F;
+            const uint32_t col = (b << 12) | (g << 6) | r;
+            savedVertex.color = col;
+#if NOODS_GX_HW_TNL
+            const uint32_t rgb8 = ((uint32_t)kRgb6To8[r] << 24) | ((uint32_t)kRgb6To8[g] << 16) | ((uint32_t)kRgb6To8[b] << 8);
+            hwCurRgb8 = rgb8;
+            hwCurRgba = rgb8 | (uint32_t)hwBatchAlpha8;
+            ce.rgb8 = rgb8;
+#endif
+            ce.key = key; ce.epoch = normalCacheEpoch; ce.color = col;
+            return;
+        }
+        normalCmdSlow(param);
+        ce.key = key; ce.epoch = normalCacheEpoch; ce.color = savedVertex.color;
+#if NOODS_GX_HW_TNL
+        ce.rgb8 = hwCurRgb8;
 #endif
         return;
     }
@@ -2412,7 +2438,7 @@ void Gpu3D::texImageParamCmd(uint32_t param) {
 #if NOODS_GX_HW_TNL
         if (newTexMode == 3) hwFastVtx = 0;
 #endif
-        normalFastIdx = -1;
+        normalFastIdx = -1; invalidateNormalCache();
     }
 #if NOODS_GX_HW_TNL
     if (hwTnlActive && hwBatchOpen) splitHwBatchIfActive();
@@ -2432,7 +2458,7 @@ void Gpu3D::difAmbCmd(uint32_t param) {
     diffuseColor = rgb5ToRgb6(param >> 0);
     ambientColor = rgb5ToRgb6(param >> 16);
     lightCacheDirty = true;
-    normalFastIdx = -1;
+    normalFastIdx = -1; invalidateNormalCache();
 
     // Directly set the vertex color
     if (param & BIT(15))
@@ -2448,7 +2474,7 @@ void Gpu3D::speEmiCmd(uint32_t param) {
     specularColor = rgb5ToRgb6(param >> 0);
     emissionColor = rgb5ToRgb6(param >> 16);
     lightCacheDirty = true;
-    normalFastIdx = -1;
+    normalFastIdx = -1; invalidateNormalCache();
 
     // Set the shininess table toggle
     shininessEnabled = param & BIT(15);
@@ -2467,14 +2493,14 @@ void Gpu3D::lightVectorCmd(uint32_t param) {
     halfVector[param >> 30].x = (lightVector[param >> 30].x) / 2;
     halfVector[param >> 30].y = (lightVector[param >> 30].y) / 2;
     halfVector[param >> 30].z = (lightVector[param >> 30].z - (1 << 12)) / 2;
-    normalFastIdx = -1;
+    normalFastIdx = -1; invalidateNormalCache();
 }
 
 void Gpu3D::lightColorCmd(uint32_t param) {
     // Set one of the light colors
     lightColor[param >> 30] = rgb5ToRgb6(param);
     lightCacheDirty = true;
-    normalFastIdx = -1;
+    normalFastIdx = -1; invalidateNormalCache();
 }
 
 void Gpu3D::shininessCmd(const uint32_t *params) {
@@ -2485,6 +2511,9 @@ void Gpu3D::shininessCmd(const uint32_t *params) {
         shininess[i * 4 + 2] = params[i] >> 16;
         shininess[i * 4 + 3] = params[i] >> 24;
     }
+#if NOODS_GX_NORMAL_MATH
+    invalidateNormalCache();
+#endif
 }
 
 void Gpu3D::beginVtxsCmd(uint32_t param) {
@@ -2500,7 +2529,7 @@ void Gpu3D::beginVtxsCmd(uint32_t param) {
         const uint8_t newLights = polygonAttr & 0x0000000F;
         if (newLights != enabledLights) {
             enabledLights = newLights;
-            normalFastIdx = -1;
+            normalFastIdx = -1; invalidateNormalCache();
         }
         savedPolygon.mode = (polygonAttr & 0x00000030) >> 4;
         renderBack = polygonAttr & BIT(6);
@@ -2534,7 +2563,7 @@ void Gpu3D::beginVtxsCmd(uint32_t param) {
     const uint8_t newLights = polygonAttr & 0x0000000F;
     if (newLights != enabledLights) {
         enabledLights = newLights;
-        normalFastIdx = -1;
+        normalFastIdx = -1; invalidateNormalCache();
     }
     savedPolygon.mode = (polygonAttr & 0x00000030) >> 4;
     renderBack = polygonAttr & BIT(6);
