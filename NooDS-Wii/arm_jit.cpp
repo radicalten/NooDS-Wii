@@ -1733,7 +1733,7 @@ uint32_t ArmPpcJit::pollFastForward(Interpreter *cpu, const PollLoop *d) {
     }
     // Pass j (0 = the one being entered now) is dispatched as a whole block when
     // globalCycles + j * iterCycles + prefix < frontCycles. Skip passes 0 .. n-1 and run pass n.
-    const uint32_t g = core->globalCycles, front = core->events.frontCycles;
+    const uint32_t g = core->globalCycles, front = (!core->gbaMode && linkLimit) ? linkLimit : core->events.frontCycles;
     if (front <= g || front - g <= d->prefix + d->iterCycles) return 0;
     uint32_t n = (front - g - d->prefix - 1u) / d->iterCycles;
     uint32_t addr = 0, c0 = 0;
@@ -4360,7 +4360,7 @@ void ArmPpcJit::emitLinkStub(Interpreter *cpu, bool thumb) {
         *p++ = cmplwi(0, R11, 2);
         uint32_t *bSmallLoop = p++;          // blt fail (loopCyc < 2 -> dispatcher)
         fails[nf] = bSmallLoop; failKind[nf++] = 4; // 4 = blt
-        *p++ = subf(R9, R12, R5);            // R9 = linkLimit - newGlobalCycles
+        *p++ = subf(R9, R9, R5);             // R9 = linkLimit - (newGlobalCycles + basePref<<shift)
         if (shift) {
             *p++ = addi(R9, R9, 1);
             *p++ = srwi(R9, R9, 1);
@@ -4791,7 +4791,7 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
     *p++ = srwi(R11, R11, 8);
     *p++ = li(R30, 1);
     *p++ = cmplwi(0, R11, 2); fail(4);
-    *p++ = subf(R10, R28, R29);
+    *p++ = subf(R10, R10, R29);
     *p++ = cmplwi(0, R10, 1);
     *p++ = ble((int16_t)((loopOk9 - p) * 4));
     *p++ = addi(R10, R10, -1);
@@ -4968,7 +4968,7 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
     *p++ = srwi(R11, R11, 8);
     *p++ = li(R30, 1);
     *p++ = cmplwi(0, R11, 2); fail7(4);
-    *p++ = subf(R10, R28, R29);
+    *p++ = subf(R10, R10, R29);
     *p++ = addi(R10, R10, 1);
     *p++ = srwi(R10, R10, 1);
     *p++ = cmplwi(0, R10, 1);
@@ -10153,7 +10153,8 @@ FORCE_INLINE int ArmPpcJit::tryExecuteBlock(Interpreter *cpu, uint32_t instrPC, 
     Core *core = cpu->core;
     uint32_t nextEventCycles = core->events[0].cycles;
     uint32_t shift = (cpu->arm7 && !core->gbaMode) ? 1u : 0u;
-    uint32_t scaledPrefix = (uint32_t)BLK_PREF((*bp).prefixCycles) << shift;
+    const uint32_t basePref = (uint32_t)BLK_PREF((*bp).prefixCycles);
+    uint32_t scaledPrefix = basePref << shift;
     uint32_t startCycles = core->gbaMode ? cpu->cycles : core->globalCycles;
     if (__builtin_expect(startCycles + scaledPrefix >= nextEventCycles, 0)) {
         noFitNext[cpuIdx] = instrPC + (thumb ? 2u : 4u); // v1.123
@@ -10173,8 +10174,8 @@ FORCE_INLINE int ArmPpcJit::tryExecuteBlock(Interpreter *cpu, uint32_t instrPC, 
             useIndep = ((baseAddr - 0x04000000u) < 0x140u); // DISPSTAT / VCOUNT / KEYINPUT!
         }
         uint32_t rem = useIndep ? remIndep : remShared;
-        if (rem > 1u) {
-            maxIters = (rem - 1u) / (uint32_t)loopCyc + 1u;
+        if (rem > basePref + 1u) {
+            maxIters = (rem - basePref - 1u) / (uint32_t)loopCyc + 1u;
             if (maxIters > 4096u) maxIters = 4096u;
         }
     }
@@ -10744,7 +10745,7 @@ int ArmPpcJit::pollJointSkip(Interpreter *cpu, uint32_t S, int r, int ci) {
     if (!o.halted && !(to.armed && to.valid && to.validEpoch == pollEpoch)) return r;
     if (!tc.period || (!o.halted && !to.period)) return r;
 
-    const uint32_t E = core->events[0].cycles;
+    const uint32_t E = (!core->gbaMode && linkLimit) ? linkLimit : core->events[0].cycles;
 
     // This CPU: its next iteration starts at tC; skip whole iterations that end at or before E
     const uint32_t tC = S + ((uint32_t)r << shift);
