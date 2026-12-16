@@ -319,6 +319,20 @@ private:
     Matrix direction, directionStack[32];
 #if NOODS_GX_NORMAL_MATH
     uint8_t directionSmall = 2; // 2 = recheck 3x3 matrix on next NORMAL
+    struct NormalCacheEntry {
+        uint32_t key;
+        uint32_t epoch;
+        uint32_t color;
+        uint32_t rgb8;
+    };
+    NormalCacheEntry normalCache[64] = {};
+    uint32_t normalCacheEpoch = 1;
+    inline void invalidateNormalCache() {
+        if (++normalCacheEpoch == 0u) {
+            normalCacheEpoch = 1u;
+            memset(normalCache, 0, sizeof(normalCache));
+        }
+    }
 #endif
     Matrix texture, textureStack;
     Matrix clip;
