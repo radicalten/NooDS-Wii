@@ -2493,6 +2493,33 @@ static inline void resetDeferredFlags() {
     s_deferFlagKind = DEFER_NONE;
 }
 
+static uint8_t s_purePollRegs[2] = {0, 0};
+static int s_purePollRegCount = 0;
+
+static inline void emitPurePollFastForward(uint32_t *&p, uint32_t *loopTop) {
+    uint32_t *bNorm[2] = {nullptr, nullptr};
+    uint32_t *bFastDone = nullptr;
+    if (s_purePollRegCount > 0) {
+        for (int k = 0; k < s_purePollRegCount; k++) {
+            *p++ = JitPpc::cmpwi(0, s_purePollRegs[k], 0);
+            bNorm[k] = p++;
+        }
+        *p++ = JitPpc::add(JitPpc::R29, JitPpc::R29, JitPpc::R30);
+        bFastDone = p++;
+        for (int k = 0; k < s_purePollRegCount; k++) {
+            *bNorm[k] = JitPpc::beq((int16_t)((p - bNorm[k]) * 4));
+        }
+    }
+    *p++ = JitPpc::addi(JitPpc::R29, JitPpc::R29, 1);
+    *p++ = JitPpc::addic_rc(JitPpc::R30, JitPpc::R30, -1);
+    int32_t backBytes = (int32_t)(loopTop - p) * 4;
+    assert(backBytes >= -32768 && backBytes <= 32764);
+    *p++ = JitPpc::bne((int16_t)backBytes);
+    if (bFastDone) {
+        *bFastDone = JitPpc::b((int32_t)((p - bFastDone) * 4));
+    }
+}
+
 
 static inline bool emitCr6CondTest(uint32_t *&p, uint8_t cond, Cr6FuseMode mode,
                                    uint32_t *&slot, uint8_t &bi, bool &trueWhenSet) {
@@ -5241,12 +5268,9 @@ bool ArmPpcJit::emitInlineBranchArm(uint32_t *&p, Interpreter *cpu, uint32_t opc
             emitStoreGuestReg(p, JitPpc::R5, 14);
         }
         if (loopTop) {
-            *p++ = JitPpc::addi(JitPpc::R29, JitPpc::R29, 1);
-            *p++ = JitPpc::addic_rc(JitPpc::R30, JitPpc::R30, -1);
-            int32_t backBytes = (int32_t)(loopTop - p) * 4;
-            assert(backBytes >= -32768 && backBytes <= 32764);
-            *p++ = JitPpc::bne((int16_t)backBytes);
+            emitPurePollFastForward(p, loopTop);
             emitExit(takenDelta, newR15, 0, true);
+            s_purePollRegCount = 0;
             return true;
         }
         emitExit(takenDelta, newR15, prefixCycles + 3, false, !useFastSamePage);
@@ -5277,11 +5301,7 @@ bool ArmPpcJit::emitInlineBranchArm(uint32_t *&p, Interpreter *cpu, uint32_t opc
         emitStoreGuestReg(p, JitPpc::R5, 14);
     }
     if (loopTop) {
-        *p++ = JitPpc::addi(JitPpc::R29, JitPpc::R29, 1);
-        *p++ = JitPpc::addic_rc(JitPpc::R30, JitPpc::R30, -1);
-        int32_t backBytes = (int32_t)(loopTop - p) * 4;
-        assert(backBytes >= -32768 && backBytes <= 32764);
-        *p++ = JitPpc::bne((int16_t)backBytes);
+        emitPurePollFastForward(p, loopTop);
         emitDeferredFlags(p, true);
         emitExit(takenDelta, newR15, 0, true);
         *bFalse = JitPpc::bc(brTrueWhenSet ? 4u : 12u, brBi, (int16_t)((p - bFalse) * 4));
@@ -5357,12 +5377,9 @@ bool ArmPpcJit::emitInlineBranchThumb(uint32_t *&p, Interpreter *cpu, uint16_t o
 
     if (isUncond) {
         if (loopTop) {
-            *p++ = JitPpc::addi(JitPpc::R29, JitPpc::R29, 1);
-            *p++ = JitPpc::addic_rc(JitPpc::R30, JitPpc::R30, -1);
-            int32_t backBytes = (int32_t)(loopTop - p) * 4;
-            assert(backBytes >= -32768 && backBytes <= 32764);
-            *p++ = JitPpc::bne((int16_t)backBytes);
+            emitPurePollFastForward(p, loopTop);
             emitExit(takenDelta, newR15, 0, true);
+            s_purePollRegCount = 0;
             return true;
         }
         emitExit(takenDelta, newR15, prefixCycles + 3, false, !useFastSamePage);
@@ -5386,11 +5403,7 @@ bool ArmPpcJit::emitInlineBranchThumb(uint32_t *&p, Interpreter *cpu, uint16_t o
     }
 
     if (loopTop) {
-        *p++ = JitPpc::addi(JitPpc::R29, JitPpc::R29, 1);
-        *p++ = JitPpc::addic_rc(JitPpc::R30, JitPpc::R30, -1);
-        int32_t backBytes = (int32_t)(loopTop - p) * 4;
-        assert(backBytes >= -32768 && backBytes <= 32764);
-        *p++ = JitPpc::bne((int16_t)backBytes);
+        emitPurePollFastForward(p, loopTop);
         emitDeferredFlags(p, true);
         emitExit(takenDelta, newR15, 0, true);
         *bFalse = JitPpc::bc(brTrueWhenSet ? 4u : 12u, brBi, (int16_t)((p - bFalse) * 4));
@@ -9318,7 +9331,7 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         emitReloadPinned(p);
     }
 
-    struct HoistGuard { ~HoistGuard() { clearAllHoistSlots(); s_coldEnabled = false; resetColdBuf(); s_cr6Req = CR6_NONE; s_cr6Ready = false; s_cr6ReadyMode = CR6_NONE; resetDeferredFlags(); } } hoistGuard;
+    struct HoistGuard { ~HoistGuard() { clearAllHoistSlots(); s_coldEnabled = false; resetColdBuf(); s_cr6Req = CR6_NONE; s_cr6Ready = false; s_cr6ReadyMode = CR6_NONE; resetDeferredFlags(); s_purePollRegCount = 0; } } hoistGuard;
     clearAllHoistSlots();
     resetColdBuf();
     s_coldEnabled = true;
@@ -9326,6 +9339,7 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
     s_cr6Ready = false;
     s_cr6ReadyMode = CR6_NONE;
     resetDeferredFlags();
+    s_purePollRegCount = 0;
 
     int slotEndIdx[MAX_HOIST_SLOTS] = {-1, -1, -1};
     int8_t slotBaseReg[MAX_HOIST_SLOTS] = {-1, -1, -1};
@@ -9462,6 +9476,121 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
                                      minOff, maxEnd, true, false, needA4, needA2};
                 slotEndIdx[freeSlot] = (int)(nativeCount - 1u);
                 slotBaseReg[freeSlot] = (int8_t)rn0;
+            }
+            // Pure idempotent RAM-poll detection: if every instruction in the self-loop is either
+            // a hoisted flat-RAM read or a pure ALU/compare with no loop-carried register/flag dependency,
+            // then when all hoisted base pointers are non-null (flat RAM, aligned, in-page, non-MMIO)
+            // and iteration 1 takes the back-edge, iterations 2..maxIters are bit-identical and can be
+            // fast-forwarded directly to maxIters.
+            uint32_t writtenSoFar = 0u;
+            uint32_t readBeforeWrite = 0u;
+            uint8_t usedPollRegs[2] = {0, 0};
+            int usedPollCount = 0;
+            bool purePollOk = (nativeCount > nativeStart);
+            for (uint16_t m = nativeStart; m < nativeCount && purePollOk; m++) {
+                if (sideExit[m] || inlinedJump[m]) { purePollOk = false; break; }
+                const uint32_t opM = opList[m];
+                if (!thumb && (opM >> 28) != 0xEu) { purePollOk = false; break; }
+                uint8_t rn = 0, sz = 0, rd = 0;
+                int32_t off = 0;
+                bool st = false;
+                if (decodeHoistMemOp(thumb, cpu->arm7, opM, rn, off, sz, st, rd)) {
+                    if (st || rn >= 15u || rd >= 15u || rn == rd) { purePollOk = false; break; }
+                    int foundSlot = -1;
+                    for (int s = 1; s < maxLoopHoist; s++) {
+                        if (s_hoist[s].active && s_hoist[s].baseReg == (int8_t)rn &&
+                            off >= s_hoist[s].spanLo && (off + (int32_t)sz - 1) <= s_hoist[s].spanHi &&
+                            (sz != 4u || s_hoist[s].aligned4) && (sz != 2u || s_hoist[s].aligned2)) {
+                            foundSlot = s;
+                            break;
+                        }
+                    }
+                    if (foundSlot < 0) { purePollOk = false; break; }
+                    bool seenReg = false;
+                    for (int k = 0; k < usedPollCount; k++) {
+                        if (usedPollRegs[k] == s_hoist[foundSlot].ppcReg) { seenReg = true; break; }
+                    }
+                    if (!seenReg) {
+                        if (usedPollCount >= 2) { purePollOk = false; break; }
+                        usedPollRegs[usedPollCount++] = s_hoist[foundSlot].ppcReg;
+                    }
+                    const uint32_t rMask = (1u << rn);
+                    const uint32_t wMask = (1u << rd);
+                    readBeforeWrite |= (rMask & ~writtenSoFar);
+                    writtenSoFar |= wMask;
+                } else {
+                    const bool isMemM = thumb ? isAnyMemThumb((uint16_t)opM) : isMemClassArm(opM);
+                    if (isMemM) { purePollOk = false; break; }
+                    uint32_t rMask = 0u, wMask = 0u;
+                    if (!thumb) {
+                        if ((opM & 0x0C000000u) != 0u) { purePollOk = false; break; }
+                        const bool isImm = (opM & (1u << 25)) != 0u;
+                        if (!isImm && (opM & 0x90u) == 0x90u) { purePollOk = false; break; } // mul/swap/halfword
+                        const uint8_t aluOp = (uint8_t)((opM >> 21) & 0xFu);
+                        const bool sBit = (opM & (1u << 20)) != 0u;
+                        if (aluOp >= 8u && aluOp <= 11u && !sBit) { purePollOk = false; break; } // MRS/MSR/BX/CLZ
+                        if (aluOp == 5u || aluOp == 6u || aluOp == 7u) { purePollOk = false; break; } // ADC/SBC/RSC
+                        if (!isImm && ((opM >> 4) & 7u) == 6u && ((opM >> 7) & 0x1Fu) == 0u) { purePollOk = false; break; } // RRX
+                        if (aluOp != 13u && aluOp != 15u) {
+                            const uint8_t rnA = (uint8_t)((opM >> 16) & 0xFu);
+                            if (rnA < 15u) rMask |= (1u << rnA);
+                        }
+                        if (!isImm) {
+                            const uint8_t rmA = (uint8_t)(opM & 0xFu);
+                            if (rmA < 15u) rMask |= (1u << rmA);
+                            if (opM & (1u << 4)) {
+                                const uint8_t rsA = (uint8_t)((opM >> 8) & 0xFu);
+                                if (rsA < 15u) rMask |= (1u << rsA);
+                            }
+                        }
+                        if (aluOp < 8u || aluOp > 11u) {
+                            const uint8_t rdA = (uint8_t)((opM >> 12) & 0xFu);
+                            if (rdA >= 15u) { purePollOk = false; break; }
+                            wMask = (1u << rdA);
+                        }
+                    } else {
+                        const uint16_t o = (uint16_t)opM;
+                        const uint8_t top3 = (uint8_t)(o >> 13);
+                        if (top3 == 0u) {
+                            const uint8_t sub = (uint8_t)((o >> 11) & 3u);
+                            rMask |= (1u << ((o >> 3) & 7u));
+                            if (sub == 3u && !((o >> 10) & 1u)) rMask |= (1u << ((o >> 6) & 7u));
+                            wMask = (1u << (o & 7u));
+                        } else if (top3 == 1u) {
+                            const uint8_t sub = (uint8_t)((o >> 11) & 3u);
+                            const uint8_t rdT = (uint8_t)((o >> 8) & 7u);
+                            if (sub != 0u) rMask |= (1u << rdT);
+                            if (sub != 1u) wMask = (1u << rdT);
+                        } else if ((o & 0xFC00u) == 0x4000u) {
+                            const uint8_t aluT = (uint8_t)((o >> 6) & 0xFu);
+                            if (aluT == 5u || aluT == 6u) { purePollOk = false; break; } // ADC/SBC
+                            const uint8_t rdT = (uint8_t)(o & 7u), rsT = (uint8_t)((o >> 3) & 7u);
+                            rMask |= (1u << rsT);
+                            if (aluT != 9u && aluT != 15u) rMask |= (1u << rdT);
+                            if (aluT != 8u && aluT != 10u && aluT != 11u) wMask = (1u << rdT);
+                        } else if ((o & 0xFC00u) == 0x4400u) {
+                            const uint8_t sub = (uint8_t)((o >> 8) & 3u);
+                            if (sub == 3u) { purePollOk = false; break; } // BX/BLX
+                            const uint8_t rdT = (uint8_t)((o & 7u) | ((o & 0x80u) >> 4));
+                            const uint8_t rsT = (uint8_t)(((o >> 3) & 7u) | ((o & 0x40u) >> 3));
+                            if (rsT < 15u) rMask |= (1u << rsT);
+                            if (sub != 2u && rdT < 15u) rMask |= (1u << rdT);
+                            if (sub != 1u) {
+                                if (rdT >= 15u) { purePollOk = false; break; }
+                                wMask = (1u << rdT);
+                            }
+                        } else {
+                            purePollOk = false;
+                            break;
+                        }
+                    }
+                    readBeforeWrite |= (rMask & ~writtenSoFar);
+                    writtenSoFar |= wMask;
+                }
+            }
+            if (purePollOk && usedPollCount > 0 && (readBeforeWrite & writtenSoFar) == 0u) {
+                s_purePollRegCount = usedPollCount;
+                for (int k = 0; k < usedPollCount; k++) s_purePollRegs[k] = usedPollRegs[k];
             }
         }
         loopTop = p;
