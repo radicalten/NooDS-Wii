@@ -1400,7 +1400,7 @@ void Gpu2D::drawScanline(int line) {
         }
     }
 #endif
-    if (engine == 1) directGxM5ObjValid[line] = false;
+    if (engine == 1) { directGxM5ObjValid[line] = false; directGxM5LineZero[line] = false; }
 
     // Tier 1: Full-scanline dirty cache for static Mode 0 and Mode 5 non-3D lines without windows.
     bool saveLineCache = false;
