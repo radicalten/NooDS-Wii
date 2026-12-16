@@ -52,3 +52,24 @@ If finer ARM9/ARM7 interleave (`NDS_DUAL_SLICE=128`) is ever preferred without p
   - `f1400`: `top=ACCD2EA757916F94 bottom=EB78CBC3BF6C2325 combined=E29967178E3B6F94`
   - `f1600`: `top=65027E89A0160EA1 bottom=EB78CBC3BF6C2325 combined=9C1869F0ECE00EA1`
   - `f1800`: `top=A95666B487FDF9DB bottom=EB78CBC3BF6C2325 combined=7D951D0EF947F9DB`
+## Part 3: Block-Table Collisions, `RAM_FAST`, and Hot/Budget Tuning
+
+1. **Block-table collision study (kept existing 2-way `(pc >> shift) ^ (pc >> 17)`)**:
+   - In MKDS `f1400->f2150`, the 2,087 `table_evict` recompiles (~2.8/frame) cost only ~0.04–0.06 ms/f.
+   - Zero-MEM2 **4-way set-associative** (16K sets × 4 ways in the same 65,536-entry table) cut MKDS evictions from 2,087 → 5 (99.8% reduction, 3/3 bit-exact), but halving the set count and probing 4 ways added +0.045 ms/f on MKDS `f1400->2150`, +0.066 ms/f on PB3D, and +0.039 ms/f on PBM5.
+   - Zero-MEM2 **2-way Fibonacci hash** (`((pc >> shift) * 2654435761u) >> 16`) cut MKDS evictions from 2,087 → 1,169 and saved −0.062 ms/f on MKDS, but broke contiguous 128 KiB collision-freedom and increased PB3D evictions from 10 → 233 (+0.117 ms/f).
+2. **`RAM_FAST ?= 1` (`00a45b5`)**:
+   - Re-landed the guarded inline ARM9 Main-RAM load fast path (`0x02000000..0x023FFFFF`) with the 80-byte bridge frame (`r19` = `ramBase`), now behind `RAM_FAST` (`CONFIG_TAG` `_noramfast` when `0`).
+   - Passes 13/13 `FB_HASH`, MKDS small-pool (`POOL_LIMIT_WORDS=524288`) 3/3, and `JIT_CODEGEN_KIB=0` 3/3 bit-exact, saving −0.066 ms/f on MKDS, −0.067 ms/f on PB3D, and −0.111 ms/f on PBM5 with zero MEM2 increase.
+3. **`JIT_HOT_VISITS ?= 8`, `JIT_CODEGEN_KIB ?= 96` (`f4321b0`)**:
+   - 6-point MKDS sweep (`V ∈ {4, 8, 16}` × `K ∈ {48, 96}`, `NO_CKPT_HASH=1`): `V=8, K=96` won every window (`f1400->1750` −0.226 ms/f, `f1750->2150` −0.031 ms/f, `f1400->2150` −0.123 ms/f) and also trimmed PB3D (−0.022 ms/f) and PBM5 (−0.009 ms/f) with `poolWrap=0` and unchanged `minA2Free`.
+
+### Final Deterministic A/B (`NO_CKPT_HASH=1`, `CPUThread=False`, `PROFILE=0`)
+
+| Suite / Window | `d5ea5da` wall / core (ms/f) | `512-exact` (`59d9fb6`) wall / core | Final `combined` wall / core | Final FPS (wall / core) | Delta vs `d5ea5da` (wall) | `minA2Free` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| MKDS `f1400->1750` | 17.429 / 17.215 | 17.613 / 17.400 | **17.325 / 17.111** | 57.72 / 58.44 | **−0.104 ms/f** | 5.02 MiB |
+| MKDS `f1750->2150` | 16.507 / 16.365 | 17.125 / 16.943 | **17.024 / 16.842** | 58.74 / 59.38 | +0.517 ms/f | 4.99 MiB |
+| MKDS `f1400->2150` | 16.937 / 16.762 | 17.353 / 17.156 | **17.164 / 16.968** | 58.26 / 58.94 | +0.227 ms/f | 4.99 MiB |
+| PB Live-3D `f1400->2400` | 12.328 / 12.068 | 13.148 / 12.887 | **13.059 / 12.800** | 76.58 / 78.12 | +0.731 ms/f | 4.14 MiB |
+| PB Mode 5 `f1000->1800` | 13.613 / 13.297 | 14.324 / 14.015 | **14.204 / 13.894** | 70.40 / 71.98 | +0.591 ms/f | 6.39 MiB |
