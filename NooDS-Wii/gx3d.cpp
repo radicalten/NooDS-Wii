@@ -99,6 +99,9 @@ struct GxTextureIndex {
 #define NOODS_GX_EMPTY_FAST 1
 #endif
 
+#ifndef NOODS_GX_DEFER_DRAWDONE
+#define NOODS_GX_DEFER_DRAWDONE 1
+#endif
 #ifndef NOODS_GX_UNLOCK_WAIT
 #define NOODS_GX_UNLOCK_WAIT 1
 #endif
@@ -2533,7 +2536,7 @@ void Gpu3DRenderer::drawFrameGx() {
     // keeps the frame on GX, defer GX_WaitDrawDone() until the next offscreen
     // GX render or lazy CPU unpack so Broadway and Hollywood overlap.
     GX_SetDrawDone();
-#if NOODS_GX_DIRECT_3D
+#if NOODS_GX_DIRECT_3D && NOODS_GX_DEFER_DRAWDONE
     s_gxDrawPending = true;
     Wii_GxUnlock();
 #else
@@ -3105,7 +3108,7 @@ void Gpu3DRenderer::drawFrameGxHwTnl() {
     }
 #if NOODS_GX_UNLOCK_WAIT
     GX_SetDrawDone();
-#if NOODS_GX_DIRECT_3D
+#if NOODS_GX_DIRECT_3D && NOODS_GX_DEFER_DRAWDONE
     s_gxDrawPending = true;
     Wii_GxUnlock();
 #else
