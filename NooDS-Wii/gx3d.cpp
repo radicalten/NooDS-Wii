@@ -380,7 +380,22 @@ static __attribute__((noinline)) void unpackEfbRgba8(const uint8_t *copyBuf, uin
 
 // Called after the renderer thread has stopped and its draw-done fences have
 // completed. No CPU or GX command may retain these allocations at this point.
+// Deferred GX_WaitDrawDone() state for NOODS_GX_DIRECT_3D paths.
+// When direct-3D stays on GX (no immediate CPU unpack), we issue GX_SetDrawDone()
+// and release Wii_GxLock() without blocking, then drain GX_WaitDrawDone() before
+// the next GX offscreen render (before texture/vertex/copyBuf reuse), before any
+// lazy CPU readback (ensureCpuUnpacked), or on cache teardown.
+static bool s_gxDrawPending = false;
+
+void gx3dWaitPendingDrawDone() {
+    if (s_gxDrawPending) {
+        GX_WaitDrawDone();
+        s_gxDrawPending = false;
+    }
+}
+
 void gx3dReleaseCaches() {
+    gx3dWaitPendingDrawDone();
     freeAllTextures();
     for (int i = 0; i < 3; i++) {
         if (s_copyBuf[i] && s_copyBufHeap[i]) free(s_copyBuf[i]);
@@ -401,6 +416,7 @@ uint32_t g_gx3dTexAllocFail = 0;
 uint32_t g_gxDirect3DStats[4]; // [0]=directFrames, [1]=hwShadowFrames, [2]=lazyUnpacks, [3]=directPresentFrames
 void Gpu3DRenderer::ensureCpuUnpacked() {
     if (hwFrame && !hwCpuUnpacked && hwDirectTex) {
+        gx3dWaitPendingDrawDone();
         DCInvalidateRange(hwDirectTex, 256 * 192 * 4);
         unpackEfbRgba8(hwDirectTex, framebuffer[0], hwLineAlphaClass);
         hwCpuUnpacked = true;
@@ -1288,6 +1304,7 @@ void Gpu3DRenderer::drawFrameGx() {
     // GX can draw it directly. Skip normal polygon submission, texture
     // resolution, span capture, depth setup, and the CPU shadow pass.
     if (g_gxOverlayActive && g_gxOverlayRunCount) {
+        gx3dWaitPendingDrawDone();
         uint8_t *dstCopyBuf = allocCopyBuf(s_copyIdx);
         if (!s_scratch)
             s_scratch = (uint8_t*)memalign(32, 256 * 192 / 2);
@@ -1424,6 +1441,7 @@ void Gpu3DRenderer::drawFrameGx() {
 #endif
 #endif
 
+    gx3dWaitPendingDrawDone();
     s_copyIdx = (s_copyIdx + 1) % 3;
     uint8_t *dstCopyBuf = allocCopyBuf(s_copyIdx);
 
@@ -2511,12 +2529,17 @@ void Gpu3DRenderer::drawFrameGx() {
 #if NOODS_GX_UNLOCK_WAIT
     // The read-back and EFB restore are FIFO-ordered before this fence.
     // Only the emulation thread uses DrawDone; the display uses CopyDisp.
-    // Release the command-stream mutex before sleeping on GPU completion so
-    // the display can queue a 60 Hz present behind our completed transaction.
-    // CPU unpack and reuse of frame-local arrays still wait for this fence.
+    // Release the command-stream mutex before waiting; when NOODS_GX_DIRECT_3D
+    // keeps the frame on GX, defer GX_WaitDrawDone() until the next offscreen
+    // GX render or lazy CPU unpack so Broadway and Hollywood overlap.
     GX_SetDrawDone();
+#if NOODS_GX_DIRECT_3D
+    s_gxDrawPending = true;
+    Wii_GxUnlock();
+#else
     Wii_GxUnlock();
     GX_WaitDrawDone();
+#endif
 #else
     GX_Flush();
     GX_DrawDone();
@@ -2578,6 +2601,7 @@ void Gpu3DRenderer::drawFrameGxHwTnl() {
 #endif
 #endif
 
+    gx3dWaitPendingDrawDone();
     s_copyIdx = (s_copyIdx + 1) % 3;
     uint8_t *dstCopyBuf = allocCopyBuf(s_copyIdx);
 
@@ -3081,8 +3105,13 @@ void Gpu3DRenderer::drawFrameGxHwTnl() {
     }
 #if NOODS_GX_UNLOCK_WAIT
     GX_SetDrawDone();
+#if NOODS_GX_DIRECT_3D
+    s_gxDrawPending = true;
+    Wii_GxUnlock();
+#else
     Wii_GxUnlock();
     GX_WaitDrawDone();
+#endif
 #else
     GX_Flush();
     GX_DrawDone();
