@@ -290,7 +290,7 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
     if (!arm7 && core->cp15.mpuRestricted &&
         (!core->cp15.mpuFastPriv || ((cpsr & 0x1Fu) == 0x10u))) MPU_PATH_STAT(++g_mpuPureJitStats[1]);
 #endif
-    return jit_enter(e.code, cpu, maxIters, core->memory.ram);
+    return jit_enter(e.code, cpu, maxIters);
 }
 
 #endif
