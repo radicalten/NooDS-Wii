@@ -2001,10 +2001,7 @@ void ArmPpcJit::init() {
 #endif
 }
 
-static bool s_ramFastCompiled = false;
-
 void ArmPpcJit::reset() {
-    s_ramFastCompiled = false;
 #if NOODS_JIT_POLL_SKIP
     pollEpoch++;
 #endif
@@ -6278,26 +6275,6 @@ bool ArmPpcJit::emitPcDestLoadTerminatorArm(uint32_t *&p, Interpreter *cpu, uint
     return true;
 }
 
-bool ArmPpcJit::canUseRamFastPath(Interpreter *cpu) {
-#if NOODS_JIT_REGCACHE
-    if (cpu->arm7) return false;
-    Core *c = cpu->core;
-    if (c->gbaMode || c->dsiMode || !c->memory.ram) return false;
-    const Cp15 &cp = c->cp15;
-    if (cp.mpuRestricted && (!cp.mpuFastPriv || !cpu->isPrivileged())) return false;
-    if (cp.itcmSize > 0x02000000u) return false;
-    if ((cp.dtcmCanRead || cp.dtcmCanWrite) && cp.dtcmSize > 0u) {
-        const uint64_t lo = cp.dtcmAddr;
-        const uint64_t hi = lo + cp.dtcmSize;
-        if (lo < 0x02400000ull && hi > 0x02000000ull) return false;
-    }
-    return true;
-#else
-    (void)cpu;
-    return false;
-#endif
-}
-
 bool ArmPpcJit::emitNativeLoadThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcode, int &outCycles) {
     const uint32_t offTblOff = (uint32_t)(offsetof(Core, memory) + (cpu->arm7 ? offsetof(Memory, readMap7) : offsetof(Memory, readMap9A)));
 
@@ -6305,16 +6282,6 @@ bool ArmPpcJit::emitNativeLoadThumb(uint32_t *&p, Interpreter *cpu, uint16_t opc
     if ((opcode & 0xF800u) == 0x4800u) {
         uint8_t rd = (uint8_t)((opcode >> 8) & 7u);
         uint32_t addr = (s_emitInstrR15 & ~3u) + ((opcode & 0xFFu) << 2);
-        if (canUseRamFastPath(cpu) && (addr & 0xFFC00000u) == 0x02000000u) {
-            s_ramFastCompiled = true;
-            uint32_t hostAddr = (uint32_t)(uintptr_t)&cpu->core->memory.ram[addr & 0x3FFFFFu];
-            uint8_t dst = regOrScratch(rd, JitPpc::R8);
-            emitLoadImm32(p, JitPpc::R4, hostAddr);
-            *p++ = JitPpc::lwbrx(dst, 0, JitPpc::R4);
-            commitGuestReg(p, rd, dst);
-            outCycles = 1;
-            return true;
-        }
         uint32_t slotAddr = (uint32_t)(uintptr_t)cpu->core + offTblOff + ((addr >> 12) << 2);
         int16_t sLo = (int16_t)(slotAddr & 0xFFFFu);
         uint16_t sHi = (uint16_t)((slotAddr - (uint32_t)(int32_t)sLo) >> 16);
@@ -6445,34 +6412,6 @@ bool ArmPpcJit::emitNativeLoadThumb(uint32_t *&p, Interpreter *cpu, uint16_t opc
         emitGuardedPollHalfLoad(p, cpu, rd, &ArmPpcJit::emitStoreGuestReg, fastJumps, fastJumpCnt);
     }
 #endif
-
-    if (!savedHotP && !bHoistDone && canUseRamFastPath(cpu)) {
-        s_ramFastCompiled = true;
-        *p++ = JitPpc::xoris(JitPpc::R4, JitPpc::R3, 0x0200u);
-        const uint8_t mb = isByte ? 0u : (isHalf ? 31u : 30u);
-        *p++ = JitPpc::rlwinm(JitPpc::R0, JitPpc::R4, 0, mb, 9, true);
-        uint32_t *bRamMiss = p++;
-        uint8_t rDst = regOrScratch(rd, JitPpc::R8);
-        if (isByte) {
-            *p++ = JitPpc::lbzx(rDst, JitPpc::R19, JitPpc::R4);
-            if (isSigned) *p++ = JitPpc::extsb(rDst, rDst);
-        } else if (isHalf) {
-            *p++ = JitPpc::lhbrx(rDst, JitPpc::R19, JitPpc::R4);
-            if (isSigned) *p++ = JitPpc::extsh(rDst, rDst);
-        } else {
-            *p++ = JitPpc::lwbrx(rDst, JitPpc::R19, JitPpc::R4);
-        }
-        commitGuestReg(p, rd, rDst);
-        if (canUseColdBuf(192)) {
-            hotJoinHoist = p;
-            savedHotP = p;
-            s_coldBranches[s_coldBranchCnt++] = {bRamMiss, (uint32_t)(s_coldP - s_coldBuf), 1};
-            p = s_coldP;
-        } else {
-            bHoistDone = p++;
-            *bRamMiss = JitPpc::bne((int16_t)((p - bRamMiss) * 4));
-        }
-    }
 
     *p++ = JitPpc::rlwinm(JitPpc::R5, JitPpc::R3, 22, 10, 29); // (address >> 12) * 4
     // The Core and its inline page tables remain stable until JIT reset.
@@ -6963,26 +6902,6 @@ bool ArmPpcJit::emitNativeLoadArm(uint32_t *&p, Interpreter *cpu, uint32_t opcod
     if (rn == 15 && single && pre && !wb && immOff && rd != 15) {
         uint32_t off = opcode & 0xFFFu;
         uint32_t addr = up ? (s_emitInstrR15 + off) : (s_emitInstrR15 - off);
-        if (canUseRamFastPath(cpu) && (addr & 0xFFC00000u) == 0x02000000u) {
-            s_ramFastCompiled = true;
-            uint32_t hostAddr = (uint32_t)(uintptr_t)&cpu->core->memory.ram[addr & (isByte ? 0x3FFFFFu : 0x3FFFFCu)];
-            uint8_t dst = regOrScratch(rd, JitPpc::R8);
-            if (isByte) {
-                int16_t hLo = (int16_t)(hostAddr & 0xFFFFu);
-                uint16_t hHi = (uint16_t)((hostAddr - (uint32_t)(int32_t)hLo) >> 16);
-                *p++ = JitPpc::lis(JitPpc::R4, (int16_t)hHi);
-                *p++ = JitPpc::lbz(dst, JitPpc::R4, hLo);
-            } else {
-                emitLoadImm32(p, JitPpc::R4, hostAddr);
-                *p++ = JitPpc::lwbrx(dst, 0, JitPpc::R4);
-                if ((addr & 3u) != 0u) {
-                    *p++ = JitPpc::rotrwi(dst, dst, (uint8_t)((addr & 3u) * 8u));
-                }
-            }
-            commitGuestReg(p, rd, dst);
-            outCycles = 1;
-            return true;
-        }
         uint32_t slotAddr = (uint32_t)(uintptr_t)cpu->core + offTblOff + ((addr >> 12) << 2);
         int16_t sLo = (int16_t)(slotAddr & 0xFFFFu);
         uint16_t sHi = (uint16_t)((slotAddr - (uint32_t)(int32_t)sLo) >> 16);
@@ -7142,37 +7061,6 @@ bool ArmPpcJit::emitNativeLoadArm(uint32_t *&p, Interpreter *cpu, uint32_t opcod
         emitGuardedPollHalfLoad(p, cpu, rd, &ArmPpcJit::emitStoreGuestReg, fastJumps, fastJumpCnt);
     }
 #endif
-
-    if (!savedHotP && !bHoistDone && rd != 15 && canUseRamFastPath(cpu)) {
-        s_ramFastCompiled = true;
-        *p++ = JitPpc::xoris(JitPpc::R4, JitPpc::R3, 0x0200u);
-        const uint8_t mb = isByte ? 0u : (isHalf ? 31u : 30u);
-        *p++ = JitPpc::rlwinm(JitPpc::R0, JitPpc::R4, 0, mb, 9, true);
-        uint32_t *bRamMiss = p++;
-        uint8_t rDst = regOrScratch(rd, JitPpc::R8);
-        if (isByte) {
-            *p++ = JitPpc::lbzx(rDst, JitPpc::R19, JitPpc::R4);
-            if (isSigned) *p++ = JitPpc::extsb(rDst, rDst);
-        } else if (isHalf) {
-            *p++ = JitPpc::lhbrx(rDst, JitPpc::R19, JitPpc::R4);
-            if (isSigned) *p++ = JitPpc::extsh(rDst, rDst);
-        } else {
-            *p++ = JitPpc::lwbrx(rDst, JitPpc::R19, JitPpc::R4);
-        }
-        commitGuestReg(p, rd, rDst);
-        if (wb && rn != 15 && rn != rd) {
-            emitStoreGuestReg(p, JitPpc::R28, rn);
-        }
-        if (canUseColdBuf(192)) {
-            hotJoinHoist = p;
-            savedHotP = p;
-            s_coldBranches[s_coldBranchCnt++] = {bRamMiss, (uint32_t)(s_coldP - s_coldBuf), 1};
-            p = s_coldP;
-        } else {
-            bHoistDone = p++;
-            *bRamMiss = JitPpc::bne((int16_t)((p - bRamMiss) * 4));
-        }
-    }
 
     *p++ = JitPpc::rlwinm(JitPpc::R5, JitPpc::R3, 22, 10, 29); // (address >> 12) * 4
     // The Core and its inline page tables remain stable until JIT reset.
@@ -10814,7 +10702,7 @@ FORCE_INLINE int ArmPpcJit::tryExecuteBlock(Interpreter *cpu, uint32_t instrPC, 
     if (!cpu->arm7 && cpu->core->cp15.mpuRestricted &&
         (!cpu->core->cp15.mpuFastPriv || !cpu->isPrivileged())) MPU_PATH_STAT(++g_mpuPureJitStats[2]);
 #endif
-    return jit_enter((*bp).code, cpu, maxIters, cpu->core->memory.ram);
+    return jit_enter((*bp).code, cpu, maxIters);
 }
 
 bool ArmPpcJit::tryExecuteGbaFast(Interpreter *cpu, uint16_t waitCnt, uint32_t targetCycles) {
@@ -10964,7 +10852,7 @@ bool ArmPpcJit::tryExecuteGbaFast(Interpreter *cpu, uint16_t waitCnt, uint32_t t
     JIT_STAT(stats.blockHits[1]++);
     JIT_STAT(stats.blockInstrsExecuted[1] += BLK_N(bEntry.instrCount));
 
-    int rawCyc = jit_enter(bEntry.code, cpu, maxIters, cpu->core->memory.ram);
+    int rawCyc = jit_enter(bEntry.code, cpu, maxIters);
     uint32_t taken = 0u;
     if (loopCyc != 0u) {
         taken = (uint32_t)rawCyc / (uint32_t)loopCyc;
@@ -11075,7 +10963,7 @@ int ArmPpcJit::executeArmCore(Interpreter *cpu, uint32_t opcode, bool *outPure, 
     fbSiteRecord(fbHistIdx, fbHistPC, opcode, FBK_STUB);
 #endif
     PROF_MARK(1);
-    return jit_enter(entry.code, cpu, 1u, cpu->core->memory.ram);
+    return jit_enter(entry.code, cpu, 1u);
 #endif
 }
 
@@ -11126,7 +11014,7 @@ int ArmPpcJit::executeThumb(Interpreter *cpu, uint32_t opcode, uint32_t remIndep
     }
 
     PROF_MARK(1);
-    return jit_enter(entry.code, cpu, 1u, cpu->core->memory.ram);
+    return jit_enter(entry.code, cpu, 1u);
 #endif
 }
 
@@ -11212,11 +11100,6 @@ void ArmPpcJit::invalidateRange(bool arm7, uint32_t startAddr, uint32_t endAddr)
 
 void ArmPpcJit::invalidateMapRange(bool arm7, uint32_t startAddr, uint32_t endAddr) {
     if (!initialized || endAddr <= startAddr) return;
-    if (!arm7 && s_ramFastCompiled && startAddr < 0x02400000u && endAddr > 0x02000000u) {
-        s_ramFastCompiled = false;
-        invalidateCpu(false);
-        return;
-    }
     int cpuIdx = arm7 ? 1 : 0;
     // Check 128 KB chunks via pageHasBlockBits words; if no code lives in [startAddr..endAddr) (e.g. VRAMCNT!), zero cost!
     if (startAddr >= 0x08000000u) {
@@ -11273,7 +11156,6 @@ void ArmPpcJit::invalidateMapRange(bool arm7, uint32_t startAddr, uint32_t endAd
 }
 
 void ArmPpcJit::invalidateCpu(bool arm7) {
-    if (!arm7) s_ramFastCompiled = false;
     if (!initialized) return;
     int cpuIdx = arm7 ? 1 : 0;
     for (size_t i = 0; i < PAGE_EPOCH_SIZE; i++) {
