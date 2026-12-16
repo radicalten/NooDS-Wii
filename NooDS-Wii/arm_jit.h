@@ -275,6 +275,7 @@ constexpr inline uint32_t add(uint8_t rd, uint8_t ra, uint8_t rb, bool oe = fals
 constexpr inline uint32_t addo(uint8_t rd, uint8_t ra, uint8_t rb, bool rc = false)                  { return encodeXO(rd, ra, rb, 266u, true,  rc); }
 constexpr inline uint32_t addc(uint8_t rd, uint8_t ra, uint8_t rb, bool oe = false, bool rc = false)  { return encodeXO(rd, ra, rb, 10u,  oe, rc); }
 constexpr inline uint32_t adde(uint8_t rd, uint8_t ra, uint8_t rb, bool oe = false, bool rc = false)  { return encodeXO(rd, ra, rb, 138u, oe, rc); }
+constexpr inline uint32_t addze(uint8_t rd, uint8_t ra, bool oe = false, bool rc = false)             { return encodeXO(rd, ra, 0,  202u, oe, rc); }
 constexpr inline uint32_t subf(uint8_t rd, uint8_t ra, uint8_t rb, bool oe = false, bool rc = false)  { return encodeXO(rd, ra, rb, 40u,  oe, rc); }
 constexpr inline uint32_t subfo(uint8_t rd, uint8_t ra, uint8_t rb, bool rc = false)                 { return encodeXO(rd, ra, rb, 40u,  true,  rc); }
 constexpr inline uint32_t subfc(uint8_t rd, uint8_t ra, uint8_t rb, bool oe = false, bool rc = false) { return encodeXO(rd, ra, rb, 8u,   oe, rc); }
