@@ -1547,6 +1547,122 @@ int ArmPpcJit::execBranchThumb(Interpreter *cpu, uint32_t opcode, int32_t remDel
 // the real branch test decides the exit. Register, flags, exit and cycle count (the loop
 // multiplies its per-iteration cost by the iteration counter) are the same as running every
 // iteration.
+int ArmPpcJit::execGxfifoCopyLoop(Interpreter *cpu, uint32_t packedRegs, uint32_t instrPC, uint32_t packedCycles) {
+    const uint32_t rn   = packedRegs & 0xFu;
+    const uint32_t rm   = (packedRegs >> 4) & 0xFu;
+    const uint32_t rt   = (packedRegs >> 8) & 0xFu;
+    const uint32_t rd   = (packedRegs >> 12) & 0xFu;
+    const uint32_t cond = (packedRegs >> 16) & 0xFu;
+
+    const uint32_t dst = *cpu->registers[rd];
+    if (__builtin_expect(((dst & ~0x3Cu) != 0x04000400u) || ((dst & 3u) != 0u), 0))
+        return 0;
+
+    uint32_t src = *cpu->registers[rn];
+    const uint32_t end = *cpu->registers[rm];
+    auto condTrue = [&](uint32_t a, uint32_t b) -> bool {
+        if (cond == 0xBu) return (int32_t)a < (int32_t)b;
+        if (cond == 0x3u) return a < b;
+        return a != b;
+    };
+    if (!condTrue(src, end) || (src & 3u) != 0u)
+        return 0;
+
+    Core *core = cpu->core;
+    uint8_t *page = core->memory.readMap9A[src >> 12];
+    if (__builtin_expect(!page, 0))
+        return 0;
+
+    const uint32_t iterCycles     = packedCycles & 0x1Fu;
+    const uint32_t notTakenCycles = (packedCycles >> 5) & 0x1Fu;
+    const uint32_t basePref       = (packedCycles >> 10) & 0x1Fu;
+
+    Interpreter &arm7 = core->interpreter[1];
+    Gpu3D &g3d = core->gpu3D;
+    uint32_t lastA = src;
+    uint32_t word = 0u;
+
+    auto setCmpFlags = [&](uint32_t a, uint32_t b) {
+        const uint32_t res = a - b;
+        uint32_t nzcv = 0u;
+        if (res & 0x80000000u) nzcv |= (1u << 31);
+        if (res == 0u)         nzcv |= (1u << 30);
+        if (a >= b)            nzcv |= (1u << 29);
+        if (((a ^ b) & (a ^ res)) & 0x80000000u) nzcv |= (1u << 28);
+        cpu->cpsr = (cpu->cpsr & 0x0FFFFFFFu) | nzcv;
+    };
+
+    auto finishTaken = [&]() -> int {
+        *cpu->registers[rn] = src;
+        *cpu->registers[rt] = word;
+        setCmpFlags(lastA, end);
+        uint8_t *pCode = cpu->pcData - 4;
+        cpu->registersUsr[15] = instrPC + 4u;
+        cpu->pcData = pCode;
+        uint32_t p0, p1;
+        memcpy(&p0, pCode - 4, 4);
+        memcpy(&p1, pCode, 4);
+#ifdef ENDIAN_BIG
+        p0 = __builtin_bswap32(p0);
+        p1 = __builtin_bswap32(p1);
+#endif
+        cpu->pipeline[0] = p0;
+        cpu->pipeline[1] = p1;
+        return (int)iterCycles;
+    };
+
+    for (;;) {
+        uint32_t raw;
+        memcpy(&raw, page + (src & 0xFFFu), 4);
+#ifdef ENDIAN_BIG
+        word = __builtin_bswap32(raw);
+#else
+        word = raw;
+#endif
+        lastA = src;
+        src += 4u;
+        g3d.writeGxFifo(0xFFFFFFFFu, word);
+
+        const uint32_t nextCyc = core->globalCycles + iterCycles;
+        const uint32_t evTarget = core->events.frontCycles;
+        const uint32_t limit = arm7.halted
+            ? evTarget
+            : (arm7.cycles < evTarget ? arm7.cycles : evTarget);
+        if (__builtin_expect(cpu->halted != 0 || nextCyc + basePref >= limit, 0)) {
+            return finishTaken();
+        }
+
+        if (!condTrue(src, end)) {
+            core->globalCycles = nextCyc;
+            cpu->cycles = nextCyc;
+            *cpu->registers[rn] = src;
+            *cpu->registers[rt] = word;
+            setCmpFlags(src, end);
+            uint8_t *pCode = cpu->pcData + 12;
+            cpu->registersUsr[15] = instrPC + 20u;
+            cpu->pcData = pCode;
+            uint32_t p0, p1;
+            memcpy(&p0, pCode - 4, 4);
+            memcpy(&p1, pCode, 4);
+#ifdef ENDIAN_BIG
+            p0 = __builtin_bswap32(p0);
+            p1 = __builtin_bswap32(p1);
+#endif
+            cpu->pipeline[0] = p0;
+            cpu->pipeline[1] = p1;
+            return (int)notTakenCycles;
+        }
+
+        if (__builtin_expect((src & 0xFFFu) == 0u, 0)) {
+            page = core->memory.readMap9A[src >> 12];
+            if (!page) return finishTaken();
+        }
+
+        core->globalCycles = nextCyc;
+        cpu->cycles = nextCyc;
+    }
+}
+
 uint32_t ArmPpcJit::spinFastForward(Interpreter *cpu, uint32_t maxIters, uint32_t rd, uint32_t k, uint32_t cond) {
     if (maxIters < 2u) return 0u;
     uint32_t *reg = cpu->registers[rd];
@@ -9647,6 +9763,57 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         }
     }
 
+    // Detect ARM9 4-instr GXFIFO copy loop: CMP Rn, Rm; LDM<c>IA Rn!, {Rt} (or LDR<c> Rt,[Rn],#4); STR<c> Rt,[Rd]; B<c> instrPC
+    uint32_t *gxCopyCycPatch = nullptr;
+    if (!loopTop && !cpu->arm7 && !thumb && !cpu->core->gbaMode && !firstIsLoad &&
+        hasBranchTerm && !hasPcLoadTerm && !anySideExit && !anyInlinedJump &&
+        nativeStart == 0 && nativeCount == 3 && count == 4 && isInlineSamePageBr &&
+        (((instrPC + 20u) ^ instrPC) >> 12) == 0 &&
+        (!cpu->core->cp15.mpuRestricted || (cpu->core->cp15.mpuFastPriv && cpu->isPrivileged()))) {
+        const uint8_t bCond = (uint8_t)(branchOpcode >> 28);
+        const uint32_t brAddrG = instrPC + (uint32_t)totalDelta;
+        const int32_t bOffG = (int32_t)(branchOpcode << 8) >> 6;
+        const uint32_t bTgtG = (brAddrG + 8u + (uint32_t)bOffG) & ~3u;
+        if ((bCond == 0xBu || bCond == 0x3u || bCond == 0x1u) &&
+            (branchOpcode & 0x0F000000u) == 0x0A000000u && bTgtG == instrPC) {
+            const uint32_t op0G = opList[0], op1G = opList[1], op2G = opList[2];
+            if ((op0G & 0xFFF0FFF0u) == 0xE1500000u) {
+                const uint32_t rnG = (op0G >> 16) & 0xFu;
+                const uint32_t rmG = op0G & 0xFu;
+                uint32_t rtG = 16u;
+                if ((op1G >> 28) == bCond && (op1G & 0x0FF00000u) == 0x08B00000u &&
+                    ((op1G >> 16) & 0xFu) == rnG) {
+                    const uint32_t rl = op1G & 0xFFFFu;
+                    if (rl != 0u && (rl & (rl - 1u)) == 0u) rtG = (uint32_t)__builtin_ctz(rl);
+                } else if ((op1G >> 28) == bCond && (op1G & 0x0FF00FFFu) == 0x04900004u &&
+                           ((op1G >> 16) & 0xFu) == rnG) {
+                    rtG = (op1G >> 12) & 0xFu;
+                }
+                if (rnG < 15u && rmG < 15u && rnG != rmG && rtG < 15u && rtG != rnG && rtG != rmG &&
+                    (op2G >> 28) == bCond && (op2G & 0x0FF00FFFu) == 0x05800000u &&
+                    ((op2G >> 12) & 0xFu) == rtG) {
+                    const uint32_t rdG = (op2G >> 16) & 0xFu;
+                    if (rdG < 15u && rdG != rnG && rdG != rmG && rdG != rtG) {
+                        helperInBlock = true;
+                        const uint32_t packedRegs = rnG | (rmG << 4) | (rtG << 8) | (rdG << 12) | ((uint32_t)bCond << 16);
+                        emitFlushPinned(p);
+                        *p++ = JitPpc::mr(JitPpc::R3, JitPpc::R31);
+                        emitLoadImm32(p, JitPpc::R4, packedRegs);
+                        emitLoadImm32(p, JitPpc::R5, instrPC);
+                        gxCopyCycPatch = p++; // patched below once prefixCycles & fusedSkipCycles are known
+                        emitLoadImm32(p, JitPpc::R12, (uint32_t)(uintptr_t)&ArmPpcJit::execGxfifoCopyLoop);
+                        *p++ = JitPpc::mtctr(JitPpc::R12);
+                        *p++ = JitPpc::bctrl();
+                        emitReloadPinned(p);
+                        *p++ = JitPpc::cmpwi(0, JitPpc::R3, 0);
+                        uint32_t *bFallback = p++;
+                        emitExitReturn(p, true);
+                        *bFallback = JitPpc::beq((int16_t)((p - bFallback) * 4));
+                    }
+                }
+            }
+        }
+    }
     if (!loopTop && !headArm7Mul) {
         s_regCache.analyzeAndSelect(opList, nativeStart, nativeCount, emitFlagsList, sideExit,
                                     thumb, cpu->arm7, hasBranchTerm, isInlineBr, branchOpcode, false);
@@ -10048,6 +10215,12 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
     if (pollDesc) {
         pollDesc->iterCycles = (uint32_t)prefixCycles + 3u; // closing branch taken
         pollDesc->prefix = (uint32_t)prefixCycles & 0xFFu;
+    }
+    if (gxCopyCycPatch) {
+        const uint32_t iterC = (uint32_t)(prefixCycles + 3);
+        const uint32_t ntC   = (uint32_t)((fusedSkipCycles >= 0) ? fusedSkipCycles : (prefixCycles + 1));
+        const uint32_t prefC = (uint32_t)prefixCycles;
+        *gxCopyCycPatch = JitPpc::li(JitPpc::R6, (int16_t)(iterC | (ntC << 5) | (prefC << 10)));
     }
     int16_t remDelta = (int16_t)(totalDelta - appliedPcDelta);
     bool emittedLoop = false;
