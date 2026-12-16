@@ -686,6 +686,7 @@ struct NoodsTestHarness {
     static uint32_t g_touchFrom[4], g_touchTo[4];
 #endif
     static uint32_t poolLimitWords;
+    static bool noCkptHash;
 #if NOODS_G2_SCRIPTED_INPUT
     // Explicit test-build-only input windows; never compiled into the browser DOL.
     static uint32_t inputAFrom, inputATo, inputA2From, inputA2To;
@@ -732,6 +733,7 @@ struct NoodsTestHarness {
         maxFrames = 0;
         checkpoints.clear();
         poolLimitWords = 0;
+        noCkptHash = false;
 #if NOODS_G2_SCRIPTED_INPUT
         inputAFrom = inputATo = inputA2From = inputA2To = 0;
         inputRightFrom = inputRightTo = inputRight2From = inputRight2To = 0;
@@ -782,6 +784,8 @@ struct NoodsTestHarness {
                         }
                     } else if (line.rfind("POOL_LIMIT_WORDS=", 0) == 0) {
                         poolLimitWords = (uint32_t)strtoul(line.c_str() + 17, nullptr, 10);
+                    } else if (line.rfind("NO_CKPT_HASH=", 0) == 0) {
+                        noCkptHash = strtoul(line.c_str() + 13, nullptr, 10) != 0;
 #if NOODS_G2_SCRIPTED_INPUT
                     } else if (line.rfind("INPUT_A_FROM=", 0) == 0) {
                         inputAFrom = (uint32_t)strtoul(line.c_str() + 13, nullptr, 10);
@@ -978,32 +982,36 @@ struct NoodsTestHarness {
         if (!isCheckpoint(currentFrame))
             return;
 
-        size_t ramLen = core->gbaMode ? 0x40000 : 0x400000;
-        uint64_t hRam   = fnv1a64(mem.ram, ramLen);
-        uint64_t hWram  = fnv1a64(mem.wram, sizeof(mem.wram));
-        uint64_t hItcm  = fnv1a64(mem.instrTcm, sizeof(mem.instrTcm));
-        uint64_t hDtcm  = fnv1a64(mem.dataTcm, sizeof(mem.dataTcm));
-        uint64_t hWram7 = fnv1a64(mem.wram7, sizeof(mem.wram7));
-        uint64_t hPal   = fnv1a64(mem.palette, sizeof(mem.palette));
-        uint64_t hOam   = fnv1a64(mem.oam, sizeof(mem.oam));
-        uint64_t hVram  = fnv1a64(mem.vramA, sizeof(mem.vramA));
-        hVram = fnv1a64(mem.vramB, sizeof(mem.vramB), hVram);
-        hVram = fnv1a64(mem.vramC, sizeof(mem.vramC), hVram);
-        hVram = fnv1a64(mem.vramD, sizeof(mem.vramD), hVram);
-        hVram = fnv1a64(mem.vramE, sizeof(mem.vramE), hVram);
-        hVram = fnv1a64(mem.vramF, sizeof(mem.vramF), hVram);
-        hVram = fnv1a64(mem.vramG, sizeof(mem.vramG), hVram);
-        hVram = fnv1a64(mem.vramH, sizeof(mem.vramH), hVram);
-        hVram = fnv1a64(mem.vramI, sizeof(mem.vramI), hVram);
-
-        uint64_t hTotalMem = hRam ^ (hWram << 1) ^ (hItcm << 2) ^ (hDtcm << 3) ^
-                             (hWram7 << 4) ^ (hPal << 5) ^ (hOam << 6) ^ (hVram << 7);
-
+        uint64_t hRam = 0, hWram = 0, hItcm = 0, hDtcm = 0, hWram7 = 0, hPal = 0, hOam = 0, hVram = 0, hTotalMem = 0;
+        uint64_t hFbTop = 0, hFbBot = 0, hFbAll = 0;
         size_t scrPixels = NDS_SCREEN_WIDTH * NDS_SCREEN_HEIGHT;
-        if (g_lastFrameIsTex) { core->gpu.peekFrame(tempBuffer); g_lastFrame = tempBuffer; g_lastFrameIsTex = false; }
-        uint64_t hFbTop  = fnv1a64(g_lastFrame, scrPixels * sizeof(uint32_t));
-        uint64_t hFbBot  = fnv1a64(g_lastFrame + scrPixels, scrPixels * sizeof(uint32_t));
-        uint64_t hFbAll  = fnv1a64(g_lastFrame, scrPixels * 2 * sizeof(uint32_t));
+        if (!noCkptHash) {
+            size_t ramLen = core->gbaMode ? 0x40000 : 0x400000;
+            hRam   = fnv1a64(mem.ram, ramLen);
+            hWram  = fnv1a64(mem.wram, sizeof(mem.wram));
+            hItcm  = fnv1a64(mem.instrTcm, sizeof(mem.instrTcm));
+            hDtcm  = fnv1a64(mem.dataTcm, sizeof(mem.dataTcm));
+            hWram7 = fnv1a64(mem.wram7, sizeof(mem.wram7));
+            hPal   = fnv1a64(mem.palette, sizeof(mem.palette));
+            hOam   = fnv1a64(mem.oam, sizeof(mem.oam));
+            hVram  = fnv1a64(mem.vramA, sizeof(mem.vramA));
+            hVram = fnv1a64(mem.vramB, sizeof(mem.vramB), hVram);
+            hVram = fnv1a64(mem.vramC, sizeof(mem.vramC), hVram);
+            hVram = fnv1a64(mem.vramD, sizeof(mem.vramD), hVram);
+            hVram = fnv1a64(mem.vramE, sizeof(mem.vramE), hVram);
+            hVram = fnv1a64(mem.vramF, sizeof(mem.vramF), hVram);
+            hVram = fnv1a64(mem.vramG, sizeof(mem.vramG), hVram);
+            hVram = fnv1a64(mem.vramH, sizeof(mem.vramH), hVram);
+            hVram = fnv1a64(mem.vramI, sizeof(mem.vramI), hVram);
+
+            hTotalMem = hRam ^ (hWram << 1) ^ (hItcm << 2) ^ (hDtcm << 3) ^
+                        (hWram7 << 4) ^ (hPal << 5) ^ (hOam << 6) ^ (hVram << 7);
+
+            if (g_lastFrameIsTex) { core->gpu.peekFrame(tempBuffer); g_lastFrame = tempBuffer; g_lastFrameIsTex = false; }
+            hFbTop  = fnv1a64(g_lastFrame, scrPixels * sizeof(uint32_t));
+            hFbBot  = fnv1a64(g_lastFrame + scrPixels, scrPixels * sizeof(uint32_t));
+            hFbAll  = fnv1a64(g_lastFrame, scrPixels * 2 * sizeof(uint32_t));
+        }
 
 #if NOODS_BENCH_HW
         if (FILE* f = fopen("sd:/noods-wii/bench.txt", "ab")) {
@@ -1026,7 +1034,7 @@ struct NoodsTestHarness {
             dumpCpuLine(f, "ARM7", core->interpreter[1]);
 #if NOODS_G2_SCRIPTED_INPUT
 #if !NOODS_BENCH_HW
-            dumpFbAtFrame(currentFrame);
+            if (!noCkptHash) dumpFbAtFrame(currentFrame);
 #endif
             fprintf(f, "SCRIPT_INPUT frame=%u key=%04X ext=%04X right=%u:%u,%u:%u,%u:%u start=%u:%u,%u:%u up=%u:%u,%u:%u\n",
                     currentFrame, core->input.readKeyInput(), core->input.readExtKeyIn(),
@@ -1035,19 +1043,26 @@ struct NoodsTestHarness {
                     inputStart2From, inputStart2To, inputUpFrom, inputUpTo,
                     inputUp2From, inputUp2To);
 #endif
-            fprintf(f, "MEM_HASH ram=%016llX wram=%016llX itcm=%016llX dtcm=%016llX wram7=%016llX pal=%016llX vram=%016llX oam=%016llX total=%016llX\n",
-                    (unsigned long long)hRam, (unsigned long long)hWram,
-                    (unsigned long long)hItcm, (unsigned long long)hDtcm,
-                    (unsigned long long)hWram7, (unsigned long long)hPal,
-                    (unsigned long long)hVram, (unsigned long long)hOam,
-                    (unsigned long long)hTotalMem);
-            fprintf(f, "FB_HASH top=%016llX bottom=%016llX combined=%016llX\n",
-                    (unsigned long long)hFbTop, (unsigned long long)hFbBot, (unsigned long long)hFbAll);
+            if (!noCkptHash) {
+                fprintf(f, "MEM_HASH ram=%016llX wram=%016llX itcm=%016llX dtcm=%016llX wram7=%016llX pal=%016llX vram=%016llX oam=%016llX total=%016llX\n",
+                        (unsigned long long)hRam, (unsigned long long)hWram,
+                        (unsigned long long)hItcm, (unsigned long long)hDtcm,
+                        (unsigned long long)hWram7, (unsigned long long)hPal,
+                        (unsigned long long)hVram, (unsigned long long)hOam,
+                        (unsigned long long)hTotalMem);
+                fprintf(f, "FB_HASH top=%016llX bottom=%016llX combined=%016llX\n",
+                        (unsigned long long)hFbTop, (unsigned long long)hFbBot, (unsigned long long)hFbAll);
+            } else {
+                fprintf(f, "FB_HASH skipped=1\n");
+            }
             fprintf(f, "TEST_SETTINGS fps_limiter=%d frameskip=%d\n", Settings::fpsLimiter, Settings::frameskip);
             { extern uint32_t g_gbaAffineStats[3]; fprintf(f, "GBA_AFFINE_VERIFY lines=%u mismatches=%u bypassed_lines=%u\n", g_gbaAffineStats[0], g_gbaAffineStats[1], g_gbaAffineStats[2]); }
             { extern uint32_t g_dsObjStats[8]; fprintf(f, "DS_OBJ four=%u eight=%u affine=%u window=%u passes=%u wrong=%u ext=%u reserved=%u\n", g_dsObjStats[0],g_dsObjStats[1],g_dsObjStats[2],g_dsObjStats[3],g_dsObjStats[4],g_dsObjStats[5],g_dsObjStats[6],g_dsObjStats[7]); }
             { extern uint32_t g_soloTextStats[6]; fprintf(f, "SOLO_TEXT calls=%u four=%u eight=%u raw=%u wrong_pixels=%u wrong_raw=%u\n",
                 g_soloTextStats[0], g_soloTextStats[1], g_soloTextStats[2], g_soloTextStats[3], g_soloTextStats[4], g_soloTextStats[5]); }
+#if NOODS_OBJ_CACHE_VERIFY
+            { extern uint32_t g_objCacheVerifyStats[4]; fprintf(f, "OBJ_CACHE_VERIFY d3d_hits=%u d3d_mismatch=%u m5_hits=%u m5_mismatch=%u\n", g_objCacheVerifyStats[0], g_objCacheVerifyStats[1], g_objCacheVerifyStats[2], g_objCacheVerifyStats[3]); }
+#endif
 #if NOODS_GX_NORMAL_VERIFY
             { extern uint32_t g_gxNormalMathStats[4]; fprintf(f, "GX_NORMAL_MATH eligible=%u fallback=%u checked=%u mismatch=%u\n", g_gxNormalMathStats[0], g_gxNormalMathStats[1], g_gxNormalMathStats[2], g_gxNormalMathStats[3]); }
 #endif
@@ -1220,6 +1235,7 @@ uint32_t NoodsTestHarness::g_touchTo[4] = {};
 uint32_t NoodsTestHarness::maxFrames = 0;
 std::vector<uint32_t> NoodsTestHarness::checkpoints;
 uint32_t NoodsTestHarness::poolLimitWords = 0;
+bool NoodsTestHarness::noCkptHash = false;
 #if NOODS_G2_SCRIPTED_INPUT
 uint32_t NoodsTestHarness::inputAFrom = 0, NoodsTestHarness::inputATo = 0;
 uint32_t NoodsTestHarness::inputA2From = 0, NoodsTestHarness::inputA2To = 0;
