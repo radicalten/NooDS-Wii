@@ -280,6 +280,28 @@ private:
         }
     };
     EntryFifo fifo;
+    struct RawFifo {
+        uint32_t *buf = nullptr;
+        uint32_t cap = 0, head = 0, wordCount = 0;
+        uint32_t entryCount = 0;
+        uint32_t decCmds = 0;
+        ~RawFifo() { delete[] buf; }
+        void clear() { head = wordCount = entryCount = decCmds = 0; }
+        void ensureExtra(uint32_t extra) {
+            if (wordCount + extra <= cap) return;
+            uint32_t ncap = cap ? cap * 2u : 4096u;
+            while (wordCount + extra > ncap) ncap *= 2u;
+            uint32_t *nb = new uint32_t[ncap];
+            const uint32_t mask = cap ? (cap - 1u) : 0u;
+            for (uint32_t i = 0; i < wordCount; ++i)
+                nb[i] = buf[(head + i) & mask];
+            delete[] buf;
+            buf = nb;
+            cap = ncap;
+            head = 0;
+        }
+    };
+    RawFifo rawFifo;
     uint32_t pipeSize = 0;
     uint32_t testQueue = 0;
     uint32_t matrixQueue = 0;
@@ -445,6 +467,11 @@ private:
     void vecTestCmd(uint32_t param);
 
     void addEntry(Entry entry);
+    void runRawCommands();
+    __attribute__((noinline)) bool runRawMultiCmd(uint8_t cmd);
+    __attribute__((noinline)) bool runRawTailStep();
+    bool hasReadyRawCommand();
+    __attribute__((noinline)) void flushRawToEntry();
 };
 
 /*

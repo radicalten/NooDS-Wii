@@ -239,6 +239,7 @@ void Gpu3D::saveState(FILE *file) {
     fwrite(&gxFifoCount, sizeof(gxFifoCount), 1, file);
 
     // Parse the FIFO and save its entries
+    flushRawToEntry();
     uint32_t count = fifo.size();
     fwrite(&count, sizeof(count), 1, file);
     for (uint32_t i = 0; i < count; i++)
@@ -314,6 +315,7 @@ void Gpu3D::loadState(FILE *file) {
 
     // Reset the FIFO and refill it with loaded entries
     fifo.clear();
+    rawFifo.clear();
     uint32_t count;
     Entry entry(0, 0);
     fread(&count, sizeof(count), 1, file);
@@ -494,9 +496,429 @@ bool Gpu3D::clipPolygonWithMask(Vertex *unclipped, Vertex *clipped, uint8_t *siz
     return clip;
 }
 
+
+
+bool Gpu3D::hasReadyRawCommand() {
+    if (rawFifo.entryCount == 0) return false;
+    if (rawFifo.decCmds == 0) {
+        const uint32_t *const rBuf = rawFifo.buf;
+        const uint32_t rMask = rawFifo.cap - 1u;
+        while (rawFifo.wordCount > 0) {
+            const uint32_t w = rBuf[rawFifo.head];
+            rawFifo.head = (rawFifo.head + 1u) & rMask;
+            rawFifo.wordCount--;
+            if (w != 0) {
+                rawFifo.decCmds = w;
+                break;
+            }
+        }
+        if (rawFifo.decCmds == 0) return false;
+    }
+    return rawFifo.entryCount >= paramCounts[(uint8_t)rawFifo.decCmds];
+}
+
+void Gpu3D::flushRawToEntry() {
+    if (rawFifo.wordCount == 0 && rawFifo.decCmds == 0) {
+        rawFifo.entryCount = 0;
+        return;
+    }
+    fifo.ensureExtra(rawFifo.entryCount);
+    const uint32_t *const rBuf = rawFifo.buf;
+    const uint32_t rMask = rawFifo.cap - 1u;
+    uint32_t rHead = rawFifo.head;
+    uint32_t rWords = rawFifo.wordCount;
+    uint32_t dec = rawFifo.decCmds;
+    uint8_t decCnt = 0;
+
+    while (dec != 0 && paramCounts[dec & 0xFF] == 0) {
+        fifo.push_back(Entry((uint8_t)dec, 0));
+        dec >>= 8;
+    }
+
+    while (rWords > 0) {
+        const uint32_t value = rBuf[rHead];
+        rHead = (rHead + 1u) & rMask;
+        rWords--;
+        if (dec == 0) {
+            dec = value;
+            while (dec != 0 && paramCounts[dec & 0xFF] == 0) {
+                fifo.push_back(Entry((uint8_t)dec, 0));
+                dec >>= 8;
+            }
+        } else {
+            const uint8_t cmd = (uint8_t)dec;
+            fifo.push_back(Entry(cmd, value));
+            decCnt++;
+            if (decCnt == paramCounts[cmd]) {
+                dec >>= 8;
+                decCnt = 0;
+                while (dec != 0 && paramCounts[dec & 0xFF] == 0) {
+                    fifo.push_back(Entry((uint8_t)dec, 0));
+                    dec >>= 8;
+                }
+            }
+        }
+    }
+    rawFifo.clear();
+}
+
+__attribute__((noinline))
+bool Gpu3D::runRawMultiCmd(uint8_t cmd) {
+    const uint32_t n = paramCounts[cmd];
+    if (__builtin_expect(rawFifo.wordCount < n, 0)) return false;
+    uint32_t params[32];
+    const uint32_t *const rBuf = rawFifo.buf;
+    const uint32_t rCap = rawFifo.cap;
+    const uint32_t rMask = rCap - 1u;
+    uint32_t rHead = rawFifo.head;
+    if (__builtin_expect(rHead + n <= rCap, 1)) {
+        for (uint32_t k = 0; k < n; ++k) params[k] = rBuf[rHead + k];
+        rHead = (rHead + n) & rMask;
+    } else {
+        for (uint32_t k = 0; k < n; ++k) {
+            params[k] = rBuf[rHead];
+            rHead = (rHead + 1u) & rMask;
+        }
+    }
+    rawFifo.head = rHead;
+    rawFifo.wordCount -= n;
+    rawFifo.entryCount -= n;
+    rawFifo.decCmds >>= 8;
+
+    switch (cmd) {
+        case 0x16: mtxLoad44Cmd(params); break;
+        case 0x17: mtxLoad43Cmd(params); break;
+        case 0x18: mtxMult44Cmd(params); break;
+        case 0x19: mtxMult43Cmd(params); break;
+        case 0x1A: mtxMult33Cmd(params); break;
+        case 0x1B: mtxScaleCmd(params); break;
+        case 0x1C: mtxTransCmd(params); break;
+        case 0x34: shininessCmd(params); break;
+        case 0x70: boxTestCmd(params); break;
+        case 0x71: posTestCmd(params); break;
+        default: break;
+    }
+    return true;
+}
+
+__attribute__((noinline))
+bool Gpu3D::runRawTailStep() {
+    const uint32_t *const rBuf = rawFifo.buf;
+    const uint32_t rMask = rawFifo.cap - 1u;
+    while (rawFifo.decCmds == 0) {
+        if (__builtin_expect(rawFifo.wordCount == 0, 0)) return false;
+        rawFifo.decCmds = rBuf[rawFifo.head];
+        rawFifo.head = (rawFifo.head + 1u) & rMask;
+        rawFifo.wordCount--;
+    }
+    const uint8_t cmd = (uint8_t)rawFifo.decCmds;
+    const uint32_t need = paramCounts[cmd];
+    if (need > 2u)
+        return runRawMultiCmd(cmd);
+    if (__builtin_expect(rawFifo.wordCount < need, 0)) return false;
+    uint32_t p0 = 0, p1 = 0;
+    if (need >= 1u) {
+        p0 = rBuf[rawFifo.head];
+        rawFifo.head = (rawFifo.head + 1u) & rMask;
+        rawFifo.wordCount--;
+    }
+    if (need == 2u) {
+        p1 = rBuf[rawFifo.head];
+        rawFifo.head = (rawFifo.head + 1u) & rMask;
+        rawFifo.wordCount--;
+    }
+    rawFifo.entryCount -= (need ? need : 1u);
+    rawFifo.decCmds >>= 8;
+
+    switch (cmd) {
+        case 0x10: matrixMode = p0 & 3u; break;
+        case 0x11: mtxPushCmd(); break;
+        case 0x12: mtxPopCmd(p0); break;
+        case 0x13: mtxStoreCmd(p0); break;
+        case 0x14: mtxRestoreCmd(p0); break;
+        case 0x15: mtxIdentityCmd(); break;
+        case 0x20:
+            savedVertex.color = rgb5ToRgb6((uint16_t)p0);
+#if NOODS_GX_HW_TNL
+            hwCurRgb8 = rgb5ToRgb8Fast(p0);
+            hwCurRgba = hwCurRgb8 | (uint32_t)hwBatchAlpha8;
+#endif
+            break;
+        case 0x21: normalCmd(p0); break;
+        case 0x22:
+            if (__builtin_expect(textureCoordMode != 1, 1)) {
+                s = savedVertex.s = (int16_t)(p0);
+                t = savedVertex.t = (int16_t)(p0 >> 16);
+#if NOODS_GX_HW_TNL
+                hwCurST = (p0 << 16) | (p0 >> 16);
+#endif
+            } else {
+                texCoordCmd(p0);
+            }
+            break;
+        case 0x23:
+            savedVertex.x = (int16_t)(p0); savedVertex.y = (int16_t)(p0 >> 16); savedVertex.z = (int16_t)(p1);
+            goto do_tail_vtx;
+        case 0x24:
+            savedVertex.x = ((int32_t)(p0 << 22) >> 22) << 6;
+            savedVertex.y = ((int32_t)(p0 << 12) >> 22) << 6;
+            savedVertex.z = ((int32_t)(p0 << 2) >> 22) << 6;
+            goto do_tail_vtx;
+        case 0x25: savedVertex.x = (int16_t)(p0); savedVertex.y = (int16_t)(p0 >> 16); goto do_tail_vtx;
+        case 0x26: savedVertex.x = (int16_t)(p0); savedVertex.z = (int16_t)(p0 >> 16); goto do_tail_vtx;
+        case 0x27: savedVertex.y = (int16_t)(p0); savedVertex.z = (int16_t)(p0 >> 16); goto do_tail_vtx;
+        case 0x28:
+            savedVertex.x += (int32_t)(p0 << 22) >> 22;
+            savedVertex.y += (int32_t)(p0 << 12) >> 22;
+            savedVertex.z += (int32_t)(p0 << 2) >> 22;
+            goto do_tail_vtx;
+        case 0x29: polygonAttr = p0; break;
+        case 0x2A: texImageParamCmd(p0); break;
+        case 0x2B: savedPolygon.paletteAddr = p0 & 0x00001FFFu; break;
+        case 0x30: difAmbCmd(p0); break;
+        case 0x31: speEmiCmd(p0); break;
+        case 0x32: lightVectorCmd(p0); break;
+        case 0x33: lightColorCmd(p0); break;
+        case 0x40: beginVtxsCmd(p0); break;
+        case 0x41: break;
+        case 0x50: swapBuffersCmd(p0); break;
+        case 0x60: viewportCmd(p0); break;
+        case 0x72: vecTestCmd(p0); break;
+        default: LOG_CRIT("Unknown GXFIFO command: 0x%X\n", cmd); break;
+    }
+    return true;
+do_tail_vtx:
+#if NOODS_GX_HW_TNL
+    if (__builtin_expect(hwFastVtx && hwVertCountIn < HW_MAX_VERTS, 1)) {
+        uint32_t *w = reinterpret_cast<uint32_t*>(&hwVertsIn[hwVertCountIn++]);
+        w[0] = ((uint32_t)(uint16_t)savedVertex.x << 16) | (uint16_t)savedVertex.y;
+        w[1] = ((uint32_t)(uint16_t)savedVertex.z << 16) | hwPosCur;
+        w[2] = hwCurST;
+        w[3] = hwCurRgba;
+        hwCurBatch->vertCount++;
+    } else
+#endif
+    addVertex();
+    return true;
+}
+
+void Gpu3D::runRawCommands() {
+    uint32_t cycles = 0;
+    const uint32_t *const rBuf = rawFifo.buf;
+    const uint32_t rCap = rawFifo.cap;
+    const uint32_t rMask = rCap - 1u;
+    uint32_t rHead = rawFifo.head;
+    uint32_t rWords = rawFifo.wordCount;
+    uint32_t fCount = rawFifo.entryCount;
+    const uint32_t fCountStart = fCount;
+    uint32_t dec = rawFifo.decCmds;
+
+    while (cycles < GPU3D_BATCH && fCount > 0) {
+        const uint32_t contig = (rHead + rWords <= rCap) ? rWords : (rCap - rHead);
+        if (__builtin_expect(contig >= 4u, 1)) {
+            const uint32_t *const rStart = rBuf + rHead;
+            const uint32_t *rPtr = rStart;
+            const uint32_t *const rSafeEnd = rStart + (contig - 4u);
+            while (cycles < GPU3D_BATCH && fCount > 0 && rPtr <= rSafeEnd) {
+                if (dec == 0) {
+                    dec = *rPtr++;
+                    if (__builtin_expect(dec == 0, 0)) continue;
+                }
+                const uint8_t cmd = (uint8_t)dec;
+                switch (cmd) {
+                    case 0x22: {
+                        const uint32_t p0 = *rPtr++;
+                        fCount--; dec >>= 8;
+                        if (__builtin_expect(textureCoordMode != 1, 1)) {
+                            s = savedVertex.s = (int16_t)(p0);
+                            t = savedVertex.t = (int16_t)(p0 >> 16);
+#if NOODS_GX_HW_TNL
+                            hwCurST = (p0 << 16) | (p0 >> 16);
+#endif
+                        } else {
+                            texCoordCmd(p0);
+                        }
+                        break;
+                    }
+                    case 0x21: {
+                        const uint32_t p0 = *rPtr++;
+                        fCount--; dec >>= 8;
+                        normalCmd(p0);
+                        break;
+                    }
+                    case 0x23: {
+                        const uint32_t p0 = *rPtr++;
+                        const uint32_t p1 = *rPtr++;
+                        fCount -= 2u; dec >>= 8;
+                        savedVertex.x = (int16_t)(p0);
+                        savedVertex.y = (int16_t)(p0 >> 16);
+                        savedVertex.z = (int16_t)(p1);
+                        goto do_fast_vtx;
+                    }
+                    case 0x28: {
+                        const uint32_t p0 = *rPtr++;
+                        fCount--; dec >>= 8;
+                        savedVertex.x += (int32_t)(p0 << 22) >> 22;
+                        savedVertex.y += (int32_t)(p0 << 12) >> 22;
+                        savedVertex.z += (int32_t)(p0 << 2) >> 22;
+                        goto do_fast_vtx;
+                    }
+                    case 0x25: {
+                        const uint32_t p0 = *rPtr++;
+                        fCount--; dec >>= 8;
+                        savedVertex.x = (int16_t)(p0);
+                        savedVertex.y = (int16_t)(p0 >> 16);
+                        goto do_fast_vtx;
+                    }
+                    case 0x26: {
+                        const uint32_t p0 = *rPtr++;
+                        fCount--; dec >>= 8;
+                        savedVertex.x = (int16_t)(p0);
+                        savedVertex.z = (int16_t)(p0 >> 16);
+                        goto do_fast_vtx;
+                    }
+                    case 0x27: {
+                        const uint32_t p0 = *rPtr++;
+                        fCount--; dec >>= 8;
+                        savedVertex.y = (int16_t)(p0);
+                        savedVertex.z = (int16_t)(p0 >> 16);
+                        goto do_fast_vtx;
+                    }
+                    case 0x24: {
+                        const uint32_t p0 = *rPtr++;
+                        fCount--; dec >>= 8;
+                        savedVertex.x = ((int32_t)(p0 << 22) >> 22) << 6;
+                        savedVertex.y = ((int32_t)(p0 << 12) >> 22) << 6;
+                        savedVertex.z = ((int32_t)(p0 << 2) >> 22) << 6;
+                        goto do_fast_vtx;
+                    }
+                    case 0x20: {
+                        const uint32_t p0 = *rPtr++;
+                        fCount--; dec >>= 8;
+                        savedVertex.color = rgb5ToRgb6((uint16_t)p0);
+#if NOODS_GX_HW_TNL
+                        hwCurRgb8 = rgb5ToRgb8Fast(p0);
+                        hwCurRgba = hwCurRgb8 | (uint32_t)hwBatchAlpha8;
+#endif
+                        break;
+                    }
+                    case 0x40: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; beginVtxsCmd(p0); break; }
+                    case 0x41: fCount--; dec >>= 8; break;
+                    case 0x10: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; matrixMode = p0 & 3u; break; }
+                    case 0x11: fCount--; dec >>= 8; mtxPushCmd(); break;
+                    case 0x12: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; mtxPopCmd(p0); break; }
+                    case 0x13: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; mtxStoreCmd(p0); break; }
+                    case 0x14: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; mtxRestoreCmd(p0); break; }
+                    case 0x15: fCount--; dec >>= 8; mtxIdentityCmd(); break;
+                    case 0x29: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; polygonAttr = p0; break; }
+                    case 0x2A: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; texImageParamCmd(p0); break; }
+                    case 0x2B: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; savedPolygon.paletteAddr = p0 & 0x00001FFFu; break; }
+                    case 0x30: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; difAmbCmd(p0); break; }
+                    case 0x31: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; speEmiCmd(p0); break; }
+                    case 0x32: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; lightVectorCmd(p0); break; }
+                    case 0x33: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; lightColorCmd(p0); break; }
+                    case 0x50: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; swapBuffersCmd(p0); break; }
+                    case 0x60: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; viewportCmd(p0); break; }
+                    case 0x72: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; vecTestCmd(p0); break; }
+                    case 0x16: case 0x17: case 0x18: case 0x19: case 0x1A: case 0x1B: case 0x1C:
+                    case 0x34: case 0x70: case 0x71: {
+                        const uint32_t used = (uint32_t)(rPtr - rStart);
+                        rawFifo.head = (rHead + used) & rMask;
+                        rawFifo.wordCount = rWords - used;
+                        rawFifo.entryCount = fCount;
+                        rawFifo.decCmds = dec;
+                        const bool ok = runRawMultiCmd(cmd);
+                        rHead = rawFifo.head;
+                        rWords = rawFifo.wordCount;
+                        fCount = rawFifo.entryCount;
+                        dec = rawFifo.decCmds;
+                        if (!ok) goto stop_raw_batch;
+                        cycles += 2;
+                        goto next_raw_segment;
+                    }
+                    default:
+                        fCount--; dec >>= 8;
+                        LOG_CRIT("Unknown GXFIFO command: 0x%X\n", cmd);
+                        break;
+                }
+                cycles += 2;
+                continue;
+            do_fast_vtx:
+#if NOODS_GX_HW_TNL
+                if (__builtin_expect(hwFastVtx && hwVertCountIn < HW_MAX_VERTS, 1)) {
+                    uint32_t *w = reinterpret_cast<uint32_t*>(&hwVertsIn[hwVertCountIn++]);
+                    w[0] = ((uint32_t)(uint16_t)savedVertex.x << 16) | (uint16_t)savedVertex.y;
+                    w[1] = ((uint32_t)(uint16_t)savedVertex.z << 16) | hwPosCur;
+                    w[2] = hwCurST;
+                    w[3] = hwCurRgba;
+                    hwCurBatch->vertCount++;
+                } else
+#endif
+                addVertex();
+                cycles += 2;
+            }
+            const uint32_t used = (uint32_t)(rPtr - rStart);
+            rHead = (rHead + used) & rMask;
+            rWords -= used;
+            if (cycles >= GPU3D_BATCH || fCount == 0) break;
+        }
+
+        // Cold tail / wrap step
+        {
+            rawFifo.head = rHead;
+            rawFifo.wordCount = rWords;
+            rawFifo.entryCount = fCount;
+            rawFifo.decCmds = dec;
+            const bool ok = runRawTailStep();
+            rHead = rawFifo.head;
+            rWords = rawFifo.wordCount;
+            fCount = rawFifo.entryCount;
+            dec = rawFifo.decCmds;
+            if (!ok) goto stop_raw_batch;
+            cycles += 2;
+        }
+    next_raw_segment:
+        ;
+    }
+stop_raw_batch:
+    rawFifo.head = rHead;
+    rawFifo.wordCount = rWords;
+    rawFifo.entryCount = fCount;
+    rawFifo.decCmds = dec;
+
+    uint32_t pSize = 4u - ((pipeSize + (fCountStart - fCount)) & 1u);
+    if (pSize > fCount) pSize = fCount;
+    pipeSize = pSize;
+
+    const uint32_t fifoEntries = fCount - pSize;
+    gxStat = (gxStat & ~0x01FF0000u) | (fifoEntries << 16);
+    if (fifoEntries == 0) gxStat |= BIT(26);
+    if (fCount == 0) gxStat &= ~BIT(27);
+
+    if (fifoEntries < 128u && !(gxStat & BIT(25))) {
+        gxStat |= BIT(25);
+        core->dma[0].trigger(7);
+    }
+
+    checkGxFifoIrq();
+
+    if (fifoEntries <= 256u)
+        core->interpreter[0].unhalt(1);
+
+    if (state != GX_HALTED) {
+        if (hasReadyRawCommand())
+            core->schedule(GPU3D_COMMANDS, cycles);
+        else
+            state = GX_IDLE;
+    }
+}
+
 void Gpu3D::runCommands() {
-    // Wait until a command has all its parameters ready before running
-    if (__builtin_expect(fifo.empty(), 0)) {
+    if (__builtin_expect(fifo.empty(), 1)) {
+        if (__builtin_expect(rawFifo.entryCount > 0, 1)) {
+            runRawCommands();
+            return;
+        }
         state = GX_IDLE;
         return;
     }
@@ -1151,7 +1573,7 @@ void Gpu3D::swapBuffers() {
         processCount = 0;
         resetHwTnlFrame();
         core->gpu.invalidate3D();
-        if (!fifo.empty() && fifo.size() >= paramCounts[fifo.front().command]) {
+        if ((!fifo.empty() && fifo.size() >= paramCounts[fifo.front().command]) || (fifo.empty() && hasReadyRawCommand())) {
             core->schedule(GPU3D_COMMANDS, 2);
             state = GX_RUNNING;
         } else {
@@ -1222,7 +1644,7 @@ void Gpu3D::swapBuffers() {
     core->gpu.invalidate3D();
 
     // Unhalt the GXFIFO, and start executing commands if one is ready
-    if (!fifo.empty() && fifo.size() >= paramCounts[fifo.front().command]) {
+    if ((!fifo.empty() && fifo.size() >= paramCounts[fifo.front().command]) || (fifo.empty() && hasReadyRawCommand())) {
         core->schedule(GPU3D_COMMANDS, 2);
         state = GX_RUNNING;
     }
@@ -2687,6 +3109,8 @@ void Gpu3D::vecTestCmd(uint32_t param) {
 }
 
 void Gpu3D::addEntry(Entry entry) {
+    if (__builtin_expect(rawFifo.wordCount != 0 || rawFifo.decCmds != 0, 0))
+        flushRawToEntry();
     if (fifo.size() - pipeSize == 0 && pipeSize < 4) {
         // Move data directly into the pipe if the FIFO is empty and the pipe isn't full
         fifo.push_back(entry);
@@ -2738,6 +3162,8 @@ void Gpu3D::addEntry(Entry entry) {
 }
 
 void Gpu3D::writeGxFifo(uint32_t mask, uint32_t value) {
+    if (__builtin_expect(rawFifo.wordCount != 0 || rawFifo.decCmds != 0, 0))
+        flushRawToEntry();
     if (gxFifo == 0) {
         // Read new packed commands
         gxFifo = value & mask;
@@ -2766,6 +3192,194 @@ void Gpu3D::writeGxFifo(uint32_t mask, uint32_t value) {
 void Gpu3D::writeGxFifoBulk(const uint8_t *src, uint32_t wordCount) {
     if (!wordCount) return;
 
+    const bool aligned = (((uintptr_t)src & 3u) == 0u);
+    if (__builtin_expect(fifo.empty() && aligned, 1)) {
+        rawFifo.ensureExtra(wordCount);
+        const uint32_t rCap = rawFifo.cap;
+        const uint32_t rMask = rCap - 1u;
+        const uint32_t rTail = (rawFifo.head + rawFifo.wordCount) & rMask;
+        const uint32_t first = (rTail + wordCount <= rCap) ? wordCount : (rCap - rTail);
+        const uint32_t *const src32 = (const uint32_t *)src;
+
+        auto copySwap = [](uint32_t *dst, const uint32_t *s, uint32_t n) __attribute__((always_inline)) {
+            uint32_t k = 0;
+            for (; k + 4u <= n; k += 4u) {
+#ifdef ENDIAN_BIG
+                dst[k + 0] = __builtin_bswap32(s[k + 0]);
+                dst[k + 1] = __builtin_bswap32(s[k + 1]);
+                dst[k + 2] = __builtin_bswap32(s[k + 2]);
+                dst[k + 3] = __builtin_bswap32(s[k + 3]);
+#else
+                dst[k + 0] = s[k + 0];
+                dst[k + 1] = s[k + 1];
+                dst[k + 2] = s[k + 2];
+                dst[k + 3] = s[k + 3];
+#endif
+            }
+            for (; k < n; ++k) {
+#ifdef ENDIAN_BIG
+                dst[k] = __builtin_bswap32(s[k]);
+#else
+                dst[k] = s[k];
+#endif
+            }
+        };
+
+        copySwap(rawFifo.buf + rTail, src32, first);
+        if (__builtin_expect(first < wordCount, 0))
+            copySwap(rawFifo.buf, src32 + first, wordCount - first);
+        rawFifo.wordCount += wordCount;
+
+        // Valid non-queue commands (excludes 0x00 NOP, 0x11/0x12 mtxQueue, 0x70-0x72 testQueue)
+        static const uint8_t kFastOk[256] = {
+            0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x00..0x0F
+            1,0,0,1,1,1,1,1,1,1,1,1,1,0,0,0, // 0x10..0x1F
+            1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0, // 0x20..0x2F
+            1,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0, // 0x30..0x3F
+            1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x40..0x4F
+            1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x50..0x5F
+            1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x60..0x6F
+            0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x70..0x7F
+        };
+        static const uint8_t kEntryAdd[256] = {
+            0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1, // 0x00..0x0F
+            1,1,1,1,1,1,16,12,16,12,9,3,3,1,1,1, // 0x10..0x1F
+            1,1,1,2,1,1,1,1,1,1,1,1,1,1,1,1, // 0x20..0x2F
+            1,1,1,1,32,1,1,1,1,1,1,1,1,1,1,1, // 0x30..0x3F
+            1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1, // 0x40..0x4F
+            1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1, // 0x50..0x5F
+            1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1, // 0x60..0x6F
+            3,2,1,1,1,1,1,1,1,1,1,1,1,1,1,1, // 0x70..0x7F
+        };
+
+        uint32_t gf = gxFifo;
+        uint8_t gfCnt = gxFifoCount;
+        uint32_t mQueue = matrixQueue;
+        uint32_t tQueue = testQueue;
+        uint32_t addedEntries = 0;
+        uint32_t i = 0;
+
+        auto readHostWord = [&](uint32_t idx) __attribute__((always_inline)) -> uint32_t {
+            if (__builtin_expect(first == wordCount, 1))
+                return rawFifo.buf[rTail + idx];
+            return rawFifo.buf[(rTail + idx) & rMask];
+        };
+
+        auto drainZeroParams = [&]() __attribute__((always_inline)) {
+            while (gf != 0 && paramCounts[gf & 0xFF] == 0) {
+                const uint8_t zc = (uint8_t)gf;
+                addedEntries++;
+                if (__builtin_expect((uint32_t)(zc - 0x11u) <= 1u, 0)) mQueue++;
+                else if (__builtin_expect((uint32_t)(zc - 0x70u) <= 2u, 0)) tQueue++;
+                gf >>= 8;
+            }
+        };
+
+        // Finish any command carried over from the previous DMA burst
+        while (i < wordCount && gf != 0) {
+            const uint8_t cmd = (uint8_t)gf;
+            const uint8_t need = paramCounts[cmd];
+            const uint32_t rem = (uint32_t)(need - gfCnt);
+            const uint32_t avail = wordCount - i;
+            const uint32_t take = (avail < rem) ? avail : rem;
+            addedEntries += take;
+            if (__builtin_expect((uint32_t)(cmd - 0x11u) <= 1u, 0)) mQueue += take;
+            else if (__builtin_expect((uint32_t)(cmd - 0x70u) <= 2u, 0)) tQueue += take;
+            i += take;
+            gfCnt += (uint8_t)take;
+            if (gfCnt == need) {
+                gf >>= 8;
+                gfCnt = 0;
+                drainZeroParams();
+            }
+        }
+
+        // O(headers) scan: handles all 4-packed non-queue commands (including VTX_16 & END_VTXS)
+        while (i < wordCount) {
+            const uint32_t hdr = readHostWord(i++);
+            const uint8_t c0 = (uint8_t)hdr;
+            const uint8_t c1 = (uint8_t)(hdr >> 8);
+            const uint8_t c2 = (uint8_t)(hdr >> 16);
+            const uint8_t c3 = (uint8_t)(hdr >> 24);
+            if (__builtin_expect((kFastOk[c0] & kFastOk[c1] & kFastOk[c2] & kFastOk[c3]), 1)) {
+                const uint32_t pw = (uint32_t)paramCounts[c0] + paramCounts[c1] + paramCounts[c2] + paramCounts[c3];
+                if (__builtin_expect(i + pw <= wordCount, 1)) {
+                    addedEntries += (uint32_t)kEntryAdd[c0] + kEntryAdd[c1] + kEntryAdd[c2] + kEntryAdd[c3];
+                    i += pw;
+                    continue;
+                }
+            }
+            gf = hdr;
+            drainZeroParams();
+            while (i < wordCount && gf != 0) {
+                const uint8_t cmd = (uint8_t)gf;
+                const uint8_t need = paramCounts[cmd];
+                const uint32_t avail = wordCount - i;
+                const uint32_t take = (avail < need) ? avail : need;
+                addedEntries += take;
+                if (__builtin_expect((uint32_t)(cmd - 0x11u) <= 1u, 0)) mQueue += take;
+                else if (__builtin_expect((uint32_t)(cmd - 0x70u) <= 2u, 0)) tQueue += take;
+                i += take;
+                if (take < need) {
+                    gfCnt = (uint8_t)take;
+                    break;
+                }
+                gf >>= 8;
+                drainZeroParams();
+            }
+        }
+
+        gxFifo = gf;
+        gxFifoCount = gfCnt;
+        if (mQueue != matrixQueue) {
+            matrixQueue = mQueue;
+            gxStat |= BIT(14);
+        }
+        if (tQueue != testQueue) {
+            testQueue = tQueue;
+            gxStat |= BIT(0);
+        }
+
+        if (addedEntries > 0) {
+            uint32_t pSize = pipeSize;
+            const uint32_t fCountBefore = rawFifo.entryCount;
+            bool pushedPipe = false;
+            bool pushedFifo = false;
+            if (fCountBefore == pSize && pSize < 4u) {
+                const uint32_t pipeRoom = 4u - pSize;
+                const uint32_t toPipe = (addedEntries < pipeRoom) ? addedEntries : pipeRoom;
+                pSize += toPipe;
+                pushedPipe = (toPipe > 0);
+                pushedFifo = (addedEntries > toPipe);
+            } else {
+                pushedFifo = true;
+            }
+            const uint32_t fCount = fCountBefore + addedEntries;
+            rawFifo.entryCount = fCount;
+            pipeSize = pSize;
+            if (pushedPipe)
+                gxStat |= BIT(27);
+            if (pushedFifo) {
+                const uint32_t fifoEntries = fCount - pSize;
+                gxStat = (gxStat & ~0x01FF0000u) | (fifoEntries << 16);
+                gxStat &= ~BIT(26);
+                if (fifoEntries >= 128u)
+                    gxStat &= ~BIT(25);
+                if (fifoEntries >= 257u)
+                    core->interpreter[0].halt(1);
+            }
+            if (state == GX_IDLE && hasReadyRawCommand()) {
+                core->schedule(GPU3D_COMMANDS, GPU3D_IDLE_DELAY);
+                state = GX_RUNNING;
+            }
+        }
+        return;
+    }
+
+    // Fallback when EntryFifo already has entries or unaligned source
+    if (__builtin_expect(rawFifo.wordCount != 0 || rawFifo.decCmds != 0, 0))
+        flushRawToEntry();
+
     // Worst case: every 32-bit word is 4 zero-parameter packed commands.
     fifo.ensureExtra(wordCount * 4u);
 
@@ -2782,7 +3396,6 @@ void Gpu3D::writeGxFifoBulk(const uint8_t *src, uint32_t wordCount) {
     bool pushedPipe = false;
     bool pushedFifo = false;
 
-    const bool aligned = (((uintptr_t)src & 3u) == 0u);
     const uint32_t *const src32 = (const uint32_t *)src;
 
     auto pushEntry = [&](uint8_t cmd, uint32_t param) __attribute__((always_inline)) {
