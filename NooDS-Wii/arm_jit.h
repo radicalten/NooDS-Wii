@@ -530,7 +530,7 @@ public:
     static uint32_t soloBit;      // nonzero while the ARM9 runs alone (ARM7 halted)
     static uint32_t linkMode;     // v1.120: run loop in charge (see emitLinkTry)
     // v1.123: next address of a run of instructions being stepped up to an event (noFitEv)
-    static uint32_t noFitNext[2], noFitEv[2];
+    static uint32_t noFitNext[2], noFitEv[2], noFitStart[2], noFitLen[2];
     static uint32_t linkEvTarget;
     static uint32_t linkLimit;
     static void setSolo(bool solo);

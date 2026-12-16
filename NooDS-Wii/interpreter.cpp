@@ -216,20 +216,24 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
 #endif
     }
 
-    // Same budget rule as tryExecuteBlock: the whole block must end before the next event.
+    // Same budget rule as tryExecuteBlock and linked blocks: stop at linkLimit (sliceEnd) when active.
     const uint32_t pref = e.prefixCycles;
     const uint32_t basePref = pref & 0xFFu;
-    if (__builtin_expect(core->globalCycles + (basePref << shift) >= core->events.frontCycles, 0)) {
+    const uint32_t limit = (!core->gbaMode && linkLimit) ? linkLimit : core->events.frontCycles;
+    if (__builtin_expect(core->globalCycles + (basePref << shift) >= limit, 0)) {
 #if NOODS_STEP_BLOCK
-        // v1.117: the block does not fit before the next event, so the slow path would look
+        // v1.117: the block does not fit before the next event/slice, so the slow path would look
         // the block up again, reject it for the same reason and interpret this one
         // instruction. Do that directly (Thumb on the ARM9 only).
         // v1.118: also for the ARM7 of a DS game (not in GBA mode, which has its own timing).
         if ((cpsr & 0x20u) && (!arm7 || !core->gbaMode)) {
             cpu->registersUsr[15] = r15 + 2u;
             cpu->pcData = pd + 2;
-            noFitNext[arm7 ? 1 : 0] = instrPC + 2u; // v1.123
-            noFitEv[arm7 ? 1 : 0] = core->events.frontCycles;
+            const uint32_t cnt = e.instrCount & 0xFFu;
+            noFitNext[arm7 ? 1 : 0] = instrPC + 2u;
+            noFitEv[arm7 ? 1 : 0] = limit;
+            noFitStart[arm7 ? 1 : 0] = instrPC + 2u;
+            noFitLen[arm7 ? 1 : 0] = (cnt > 1u ? (cnt - 1u) : 1u) * 2u;
             DISPATCH_STAT(++g_fdWhy[arm7?1:0][FD_STEP]);
             return stepThumb(cpu, op0);
         }
@@ -237,14 +241,17 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
 #if NOODS_ARM_NOFIT_STEP
         // The ARM condition, mapped fetch and privileged MPU gate above have
         // already succeeded. The slow path would reject this same block at
-        // the same event budget and run exactly one interpreter instruction.
+        // the same event/slice budget and run exactly one interpreter instruction.
         // Preserve that pipeline transition and no-fit chain bookkeeping here.
         // GBA/DSi keep their original timing paths.
         if (!(cpsr & 0x20u) && !core->gbaMode && !core->dsiMode) {
             cpu->registersUsr[15] = r15 + 4u;
             cpu->pcData = pd + 4;
+            const uint32_t cnt = e.instrCount & 0xFFu;
             noFitNext[arm7 ? 1 : 0] = instrPC + 4u;
-            noFitEv[arm7 ? 1 : 0] = core->events.frontCycles;
+            noFitEv[arm7 ? 1 : 0] = limit;
+            noFitStart[arm7 ? 1 : 0] = instrPC + 4u;
+            noFitLen[arm7 ? 1 : 0] = (cnt > 1u ? (cnt - 1u) : 1u) * 4u;
 #if NOODS_JIT_POLL_SKIP
             ++pollEpoch;
 #endif

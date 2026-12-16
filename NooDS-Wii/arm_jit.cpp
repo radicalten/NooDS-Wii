@@ -1239,7 +1239,8 @@ int ArmPpcJit::tryBudgetStep(Interpreter *cpu, uint32_t opcode, bool thumb, bool
     if (rejected) {
         const unsigned idx = cpu->arm7 ? 1u : 0u;
         const uint32_t pc = cpu->registersUsr[15] - (thumb ? 2u : 4u);
-        if (NOODS_NOFIT_CHAIN && pc == noFitNext[idx] && core->events.frontCycles == noFitEv[idx])
+        const uint32_t noFitLimit = (!core->gbaMode && linkLimit) ? linkLimit : core->events.frontCycles;
+        if (NOODS_NOFIT_CHAIN && pc == noFitNext[idx] && noFitLimit == noFitEv[idx])
             noFitNext[idx] = pc + (thumb ? 2u : 4u);
     }
 #endif
@@ -1621,9 +1622,9 @@ int ArmPpcJit::execGxfifoCopyLoop(Interpreter *cpu, uint32_t packedRegs, uint32_
 
         const uint32_t nextCyc = core->globalCycles + iterCycles;
         const uint32_t evTarget = core->events.frontCycles;
-        const uint32_t limit = arm7.halted
-            ? evTarget
-            : (arm7.cycles < evTarget ? arm7.cycles : evTarget);
+        const uint32_t limit = (!core->gbaMode && linkLimit)
+            ? linkLimit
+            : (arm7.halted ? evTarget : (arm7.cycles < evTarget ? arm7.cycles : evTarget));
         if (__builtin_expect(cpu->halted != 0 || nextCyc + basePref >= limit, 0)) {
             return finishTaken();
         }
@@ -3286,7 +3287,26 @@ bool ArmPpcJit::emitNativeThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcode,
 // value it had when the pre-v1.104 block holding this instruction was entered (timers, the
 // divider's busy flag and newly scheduled events are all measured from it).
 static int s_emitTimeShift = 0;
+static bool s_emitInSelfLoop = false;
+static uint32_t *s_selfLoopShiftPatches[16];
+static int s_selfLoopShiftPatchCnt = 0;
+static uint32_t *s_selfLoopCycPatches[16];
+static int s_selfLoopCycPatchCnt = 0;
+static inline void emitLoadTimeShift(uint32_t *&p) {
+    *p++ = JitPpc::li(JitPpc::R11, (int16_t)s_emitTimeShift);
+    if (s_emitInSelfLoop && s_selfLoopShiftPatchCnt < 16) {
+        s_selfLoopShiftPatches[s_selfLoopShiftPatchCnt++] = p;
+        *p++ = JitPpc::mulli(JitPpc::R10, JitPpc::R29, 0);
+        *p++ = JitPpc::add(JitPpc::R11, JitPpc::R11, JitPpc::R10);
+    }
+}
 static int s_emitCheckedExitIdx = -1;
+static uint32_t s_emitExitNextPC = 0;
+static uint32_t s_emitExitInstrPC = 0;
+static uint16_t s_emitExitPrefixCycles = 0;
+static uint8_t  s_emitExitStep = 4;
+static bool     s_emitExitThumb = false;
+static int16_t  s_emitOffR15 = 0, s_emitOffPcDat = 0, s_emitOffPipe0 = 0, s_emitOffPipe1 = 0;
 static uint32_t s_emitGlobalCyclesAddr = 0;
 // v1.121: the slow path of a native load/store used to be emitted inline at every access
 // (22-30 instructions: time shift, R15/pcData save, call, restore). It is now one routine per
@@ -3295,7 +3315,7 @@ static uint32_t s_emitGlobalCyclesAddr = 0;
 //   out: R3 = helper result; R30 = 1 (finish this iteration, then return to the scheduler)
 // The return address and the shift are kept in s_slowSave (helpers never re-enter compiled
 // code, and only the emulation thread runs it); 4(R1) cannot be used, the helper owns it.
-static uint32_t s_slowSave[2];
+static uint32_t s_slowSave[5];
 void ArmPpcJit::ensureSlowTramp(Interpreter *cpu) {
 #if NOODS_JIT_PINNED
     static_assert(offsetof(Interpreter, registersUsr) == JIT_PIN_OFF_USR, "jit_bridge.S registersUsr offset mismatch");
@@ -3311,6 +3331,12 @@ void ArmPpcJit::ensureSlowTramp(Interpreter *cpu) {
     const uint32_t s = (uint32_t)(uintptr_t)&s_slowSave[0];
     const int16_t sLo = (int16_t)(s & 0xFFFFu);
     const int16_t sHi = (int16_t)((s - (uint32_t)(int32_t)sLo) >> 16);
+    const uint32_t fc = (uint32_t)(uintptr_t)&cpu->core->events.frontCycles;
+    const int16_t fcLo = (int16_t)(fc & 0xFFFFu);
+    const int16_t fcHi = (int16_t)((fc - (uint32_t)(int32_t)fcLo) >> 16);
+    const uint32_t epAddr = (uint32_t)(uintptr_t)&ArmPpcJit::currentEpoch;
+    const int16_t epLo = (int16_t)(epAddr & 0xFFFFu);
+    const int16_t epHi = (int16_t)((epAddr - (uint32_t)(int32_t)epLo) >> 16);
     alignCodePool();
     uint32_t *start = codePool + poolWordsUsed;
     uint32_t *p = start;
@@ -3318,6 +3344,15 @@ void ArmPpcJit::ensureSlowTramp(Interpreter *cpu) {
     *p++ = JitPpc::lis(JitPpc::R9, sHi);
     *p++ = JitPpc::stw(JitPpc::R10, JitPpc::R9, sLo);
     *p++ = JitPpc::stw(JitPpc::R11, JitPpc::R9, (int16_t)(sLo + 4));
+    *p++ = JitPpc::lis(JitPpc::R10, fcHi);
+    *p++ = JitPpc::lwz(JitPpc::R10, JitPpc::R10, fcLo);
+    *p++ = JitPpc::stw(JitPpc::R10, JitPpc::R9, (int16_t)(sLo + 8));
+    *p++ = JitPpc::lis(JitPpc::R10, epHi);
+    *p++ = JitPpc::lwz(JitPpc::R10, JitPpc::R10, epLo);
+    *p++ = JitPpc::stw(JitPpc::R10, JitPpc::R9, (int16_t)(sLo + 12));
+    *p++ = JitPpc::lwz(JitPpc::R10, JitPpc::R31, (int16_t)offsetof(Interpreter, cpsr));
+    *p++ = JitPpc::andi_rc(JitPpc::R10, JitPpc::R10, 0x3Fu);
+    *p++ = JitPpc::stw(JitPpc::R10, JitPpc::R9, (int16_t)(sLo + 16));
     *p++ = JitPpc::lis(JitPpc::R9, gHi);
     *p++ = JitPpc::lwz(JitPpc::R10, JitPpc::R9, gLo);
     *p++ = JitPpc::add(JitPpc::R10, JitPpc::R10, JitPpc::R11);
@@ -3344,6 +3379,37 @@ void ArmPpcJit::ensureSlowTramp(Interpreter *cpu) {
     *p++ = JitPpc::stw(JitPpc::R0, JitPpc::R31, offR15);
     *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R1, 12);
     *p++ = JitPpc::stw(JitPpc::R0, JitPpc::R31, offPcDat);
+    // Compute R0 = needExit: frontCycles changed || currentEpoch changed || halted || pending IRQ
+    *p++ = JitPpc::lis(JitPpc::R9, sHi);
+    *p++ = JitPpc::lwz(JitPpc::R10, JitPpc::R9, (int16_t)(sLo + 8));
+    *p++ = JitPpc::lis(JitPpc::R11, fcHi);
+    *p++ = JitPpc::lwz(JitPpc::R11, JitPpc::R11, fcLo);
+    *p++ = JitPpc::xor_(JitPpc::R0, JitPpc::R10, JitPpc::R11);
+    *p++ = JitPpc::lwz(JitPpc::R10, JitPpc::R9, (int16_t)(sLo + 12));
+    *p++ = JitPpc::lis(JitPpc::R11, epHi);
+    *p++ = JitPpc::lwz(JitPpc::R11, JitPpc::R11, epLo);
+    *p++ = JitPpc::xor_(JitPpc::R10, JitPpc::R10, JitPpc::R11);
+    *p++ = JitPpc::or_(JitPpc::R0, JitPpc::R0, JitPpc::R10);
+    *p++ = JitPpc::lbz(JitPpc::R10, JitPpc::R31, (int16_t)offsetof(Interpreter, halted));
+    *p++ = JitPpc::or_(JitPpc::R0, JitPpc::R0, JitPpc::R10);
+    *p++ = JitPpc::lwz(JitPpc::R10, JitPpc::R9, (int16_t)(sLo + 16));
+    *p++ = JitPpc::lwz(JitPpc::R11, JitPpc::R31, (int16_t)offsetof(Interpreter, cpsr));
+    *p++ = JitPpc::andi_rc(JitPpc::R11, JitPpc::R11, 0x3Fu);
+    *p++ = JitPpc::xor_(JitPpc::R10, JitPpc::R10, JitPpc::R11);
+    *p++ = JitPpc::or_(JitPpc::R0, JitPpc::R0, JitPpc::R10);
+    // Check pending IRQ: ime && !(cpsr & 0x80) && (ie & irf)
+    *p++ = JitPpc::lbz(JitPpc::R10, JitPpc::R31, (int16_t)offsetof(Interpreter, ime));
+    *p++ = JitPpc::cmpwi(0, JitPpc::R10, 0);
+    uint32_t *bNoIrq1 = p++;
+    *p++ = JitPpc::lwz(JitPpc::R10, JitPpc::R31, (int16_t)offsetof(Interpreter, cpsr));
+    *p++ = JitPpc::andi_rc(JitPpc::R10, JitPpc::R10, 0x80u);
+    uint32_t *bNoIrq2 = p++;
+    *p++ = JitPpc::lwz(JitPpc::R10, JitPpc::R31, (int16_t)offsetof(Interpreter, ie));
+    *p++ = JitPpc::lwz(JitPpc::R11, JitPpc::R31, (int16_t)offsetof(Interpreter, irf));
+    *p++ = JitPpc::and_(JitPpc::R10, JitPpc::R10, JitPpc::R11);
+    *p++ = JitPpc::or_(JitPpc::R0, JitPpc::R0, JitPpc::R10);
+    *bNoIrq1 = JitPpc::beq((int16_t)((p - bNoIrq1) * 4));
+    *bNoIrq2 = JitPpc::bne((int16_t)((p - bNoIrq2) * 4));
     *p++ = JitPpc::blr();
     size_t words = (size_t)(p - start);
     poolWordsUsed += words;
@@ -4082,11 +4148,44 @@ static inline void emitColdJumpBack(uint32_t *&cp, uint32_t *hotTarget) {
 
 static void emitSlowCall(uint32_t *&p) {
     s_regCache.emitFlushDirty(p);
-    *p++ = JitPpc::li(JitPpc::R11, (int16_t)s_emitTimeShift);
+    emitLoadTimeShift(p);
     emitLoadImm32(p, JitPpc::R0, s_emitInstrR15);
     emitBlTracked(p, s_slowTramp);
     if (s_emitCheckedExitIdx >= 0) {
-        *p++ = JitPpc::li(JitPpc::R29, (int16_t)s_emitCheckedExitIdx);
+        *p++ = JitPpc::cmpwi(0, JitPpc::R0, 0);
+        uint32_t *bStay = p++;
+        const int16_t offR15   = s_emitOffR15;
+        const int16_t offPcDat = s_emitOffPcDat;
+        const int16_t offPipe0 = s_emitOffPipe0;
+        const int16_t offPipe1 = s_emitOffPipe1;
+        emitLoadImm32(p, JitPpc::R5, s_emitExitNextPC + (uint32_t)s_emitExitStep);
+        *p++ = JitPpc::stw(JitPpc::R5, JitPpc::R31, offR15);
+        *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R31, offPcDat);
+        *p++ = JitPpc::addi(JitPpc::R4, JitPpc::R4, (int16_t)((int32_t)s_emitExitNextPC - (int32_t)s_emitExitInstrPC - (int32_t)s_emitExitStep));
+        *p++ = JitPpc::stw(JitPpc::R4, JitPpc::R31, offPcDat);
+        *p++ = JitPpc::addi(JitPpc::R5, JitPpc::R4, (int16_t)(-(int32_t)s_emitExitStep));
+        if (s_emitExitThumb) {
+            *p++ = JitPpc::lhbrx(JitPpc::R6, 0, JitPpc::R5);
+            *p++ = JitPpc::lhbrx(JitPpc::R7, 0, JitPpc::R4);
+        } else {
+            *p++ = JitPpc::lwbrx(JitPpc::R6, 0, JitPpc::R5);
+            *p++ = JitPpc::lwbrx(JitPpc::R7, 0, JitPpc::R4);
+        }
+        *p++ = JitPpc::stw(JitPpc::R6, JitPpc::R31, offPipe0);
+        *p++ = JitPpc::stw(JitPpc::R7, JitPpc::R31, offPipe1);
+        *p++ = JitPpc::addi(JitPpc::R3, JitPpc::R3, (int16_t)s_emitExitPrefixCycles);
+        if (s_emitInSelfLoop && s_selfLoopCycPatchCnt < 16) {
+            s_selfLoopCycPatches[s_selfLoopCycPatchCnt++] = p;
+            *p++ = JitPpc::mulli(JitPpc::R10, JitPpc::R29, 0);
+            *p++ = JitPpc::add(JitPpc::R3, JitPpc::R3, JitPpc::R10);
+        }
+#if NOODS_JIT_PINNED
+        if (isInColdBuf(p)) emitColdJumpBack(p, s_jitExit);
+        else emitExitReturn(p, true);
+#else
+        emitExitReturn(p, true);
+#endif
+        *bStay = JitPpc::beq((int16_t)((p - bStay) * 4));
     }
     s_regCache.emitReloadAll(p);
 }
@@ -4251,7 +4350,7 @@ void ArmPpcJit::emitGuardedPollHalfLoad(uint32_t *&p, Interpreter *cpu, uint8_t 
         uint32_t **outJumpSlots, int &jumpCount) {
 #if NOODS_V130_JIT
     uint32_t *stub = s_pollHalf[cpu->arm7 ? 1 : 0];
-    if (!cpu->arm7) *p++ = JitPpc::li(JitPpc::R11, (int16_t)s_emitTimeShift);
+    if (!cpu->arm7) emitLoadTimeShift(p);
     emitBlTracked(p, stub);
     *p++ = JitPpc::cmpwi(0, JitPpc::R0, 0);
     uint32_t *miss = p++;
@@ -4302,7 +4401,7 @@ static uint32_t s_linkBlockPC = 0;
 // 2 both DS CPUs, 3 DS ARM7 alone, 4 GBA. A link is only taken in the loop whose rules it
 // was written for. linkEvTarget is the event time runCoreNds captured for this round.
 uint32_t ArmPpcJit::linkMode = 0;
-uint32_t ArmPpcJit::noFitNext[2] = {1u, 1u}, ArmPpcJit::noFitEv[2] = {0u, 0u};
+uint32_t ArmPpcJit::noFitNext[2] = {1u, 1u}, ArmPpcJit::noFitEv[2] = {0u, 0u}, ArmPpcJit::noFitStart[2] = {0u, 0u}, ArmPpcJit::noFitLen[2] = {0u, 0u};
 uint32_t ArmPpcJit::linkEvTarget = 0;
 uint32_t ArmPpcJit::linkLimit = 0;
 
@@ -6303,7 +6402,7 @@ bool ArmPpcJit::emitNativeLoadThumb(uint32_t *&p, Interpreter *cpu, uint16_t opc
         int fastJumpCnt = 0;
 #if NOODS_V130_JIT
         emitLoadImm32(p, JitPpc::R3, addr);
-        if (!cpu->arm7) *p++ = JitPpc::li(JitPpc::R11, (int16_t)s_emitTimeShift);
+        if (!cpu->arm7) emitLoadTimeShift(p);
         uint32_t *ioStub = cpu->arm7 ? s_ioReadWord7 : s_ioReadWord9;
         *p = JitPpc::bl((int32_t)((ioStub - p) * 4)); ++p;
         *p++ = JitPpc::cmpwi(0, JitPpc::R0, 0);
@@ -6456,7 +6555,7 @@ bool ArmPpcJit::emitNativeLoadThumb(uint32_t *&p, Interpreter *cpu, uint16_t opc
     if (isHalf && !isSigned) {
         emitGuardedPollHalfLoad(p, cpu, rd, &ArmPpcJit::emitStoreGuestReg, fastJumps, fastJumpCnt);
     } else if (!isByte && !isHalf) {
-        if (!cpu->arm7) *p++ = JitPpc::li(JitPpc::R11, (int16_t)s_emitTimeShift);
+        if (!cpu->arm7) emitLoadTimeShift(p);
         uint32_t *ioStub = cpu->arm7 ? s_ioReadWord7 : s_ioReadWord9;
         emitBlTracked(p, ioStub);
         *p++ = JitPpc::cmpwi(0, JitPpc::R0, 0);
@@ -6608,7 +6707,7 @@ bool ArmPpcJit::emitNativeStoreThumb(uint32_t *&p, Interpreter *cpu, uint16_t op
     if (!isByte) {
         if (!cpu->arm7 && !isHalf) {
             if (valR != JitPpc::R8) *p++ = JitPpc::mr(JitPpc::R8, valR);
-            *p++ = JitPpc::li(JitPpc::R11, (int16_t)s_emitTimeShift);
+            emitLoadTimeShift(p);
             emitBlTracked(p, s_ioWriteWord9);
             *p++ = JitPpc::cmpwi(0, JitPpc::R0, 0);
             uint32_t *miss = p++;
@@ -6616,7 +6715,7 @@ bool ArmPpcJit::emitNativeStoreThumb(uint32_t *&p, Interpreter *cpu, uint16_t op
             *miss = JitPpc::beq((int16_t)((p - miss) * 4));
         } else if (!cpu->arm7 && isHalf) {
             if (valR != JitPpc::R8) *p++ = JitPpc::mr(JitPpc::R8, valR);
-            *p++ = JitPpc::li(JitPpc::R11, (int16_t)s_emitTimeShift);
+            emitLoadTimeShift(p);
             emitBlTracked(p, s_ioWriteHalf9);
             *p++ = JitPpc::cmpwi(0, JitPpc::R0, 0);
             uint32_t *miss = p++;
@@ -6931,7 +7030,7 @@ bool ArmPpcJit::emitNativeLoadArm(uint32_t *&p, Interpreter *cpu, uint32_t opcod
 #if NOODS_V130_JIT
         if (!isByte) {
             emitLoadImm32(p, JitPpc::R3, addr);
-            if (!cpu->arm7) *p++ = JitPpc::li(JitPpc::R11, (int16_t)s_emitTimeShift);
+            if (!cpu->arm7) emitLoadTimeShift(p);
             uint32_t *ioStub = cpu->arm7 ? s_ioReadWord7 : s_ioReadWord9;
             *p = JitPpc::bl((int32_t)((ioStub - p) * 4)); ++p;
             *p++ = JitPpc::cmpwi(0, JitPpc::R0, 0);
@@ -7112,7 +7211,7 @@ bool ArmPpcJit::emitNativeLoadArm(uint32_t *&p, Interpreter *cpu, uint32_t opcod
     if (isHalf && !isSigned && !wb) {
         emitGuardedPollHalfLoad(p, cpu, rd, &ArmPpcJit::emitStoreGuestReg, fastJumps, fastJumpCnt);
     } else if (single && !isByte && rd != 15) {
-        if (!cpu->arm7) *p++ = JitPpc::li(JitPpc::R11, (int16_t)s_emitTimeShift);
+        if (!cpu->arm7) emitLoadTimeShift(p);
         uint32_t *ioStub = cpu->arm7 ? s_ioReadWord7 : s_ioReadWord9;
         emitBlTracked(p, ioStub);
         *p++ = JitPpc::cmpwi(0, JitPpc::R0, 0);
@@ -7279,7 +7378,7 @@ bool ArmPpcJit::emitNativeStoreArm(uint32_t *&p, Interpreter *cpu, uint32_t opco
     if (!isByte && rd != 15) {
         if (!cpu->arm7 && single && !isHalf) {
             if (valR != JitPpc::R8) *p++ = JitPpc::mr(JitPpc::R8, valR);
-            *p++ = JitPpc::li(JitPpc::R11, (int16_t)s_emitTimeShift);
+            emitLoadTimeShift(p);
             emitBlTracked(p, s_ioWriteWord9);
             *p++ = JitPpc::cmpwi(0, JitPpc::R0, 0);
             uint32_t *miss = p++;
@@ -7288,7 +7387,7 @@ bool ArmPpcJit::emitNativeStoreArm(uint32_t *&p, Interpreter *cpu, uint32_t opco
             *miss = JitPpc::beq((int16_t)((p - miss) * 4));
         } else if (!cpu->arm7 && isHalf) {
             if (valR != JitPpc::R8) *p++ = JitPpc::mr(JitPpc::R8, valR);
-            *p++ = JitPpc::li(JitPpc::R11, (int16_t)s_emitTimeShift);
+            emitLoadTimeShift(p);
             emitBlTracked(p, s_ioWriteHalf9);
             *p++ = JitPpc::cmpwi(0, JitPpc::R0, 0);
             uint32_t *miss = p++;
@@ -9470,6 +9569,9 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
 
     bool anyChecked = false;
     uint32_t *loopTop = nullptr;
+    s_selfLoopShiftPatchCnt = 0;
+    s_selfLoopCycPatchCnt = 0;
+    s_emitInSelfLoop = false;
     if (wantSelfLoop) {
         *p++ = JitPpc::li(JitPpc::R29, 0); // taken iteration accumulator = 0
         // v1.103: count-down delay loop -> skip the guaranteed-taken iterations up front.
@@ -9992,18 +10094,8 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         }
     }
 
-    if (!loopTop) {
-        for (uint16_t m = nativeStart; m < nativeCount; m++) {
-            const uint32_t opM0 = opList[m];
-            const bool isMem0 = !sideExit[m] && !inlinedJump[m] && (thumb ? isAnyMemThumb((uint16_t)opM0) : isMemClassArm(opM0));
-            if (isMem0 && exitAfter[oldEnd[m] < MAX_BLOCK_INSTRS ? oldEnd[m] : MAX_BLOCK_INSTRS]) {
-                *p++ = JitPpc::li(JitPpc::R29, -1);
-                anyChecked = true;
-                deferCr6Prod = false;
-                break;
-            }
-        }
-    }
+    // Slow-path MMIO exits are emitted out-of-line inside emitSlowCall (zero hot-path cost).
+    (void)anyChecked;
     uint32_t *fusedNotTakenSlot = nullptr;
     uint8_t fusedBi = 0;
     bool fusedTrueWhenSet = true;
@@ -10138,11 +10230,23 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         // are only used by self-loop blocks, which never use this, so they are free here.
         // Every slow path sets R30 to 1 (emitHelperR15Sync). R29 holds the index of the
         // instruction after which the block has to end (0 = none).
-        const bool isMemM = !sideExit[m] && !inlinedJump[m] && (thumb ? isAnyMemThumb((uint16_t)opM) : isMemClassArm(opM));
-        const bool checkedMem = !loopTop && isMemM && exitAfter[oldEnd[m] < MAX_BLOCK_INSTRS ? oldEnd[m] : MAX_BLOCK_INSTRS];
-        s_emitCheckedExitIdx = checkedMem ? (int)oldEnd[m] : -1;
+        const bool isMemM = !sideExit[m] && !inlinedJump[m] && (thumb ? isAnyMemThumb((uint16_t)opM) : (isMemClassArm(opM) || isNativeSwpArm(opM) || isNativeMsrCpsrRegArm(opM)));
+        const bool checkedMem = isMemM;
+        s_emitCheckedExitIdx = checkedMem ? (int)m : -1;
+        if (checkedMem) {
+            s_emitExitNextPC = (m < count - 1) ? opPC[m + 1] : (opPC[m] + (uint32_t)step);
+            s_emitExitInstrPC = instrPC;
+            s_emitExitPrefixCycles = prefixCycles;
+            s_emitExitStep = (uint8_t)step;
+            s_emitExitThumb = thumb;
+            s_emitOffR15 = offR15;
+            s_emitOffPcDat = offPcDat;
+            s_emitOffPipe0 = offPipe0;
+            s_emitOffPipe1 = offPipe1;
+        }
         prefAt[m] = prefixCycles;
-        s_emitTimeShift = (soloExt && isMemM) ? (int)prefAt[oldStart[m]] : 0;
+        s_emitInSelfLoop = (loopTop != nullptr);
+        s_emitTimeShift = (int)(prefixCycles << ((cpu->arm7 && !cpu->core->gbaMode) ? 1u : 0u));
         s_emitGlobalCyclesAddr = (uint32_t)(uintptr_t)&cpu->core->globalCycles;
         if (inlinedJump[m]) {
             cm = 3; // Unconditional forward B inlined into trace (0 PPC instructions emitted)
@@ -10164,36 +10268,10 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
             (void)okM;
         }
         s_emitTimeShift = 0;
+        s_emitInSelfLoop = false;
         s_emitCheckedExitIdx = -1;
         prefixCycles = (uint16_t)(prefixCycles + cm);
-        if (exitAfter[m] && anyChecked) {
-#if NOODS_V181_COND
-            closeGroup(); // the test below must run whether or not instruction m was skipped
-#endif
-            *p++ = JitPpc::cmpwi(0, JitPpc::R29, (int16_t)m);
-            uint32_t *bCont = p++;
-            // Same state as a native block end after instruction m.
-            s_regCache.emitFlushDirty(p);
-            const uint32_t exitNextPC = opPC[m + 1];
-            emitLoadImm32(p, JitPpc::R5, exitNextPC + (uint32_t)step);
-            *p++ = JitPpc::stw(JitPpc::R5, JitPpc::R31, offR15);
-            *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R31, offPcDat);
-            *p++ = JitPpc::addi(JitPpc::R4, JitPpc::R4, (int16_t)((int32_t)exitNextPC - (int32_t)instrPC - (int32_t)step));
-            *p++ = JitPpc::stw(JitPpc::R4, JitPpc::R31, offPcDat);
-            *p++ = JitPpc::addi(JitPpc::R5, JitPpc::R4, (int16_t)(-step));
-            if (thumb) {
-                *p++ = JitPpc::lhbrx(JitPpc::R6, 0, JitPpc::R5);
-                *p++ = JitPpc::lhbrx(JitPpc::R7, 0, JitPpc::R4);
-            } else {
-                *p++ = JitPpc::lwbrx(JitPpc::R6, 0, JitPpc::R5);
-                *p++ = JitPpc::lwbrx(JitPpc::R7, 0, JitPpc::R4);
-            }
-            *p++ = JitPpc::stw(JitPpc::R6, JitPpc::R31, offPipe0);
-            *p++ = JitPpc::stw(JitPpc::R7, JitPpc::R31, offPipe1);
-            *p++ = JitPpc::li(JitPpc::R3, (int16_t)prefixCycles);
-            emitExitReturn(p, true);
-            *bCont = JitPpc::bne((int16_t)((p - bCont) * 4));
-        }
+
 #if NOODS_V181_COND
         // CR0 is stale once the flags change; close the current condition group.
         uint8_t wroteFlags = thumb ? thumbWrittenFlagsMask((uint16_t)opM) : armWrittenFlagsMask(cpu->arm7, opM);
@@ -10301,6 +10379,20 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         }
     }
 
+    if (s_selfLoopShiftPatchCnt > 0) {
+        const int16_t iterShift = (int16_t)((prefixCycles + 3u) << ((cpu->arm7 && !cpu->core->gbaMode) ? 1u : 0u));
+        for (int i = 0; i < s_selfLoopShiftPatchCnt; i++) {
+            *s_selfLoopShiftPatches[i] = JitPpc::mulli(JitPpc::R10, JitPpc::R29, iterShift);
+        }
+        s_selfLoopShiftPatchCnt = 0;
+    }
+    if (s_selfLoopCycPatchCnt > 0) {
+        const int16_t iterCyc = (int16_t)(prefixCycles + 3u);
+        for (int i = 0; i < s_selfLoopCycPatchCnt; i++) {
+            *s_selfLoopCycPatches[i] = JitPpc::mulli(JitPpc::R10, JitPpc::R29, iterCyc);
+        }
+        s_selfLoopCycPatchCnt = 0;
+    }
     if (s_coldP > s_coldBuf) {
         size_t coldWords = (size_t)(s_coldP - s_coldBuf);
         if ((size_t)(p - start) + coldWords > MAX_BLOCK_WORDS) return false;
@@ -10506,10 +10598,10 @@ FORCE_INLINE int ArmPpcJit::tryExecuteBlock(Interpreter *cpu, uint32_t instrPC, 
     // 20-instruction block grew up to 19 such copies. Now an address reached this way, with
     // the same event still pending, is just interpreted. The address where execution
     // resumes after the event is treated as before.
-    if (NOODS_NOFIT_CHAIN && !hit && instrPC == noFitNext[cpuIdx] && !cpu->core->gbaMode &&
-        cpu->core->events.frontCycles == noFitEv[cpuIdx]) {
-        noFitNext[cpuIdx] = instrPC + (thumb ? 2u : 4u);
-        return 0;
+    if (NOODS_NOFIT_CHAIN && !hit && !cpu->core->gbaMode && noFitLen[cpuIdx]) {
+        if ((uint32_t)(instrPC - noFitStart[cpuIdx]) < noFitLen[cpuIdx])
+            return 0;
+        noFitLen[cpuIdx] = 0;
     }
     if (__builtin_expect(!hit, 0)) {
 #if NOODS_JIT_ENTRY_ONLY
@@ -10658,14 +10750,20 @@ FORCE_INLINE int ArmPpcJit::tryExecuteBlock(Interpreter *cpu, uint32_t instrPC, 
 #endif
     // Verify scheduler cycle budget so block never crosses a scheduled hardware event boundary
     Core *core = cpu->core;
-    uint32_t nextEventCycles = core->events[0].cycles;
+    uint32_t nextEventCycles = (!core->gbaMode && linkLimit) ? linkLimit : core->events[0].cycles;
     uint32_t shift = (cpu->arm7 && !core->gbaMode) ? 1u : 0u;
     const uint32_t basePref = (uint32_t)BLK_PREF((*bp).prefixCycles);
     uint32_t scaledPrefix = basePref << shift;
     uint32_t startCycles = core->gbaMode ? cpu->cycles : core->globalCycles;
     if (__builtin_expect(startCycles + scaledPrefix >= nextEventCycles, 0)) {
-        noFitNext[cpuIdx] = instrPC + (thumb ? 2u : 4u); // v1.123
-        noFitEv[cpuIdx] = core->events.frontCycles;
+        {
+            const uint32_t stp = thumb ? 2u : 4u;
+            const uint32_t cnt = (*bp).instrCount & 0xFFu;
+            noFitNext[cpuIdx] = instrPC + stp;
+            noFitEv[cpuIdx] = nextEventCycles;
+            noFitStart[cpuIdx] = instrPC + stp;
+            noFitLen[cpuIdx] = (cnt > 1u ? (cnt - 1u) : 1u) * stp;
+        }
         JIT_STAT(s_fbReason[cpuIdx][7]++);
         outIsNative0 = thumb ? canTranslateNativeThumb(cpu->arm7, (uint16_t)opcode) : (canTranslateNativeArm(cpu->arm7, opcode) || isCondSafeArm(opcode) || (cpu->arm7 && isNativeArm7Mul(opcode)));
         return 0;

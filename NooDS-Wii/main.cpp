@@ -741,6 +741,8 @@ struct NoodsTestHarness {
                         }
                     } else if (line.rfind("POOL_LIMIT_WORDS=", 0) == 0) {
                         poolLimitWords = (uint32_t)strtoul(line.c_str() + 17, nullptr, 10);
+                    } else if (line.rfind("ARM_JIT=", 0) == 0) {
+                        Settings::armJit = strtoul(line.c_str() + 8, nullptr, 10) ? 1 : 0;
 #if NOODS_G2_SCRIPTED_INPUT
                     } else if (line.rfind("INPUT_A_FROM=", 0) == 0) {
                         inputAFrom = (uint32_t)strtoul(line.c_str() + 13, nullptr, 10);
