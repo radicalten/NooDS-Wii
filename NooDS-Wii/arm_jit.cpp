@@ -1998,9 +1998,13 @@ void ArmPpcJit::init() {
 }
 
 static bool s_ramFastCompiled = false;
+static bool s_dtcmFastCompiled = false;
+static uint32_t s_dtcmFastLo = 0;
+static uint32_t s_dtcmFastHi = 0;
 
 void ArmPpcJit::reset() {
     s_ramFastCompiled = false;
+    s_dtcmFastCompiled = false;
 #if NOODS_JIT_POLL_SKIP
     pollEpoch++;
 #endif
@@ -6294,6 +6298,18 @@ bool ArmPpcJit::canUseRamFastPath(Interpreter *cpu) {
 #endif
 }
 
+bool ArmPpcJit::canUseDtcmFastPath(Interpreter *cpu, bool isWrite) {
+    if (cpu->arm7) return false;
+    Core *c = cpu->core;
+    if (c->gbaMode || c->dsiMode) return false;
+    const Cp15 &cp = c->cp15;
+    if (cp.mpuRestricted && (!cp.mpuFastPriv || !cpu->isPrivileged())) return false;
+    if (isWrite ? !cp.dtcmCanWrite : !cp.dtcmCanRead) return false;
+    if (cp.dtcmSize != 0x4000u || (cp.dtcmAddr & 0x3FFFu) != 0u) return false;
+    if (cp.itcmSize > cp.dtcmAddr) return false;
+    return true;
+}
+
 bool ArmPpcJit::emitNativeLoadThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcode, int &outCycles) {
     const uint32_t offTblOff = (uint32_t)(offsetof(Core, memory) + (cpu->arm7 ? offsetof(Memory, readMap7) : offsetof(Memory, readMap9A)));
 
@@ -6442,7 +6458,30 @@ bool ArmPpcJit::emitNativeLoadThumb(uint32_t *&p, Interpreter *cpu, uint16_t opc
     }
 #endif
 
-    if (!savedHotP && !bHoistDone && canUseRamFastPath(cpu)) {
+    const bool isSpLoadThumb = ((opcode & 0xF800u) == 0x9800u);
+    if (!savedHotP && !bHoistDone && isSpLoadThumb && canUseDtcmFastPath(cpu, false)) {
+        const uint32_t dAddr = cpu->core->cp15.dtcmAddr;
+        s_dtcmFastCompiled = true;
+        s_dtcmFastLo = dAddr;
+        s_dtcmFastHi = dAddr + 0x4000u;
+        *p++ = JitPpc::xoris(JitPpc::R4, JitPpc::R3, (uint16_t)(dAddr >> 16));
+        if (dAddr & 0xFFFFu) *p++ = JitPpc::xori(JitPpc::R4, JitPpc::R4, (uint16_t)(dAddr & 0xFFFFu));
+        *p++ = JitPpc::rlwinm(JitPpc::R0, JitPpc::R4, 0, 30, 17, true);
+        uint32_t *bDtcmMiss = p++;
+        uint8_t rDst = regOrScratch(rd, JitPpc::R8);
+        emitLoadImm32(p, JitPpc::R5, (uint32_t)(uintptr_t)cpu->core->memory.dataTcm);
+        *p++ = JitPpc::lwbrx(rDst, JitPpc::R5, JitPpc::R4);
+        commitGuestReg(p, rd, rDst);
+        if (canUseColdBuf(192)) {
+            hotJoinHoist = p;
+            savedHotP = p;
+            s_coldBranches[s_coldBranchCnt++] = {bDtcmMiss, (uint32_t)(s_coldP - s_coldBuf), 1};
+            p = s_coldP;
+        } else {
+            bHoistDone = p++;
+            *bDtcmMiss = JitPpc::bne((int16_t)((p - bDtcmMiss) * 4));
+        }
+    } else if (!savedHotP && !bHoistDone && !isSpLoadThumb && canUseRamFastPath(cpu)) {
         s_ramFastCompiled = true;
         *p++ = JitPpc::xoris(JitPpc::R4, JitPpc::R3, 0x0200u);
         const uint8_t mb = isByte ? 0u : (isHalf ? 31u : 30u);
@@ -6625,6 +6664,28 @@ bool ArmPpcJit::emitNativeStoreThumb(uint32_t *&p, Interpreter *cpu, uint16_t op
     }
     uint8_t valR = regOrLoad(p, rd, JitPpc::R8);
 
+    if (!savedHotP && !bHoistDone && ((opcode & 0xF800u) == 0x9000u) && canUseDtcmFastPath(cpu, true)) {
+        const uint32_t dAddr = cpu->core->cp15.dtcmAddr;
+        s_dtcmFastCompiled = true;
+        s_dtcmFastLo = dAddr;
+        s_dtcmFastHi = dAddr + 0x4000u;
+        *p++ = JitPpc::xoris(JitPpc::R4, JitPpc::R3, (uint16_t)(dAddr >> 16));
+        if (dAddr & 0xFFFFu) *p++ = JitPpc::xori(JitPpc::R4, JitPpc::R4, (uint16_t)(dAddr & 0xFFFFu));
+        *p++ = JitPpc::rlwinm(JitPpc::R0, JitPpc::R4, 0, 30, 17, true);
+        uint32_t *bDtcmMiss = p++;
+        emitLoadImm32(p, JitPpc::R5, (uint32_t)(uintptr_t)cpu->core->memory.dataTcm);
+        *p++ = JitPpc::stwbrx(valR, JitPpc::R5, JitPpc::R4);
+        if (canUseColdBuf(192)) {
+            hotJoinHoist = p;
+            savedHotP = p;
+            s_coldBranches[s_coldBranchCnt++] = {bDtcmMiss, (uint32_t)(s_coldP - s_coldBuf), 1};
+            p = s_coldP;
+        } else {
+            bHoistDone = p++;
+            *bDtcmMiss = JitPpc::bne((int16_t)((p - bDtcmMiss) * 4));
+        }
+    }
+
     const uint32_t wmTblOff = (uint32_t)(offsetof(Core, memory) + (cpu->arm7 ? offsetof(Memory, writeMap7) : offsetof(Memory, writeMap9A)));
     *p++ = JitPpc::rlwinm(JitPpc::R5, JitPpc::R3, 22, 10, 29); // (address >> 12) * 4
     // The Core and its inline page tables remain stable until JIT reset.
@@ -6763,33 +6824,55 @@ bool ArmPpcJit::emitNativePushPop(uint32_t *&p, Interpreter *cpu, uint16_t regMa
         s_regCache.emitFlushDirty(p);
         emitFlushPinned(p);
     }
-    // Require word alignment & all m words inside the same 2 KB codeLineBits / 4 KB page window!
-    *p++ = JitPpc::andi_rc(JitPpc::R0, addrReg, 3u);
-    slowFix[slowCnt++] = p++; // bne slow
-    if (m > 1) {
-        *p++ = JitPpc::addi(JitPpc::R4, addrReg, (int16_t)(4 * (m - 1)));
-        *p++ = JitPpc::xor_(JitPpc::R5, addrReg, JitPpc::R4);
-        *p++ = JitPpc::srwi(JitPpc::R5, JitPpc::R5, 11);
-        *p++ = JitPpc::cmpwi(0, JitPpc::R5, 0);
-        slowFix[slowCnt++] = p++; // bne slow
-    }
-    const uint32_t tblOff = (uint32_t)(offsetof(Core, memory) + (isLoad
-        ? (cpu->arm7 ? offsetof(Memory, readMap7) : offsetof(Memory, readMap9A))
-        : (cpu->arm7 ? offsetof(Memory, writeMap7) : offsetof(Memory, writeMap9A))));
-    *p++ = JitPpc::rlwinm(JitPpc::R5, addrReg, 22, 10, 29); // (address >> 12) * 4
-    emitLoadTablePtr(p, JitPpc::R6, JitPpc::R5, (uint32_t)(uintptr_t)cpu->core + tblOff);
-    if (!isLoad) {
-        *p++ = JitPpc::andi_rc(JitPpc::R0, JitPpc::R6, 1u);
-        slowFix[slowCnt++] = p++; // bne slow (rare: STM into code page)
-    }
-    *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
-    uint32_t *bNull = p++;
-
-    // R7 = page offset (m==1 uses hardware R6+R7 indexing; m>1 materializes host pointer R6+R7)
-    *p++ = JitPpc::rlwinm(JitPpc::R7, addrReg, 0, 20, 29);
+    uint32_t *bNull = nullptr;
     const bool indexedSingle = (m == 1 && !userBank);
-    if (!indexedSingle) {
-        *p++ = JitPpc::add(JitPpc::R7, JitPpc::R6, JitPpc::R7);
+    if (baseReg == 13 && !userBank && canUseDtcmFastPath(cpu, !isLoad)) {
+        const uint32_t dAddr = cpu->core->cp15.dtcmAddr;
+        s_dtcmFastCompiled = true;
+        s_dtcmFastLo = dAddr;
+        s_dtcmFastHi = dAddr + 0x4000u;
+        *p++ = JitPpc::xoris(JitPpc::R7, addrReg, (uint16_t)(dAddr >> 16));
+        if (dAddr & 0xFFFFu) *p++ = JitPpc::xori(JitPpc::R7, JitPpc::R7, (uint16_t)(dAddr & 0xFFFFu));
+        if (m > 1) {
+            *p++ = JitPpc::addi(JitPpc::R5, JitPpc::R7, (int16_t)(4 * (m - 1)));
+            *p++ = JitPpc::or_(JitPpc::R0, JitPpc::R7, JitPpc::R5);
+            *p++ = JitPpc::rlwinm(JitPpc::R0, JitPpc::R0, 0, 30, 17, true);
+        } else {
+            *p++ = JitPpc::rlwinm(JitPpc::R0, JitPpc::R7, 0, 30, 17, true);
+        }
+        slowFix[slowCnt++] = p++; // bne slow
+        emitLoadImm32(p, JitPpc::R6, (uint32_t)(uintptr_t)cpu->core->memory.dataTcm);
+        if (!indexedSingle) {
+            *p++ = JitPpc::add(JitPpc::R7, JitPpc::R6, JitPpc::R7);
+        }
+    } else {
+        // Require word alignment & all m words inside the same 2 KB codeLineBits / 4 KB page window!
+        *p++ = JitPpc::andi_rc(JitPpc::R0, addrReg, 3u);
+        slowFix[slowCnt++] = p++; // bne slow
+        if (m > 1) {
+            *p++ = JitPpc::addi(JitPpc::R4, addrReg, (int16_t)(4 * (m - 1)));
+            *p++ = JitPpc::xor_(JitPpc::R5, addrReg, JitPpc::R4);
+            *p++ = JitPpc::srwi(JitPpc::R5, JitPpc::R5, 11);
+            *p++ = JitPpc::cmpwi(0, JitPpc::R5, 0);
+            slowFix[slowCnt++] = p++; // bne slow
+        }
+        const uint32_t tblOff = (uint32_t)(offsetof(Core, memory) + (isLoad
+            ? (cpu->arm7 ? offsetof(Memory, readMap7) : offsetof(Memory, readMap9A))
+            : (cpu->arm7 ? offsetof(Memory, writeMap7) : offsetof(Memory, writeMap9A))));
+        *p++ = JitPpc::rlwinm(JitPpc::R5, addrReg, 22, 10, 29); // (address >> 12) * 4
+        emitLoadTablePtr(p, JitPpc::R6, JitPpc::R5, (uint32_t)(uintptr_t)cpu->core + tblOff);
+        if (!isLoad) {
+            *p++ = JitPpc::andi_rc(JitPpc::R0, JitPpc::R6, 1u);
+            slowFix[slowCnt++] = p++; // bne slow (rare: STM into code page)
+        }
+        *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
+        bNull = p++;
+
+        // R7 = page offset (m==1 uses hardware R6+R7 indexing; m>1 materializes host pointer R6+R7)
+        *p++ = JitPpc::rlwinm(JitPpc::R7, addrReg, 0, 20, 29);
+        if (!indexedSingle) {
+            *p++ = JitPpc::add(JitPpc::R7, JitPpc::R6, JitPpc::R7);
+        }
     }
 
     const int16_t offRegUsr = (int16_t)offsetof(Interpreter, registersUsr);
@@ -6832,7 +6915,7 @@ bool ArmPpcJit::emitNativePushPop(uint32_t *&p, Interpreter *cpu, uint16_t regMa
         uint32_t coldOff = (uint32_t)(s_coldP - s_coldBuf);
         for (int i = 0; i < slowCnt; i++)
             s_coldBranches[s_coldBranchCnt++] = {slowFix[i], coldOff, 1};
-        s_coldBranches[s_coldBranchCnt++] = {bNull, coldOff, 0};
+        if (bNull) s_coldBranches[s_coldBranchCnt++] = {bNull, coldOff, 0};
         p = s_coldP;
     } else {
         bOver = p++;
@@ -6922,7 +7005,7 @@ bool ArmPpcJit::emitNativePushPop(uint32_t *&p, Interpreter *cpu, uint16_t regMa
     if (!coldSlowPP) {
         for (int i = 0; i < slowCnt; i++)
             *slowFix[i] = JitPpc::bne((int16_t)((slow - slowFix[i]) * 4));
-        *bNull = JitPpc::beq((int16_t)((slow - bNull) * 4));
+        if (bNull) *bNull = JitPpc::beq((int16_t)((slow - bNull) * 4));
         *bOver = JitPpc::b((int32_t)((join - bOver) * 4));
     }
     if (cpFastJump) *cpFastJump = JitPpc::b((int32_t)((join - cpFastJump) * 4));
@@ -7139,7 +7222,41 @@ bool ArmPpcJit::emitNativeLoadArm(uint32_t *&p, Interpreter *cpu, uint32_t opcod
     }
 #endif
 
-    if (!savedHotP && !bHoistDone && rd != 15 && canUseRamFastPath(cpu)) {
+    if (!savedHotP && !bHoistDone && rd != 15 && rn == 13 && canUseDtcmFastPath(cpu, false)) {
+        const uint32_t dAddr = cpu->core->cp15.dtcmAddr;
+        s_dtcmFastCompiled = true;
+        s_dtcmFastLo = dAddr;
+        s_dtcmFastHi = dAddr + 0x4000u;
+        *p++ = JitPpc::xoris(JitPpc::R4, JitPpc::R3, (uint16_t)(dAddr >> 16));
+        if (dAddr & 0xFFFFu) *p++ = JitPpc::xori(JitPpc::R4, JitPpc::R4, (uint16_t)(dAddr & 0xFFFFu));
+        const uint8_t mb = isByte ? 0u : (isHalf ? 31u : 30u);
+        *p++ = JitPpc::rlwinm(JitPpc::R0, JitPpc::R4, 0, mb, 17, true);
+        uint32_t *bDtcmMiss = p++;
+        uint8_t rDst = regOrScratch(rd, JitPpc::R8);
+        emitLoadImm32(p, JitPpc::R5, (uint32_t)(uintptr_t)cpu->core->memory.dataTcm);
+        if (isByte) {
+            *p++ = JitPpc::lbzx(rDst, JitPpc::R5, JitPpc::R4);
+            if (isSigned) *p++ = JitPpc::extsb(rDst, rDst);
+        } else if (isHalf) {
+            *p++ = JitPpc::lhbrx(rDst, JitPpc::R5, JitPpc::R4);
+            if (isSigned) *p++ = JitPpc::extsh(rDst, rDst);
+        } else {
+            *p++ = JitPpc::lwbrx(rDst, JitPpc::R5, JitPpc::R4);
+        }
+        commitGuestReg(p, rd, rDst);
+        if (wb && rn != rd) {
+            emitStoreGuestReg(p, JitPpc::R28, rn);
+        }
+        if (canUseColdBuf(192)) {
+            hotJoinHoist = p;
+            savedHotP = p;
+            s_coldBranches[s_coldBranchCnt++] = {bDtcmMiss, (uint32_t)(s_coldP - s_coldBuf), 1};
+            p = s_coldP;
+        } else {
+            bHoistDone = p++;
+            *bDtcmMiss = JitPpc::bne((int16_t)((p - bDtcmMiss) * 4));
+        }
+    } else if (!savedHotP && !bHoistDone && rd != 15 && rn != 13 && canUseRamFastPath(cpu)) {
         s_ramFastCompiled = true;
         *p++ = JitPpc::xoris(JitPpc::R4, JitPpc::R3, 0x0200u);
         const uint8_t mb = isByte ? 0u : (isHalf ? 31u : 30u);
@@ -7345,6 +7462,32 @@ bool ArmPpcJit::emitNativeStoreArm(uint32_t *&p, Interpreter *cpu, uint32_t opco
         }
     }
     uint8_t valR = regOrLoad(p, rd, JitPpc::R8);
+
+    if (!savedHotP && !bHoistDone && rn == 13 && canUseDtcmFastPath(cpu, true)) {
+        const uint32_t dAddr = cpu->core->cp15.dtcmAddr;
+        s_dtcmFastCompiled = true;
+        s_dtcmFastLo = dAddr;
+        s_dtcmFastHi = dAddr + 0x4000u;
+        *p++ = JitPpc::xoris(JitPpc::R4, JitPpc::R3, (uint16_t)(dAddr >> 16));
+        if (dAddr & 0xFFFFu) *p++ = JitPpc::xori(JitPpc::R4, JitPpc::R4, (uint16_t)(dAddr & 0xFFFFu));
+        const uint8_t mb = isByte ? 0u : (isHalf ? 31u : 30u);
+        *p++ = JitPpc::rlwinm(JitPpc::R0, JitPpc::R4, 0, mb, 17, true);
+        uint32_t *bDtcmMiss = p++;
+        emitLoadImm32(p, JitPpc::R5, (uint32_t)(uintptr_t)cpu->core->memory.dataTcm);
+        if (isByte)      *p++ = JitPpc::stbx(valR, JitPpc::R5, JitPpc::R4);
+        else if (isHalf) *p++ = JitPpc::sthbrx(valR, JitPpc::R5, JitPpc::R4);
+        else             *p++ = JitPpc::stwbrx(valR, JitPpc::R5, JitPpc::R4);
+        if (wb) emitStoreGuestReg(p, JitPpc::R28, rn);
+        if (canUseColdBuf(192)) {
+            hotJoinHoist = p;
+            savedHotP = p;
+            s_coldBranches[s_coldBranchCnt++] = {bDtcmMiss, (uint32_t)(s_coldP - s_coldBuf), 1};
+            p = s_coldP;
+        } else {
+            bHoistDone = p++;
+            *bDtcmMiss = JitPpc::bne((int16_t)((p - bDtcmMiss) * 4));
+        }
+    }
 
     const uint32_t wmTblOff = (uint32_t)(offsetof(Core, memory) + (cpu->arm7 ? offsetof(Memory, writeMap7) : offsetof(Memory, writeMap9A)));
     *p++ = JitPpc::rlwinm(JitPpc::R5, JitPpc::R3, 22, 10, 29); // (address >> 12) * 4
@@ -11208,8 +11351,10 @@ void ArmPpcJit::invalidateRange(bool arm7, uint32_t startAddr, uint32_t endAddr)
 
 void ArmPpcJit::invalidateMapRange(bool arm7, uint32_t startAddr, uint32_t endAddr) {
     if (!initialized || endAddr <= startAddr) return;
-    if (!arm7 && s_ramFastCompiled && startAddr < 0x02400000u && endAddr > 0x02000000u) {
+    if (!arm7 && ((s_ramFastCompiled && startAddr < 0x02400000u && endAddr > 0x02000000u) ||
+                  (s_dtcmFastCompiled && startAddr < s_dtcmFastHi && endAddr > s_dtcmFastLo))) {
         s_ramFastCompiled = false;
+        s_dtcmFastCompiled = false;
         invalidateCpu(false);
         return;
     }
@@ -11269,7 +11414,7 @@ void ArmPpcJit::invalidateMapRange(bool arm7, uint32_t startAddr, uint32_t endAd
 }
 
 void ArmPpcJit::invalidateCpu(bool arm7) {
-    if (!arm7) s_ramFastCompiled = false;
+    if (!arm7) { s_ramFastCompiled = false; s_dtcmFastCompiled = false; }
     if (!initialized) return;
     int cpuIdx = arm7 ? 1 : 0;
     for (size_t i = 0; i < PAGE_EPOCH_SIZE; i++) {
