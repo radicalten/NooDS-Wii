@@ -349,6 +349,7 @@ void gx2dFinish(unsigned engine, uint32_t *fb) {
     }
 #endif
     GX2D_PROFILE_MARK(3);
+    { extern void gx3dWaitPendingDrawDone(); gx3dWaitPendingDrawDone(); }
     Wii_GxLock();
     GX2D_PROFILE_MARK(7);
     GX_SetPixelFmt(GX_PF_RGB8_Z24,GX_ZC_LINEAR);
