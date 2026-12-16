@@ -582,7 +582,6 @@ private:
     // v1p190: MRS Rd,CPSR / MSR CPSR,Rm / MSR CPSR,#imm, guarded at run time.
     static bool emitNativePsrArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, int &outCycles);
     static bool canUseRamFastPath(Interpreter *cpu);
-    static bool canUseDtcmFastPath(Interpreter *cpu, bool isWrite);
     static bool emitNativeLoadThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcode, int &outCycles);
     static bool emitNativeStoreThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcode, int &outCycles);
     static bool emitNativePushPop(uint32_t *&p, Interpreter *cpu, uint16_t regMask, bool isLoad, uint32_t rawOpcode, bool isThumb, int &outCycles, uint8_t baseReg = 13, bool pre = false, bool up = true, bool writeback = true, bool userBank = false);
