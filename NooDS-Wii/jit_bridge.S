@@ -60,10 +60,10 @@
     .globl jit_enter
     .type jit_enter, @function
 #if defined(NOODS_JIT_REGCACHE) && NOODS_JIT_REGCACHE
-#define JIT_BRIDGE_FRAME    64
-#define JIT_BRIDGE_LR       68
+#define JIT_BRIDGE_FRAME    80
+#define JIT_BRIDGE_LR       84
 #define JIT_BRIDGE_FIRST    19
-#define JIT_BRIDGE_SAVE_OFF 12
+#define JIT_BRIDGE_SAVE_OFF 16
 #else
 #define JIT_BRIDGE_FRAME    32
 #define JIT_BRIDGE_LR       36
