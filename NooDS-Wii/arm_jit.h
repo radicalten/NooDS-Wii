@@ -54,11 +54,21 @@ static inline bool mpuPureThumb(uint16_t op) {
 #define NOODS_JIT_PIN_GPRS 4
 #endif
 
+#ifndef NOODS_RAM_FAST
+#define NOODS_RAM_FAST 1
+#endif
 #if NOODS_JIT_REGCACHE
+#if NOODS_RAM_FAST
+static constexpr int16_t JIT_FRAME_SIZE     = 80;
+static constexpr int16_t JIT_LR_SAVE_OFF    = 84;
+static constexpr uint8_t JIT_SAVE_FIRST_REG = 19;
+static constexpr int16_t JIT_SAVE_OFF       = 16;
+#else
 static constexpr int16_t JIT_FRAME_SIZE     = 64;
 static constexpr int16_t JIT_LR_SAVE_OFF    = 68;
 static constexpr uint8_t JIT_SAVE_FIRST_REG = 20;
 static constexpr int16_t JIT_SAVE_OFF       = 16;
+#endif
 #else
 static constexpr int16_t JIT_FRAME_SIZE     = 32;
 static constexpr int16_t JIT_LR_SAVE_OFF    = 36;
@@ -150,7 +160,7 @@ class Interpreter;
 #ifndef NOODS_JIT_LINK_STATS
 #define NOODS_JIT_LINK_STATS 0 // Instrument s_linkStub / direct-chain / s_dynStub transition counts
 #endif
-extern "C" int jit_enter(void *code, Interpreter *cpu, uint32_t maxIters = 1);
+extern "C" int jit_enter(void *code, Interpreter *cpu, uint32_t maxIters = 1, uint8_t *ramBase = nullptr);
 extern "C" void jit_exit(void);
 extern "C" int jit_fallback_arm(Interpreter *cpu, uint32_t opcode);
 extern "C" int jit_fallback_thumb(Interpreter *cpu, uint32_t opcode);
@@ -581,6 +591,7 @@ private:
     static bool emitNativeDspMulArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, int &outCycles);
     // v1p190: MRS Rd,CPSR / MSR CPSR,Rm / MSR CPSR,#imm, guarded at run time.
     static bool emitNativePsrArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, int &outCycles);
+    static bool canUseRamFastPath(Interpreter *cpu);
     static bool emitNativeLoadThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcode, int &outCycles);
     static bool emitNativeStoreThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcode, int &outCycles);
     static bool emitNativePushPop(uint32_t *&p, Interpreter *cpu, uint16_t regMask, bool isLoad, uint32_t rawOpcode, bool isThumb, int &outCycles, uint8_t baseReg = 13, bool pre = false, bool up = true, bool writeback = true, bool userBank = false);
