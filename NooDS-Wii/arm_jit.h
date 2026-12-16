@@ -621,6 +621,7 @@ private:
     static void emitUpdateNZ(uint32_t *&p, uint8_t resReg);
     static void emitUpdateAddNZCV(uint32_t *&p, uint8_t resReg = JitPpc::R3, uint8_t op1Reg = JitPpc::R4, uint8_t op2Reg = JitPpc::R5);
     static void emitUpdateSubNZCV(uint32_t *&p, uint8_t resReg = JitPpc::R3, uint8_t op1Reg = JitPpc::R4, uint8_t op2Reg = JitPpc::R5);
+        static void emitDeferredFlags(uint32_t *&p, bool recomputeXer);
 
     template <bool Track = false> static int tryExecuteBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode, bool thumb, bool &outIsNative0, bool *outPure = nullptr, uint32_t remIndep = 1, uint32_t remShared = 1);
     static bool compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode0, bool thumb, BlockEntry &entry);

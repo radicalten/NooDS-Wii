@@ -2487,6 +2487,16 @@ enum Cr6FuseMode : uint8_t {
 static Cr6FuseMode s_cr6Req = CR6_NONE;
 static bool        s_cr6Ready = false;
 static Cr6FuseMode s_cr6ReadyMode = CR6_NONE;
+enum DeferFlagKind : uint8_t { DEFER_NONE = 0, DEFER_CMP_ZERO, DEFER_NZ, DEFER_SUB_NZCV, DEFER_ADD_NZCV };
+static bool s_deferCr6Flags = false;
+static DeferFlagKind s_deferFlagKind = DEFER_NONE;
+static uint8_t s_deferResReg = 0, s_deferOp1Reg = 0, s_deferOp2Reg = 0;
+
+static inline void resetDeferredFlags() {
+    s_deferCr6Flags = false;
+    s_deferFlagKind = DEFER_NONE;
+}
+
 
 static inline bool emitCr6CondTest(uint32_t *&p, uint8_t cond, Cr6FuseMode mode,
                                    uint32_t *&slot, uint8_t &bi, bool &trueWhenSet) {
@@ -2538,6 +2548,11 @@ void ArmPpcJit::emitUpdateCmpZero(uint32_t *&p, uint8_t op1Reg) {
         s_cr6Ready = true;
         s_cr6ReadyMode = CR6_SUB_UNSIGN;
     }
+    if (s_deferCr6Flags && s_cr6Ready) {
+        s_deferFlagKind = DEFER_CMP_ZERO;
+        s_deferOp1Reg = op1Reg;
+        return;
+    }
     uint8_t cr = cpsrOrLoad(p, JitPpc::R6);
     *p++ = JitPpc::rlwinm(cr, cr, 0, 4, 31);     // clear N,Z,C,V
     *p++ = JitPpc::oris(cr, cr, 0x2000u);        // C = 1, V = 0
@@ -2553,6 +2568,11 @@ void ArmPpcJit::emitUpdateNZ(uint32_t *&p, uint8_t resReg) {
         s_cr6Ready = true;
         s_cr6ReadyMode = CR6_ZERO;
     }
+    if (s_deferCr6Flags && s_cr6Ready) {
+        s_deferFlagKind = DEFER_NZ;
+        s_deferResReg = resReg;
+        return;
+    }
     uint8_t cr = cpsrOrLoad(p, JitPpc::R6);
     emitInsertBit(p, cr, resReg, 31, 31);                  // N = res[31]
     *p++ = JitPpc::cntlzw(JitPpc::R7, resReg);             // R7 = 32 (bit 5) iff res == 0
@@ -2566,6 +2586,13 @@ void ArmPpcJit::emitUpdateAddNZCV(uint32_t *&p, uint8_t resReg, uint8_t op1Reg, 
         *p++ = JitPpc::cmpwi(6, resReg, 0);
         s_cr6Ready = true;
         s_cr6ReadyMode = CR6_ZERO;
+    }
+    if (s_deferCr6Flags && s_cr6Ready && resReg != op1Reg && resReg != op2Reg) {
+        s_deferFlagKind = DEFER_ADD_NZCV;
+        s_deferResReg = resReg;
+        s_deferOp1Reg = op1Reg;
+        s_deferOp2Reg = op2Reg;
+        return;
     }
     uint8_t cr = cpsrOrLoad(p, JitPpc::R6);
     emitInsertBit(p, cr, resReg, 31, 31);                  // N = res[31]
@@ -2595,6 +2622,13 @@ void ArmPpcJit::emitUpdateSubNZCV(uint32_t *&p, uint8_t resReg, uint8_t op1Reg, 
         s_cr6Ready = true;
         s_cr6ReadyMode = CR6_SUB_UNSIGN;
     }
+    if (s_deferCr6Flags && s_cr6Ready && resReg != op1Reg && resReg != op2Reg) {
+        s_deferFlagKind = DEFER_SUB_NZCV;
+        s_deferResReg = resReg;
+        s_deferOp1Reg = op1Reg;
+        s_deferOp2Reg = op2Reg;
+        return;
+    }
     uint8_t cr = cpsrOrLoad(p, JitPpc::R6);
     emitInsertBit(p, cr, resReg, 31, 31);                  // N = res[31]
     *p++ = JitPpc::cntlzw(JitPpc::R7, resReg);
@@ -2606,6 +2640,28 @@ void ArmPpcJit::emitUpdateSubNZCV(uint32_t *&p, uint8_t resReg, uint8_t op1Reg, 
     *p++ = JitPpc::and_(JitPpc::R8, JitPpc::R8, JitPpc::R9); // R8 = (op1 ^ op2) & ~(res ^ op2)
     emitInsertBit(p, cr, JitPpc::R8, 28, 31);              // V = R8[31]
     commitCpsr(p, cr);
+}
+
+void ArmPpcJit::emitDeferredFlags(uint32_t *&p, bool recomputeXer) {
+    if (s_deferFlagKind == DEFER_NONE) return;
+    const DeferFlagKind k = s_deferFlagKind;
+    const bool savedDefer = s_deferCr6Flags;
+    const Cr6FuseMode savedReq = s_cr6Req;
+    s_deferCr6Flags = false;
+    s_cr6Req = CR6_NONE;
+    if (k == DEFER_CMP_ZERO) {
+        ArmPpcJit::emitUpdateCmpZero(p, s_deferOp1Reg);
+    } else if (k == DEFER_NZ) {
+        ArmPpcJit::emitUpdateNZ(p, s_deferResReg);
+    } else if (k == DEFER_SUB_NZCV) {
+        if (recomputeXer) *p++ = JitPpc::subfc(s_deferResReg, s_deferOp2Reg, s_deferOp1Reg);
+        ArmPpcJit::emitUpdateSubNZCV(p, s_deferResReg, s_deferOp1Reg, s_deferOp2Reg);
+    } else if (k == DEFER_ADD_NZCV) {
+        if (recomputeXer) *p++ = JitPpc::addc(s_deferResReg, s_deferOp1Reg, s_deferOp2Reg);
+        ArmPpcJit::emitUpdateAddNZCV(p, s_deferResReg, s_deferOp1Reg, s_deferOp2Reg);
+    }
+    s_deferCr6Flags = savedDefer;
+    s_cr6Req = savedReq;
 }
 
 bool ArmPpcJit::emitNativeThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcode, int &outCycles, bool emitFlags) {
@@ -5230,15 +5286,20 @@ bool ArmPpcJit::emitInlineBranchArm(uint32_t *&p, Interpreter *cpu, uint32_t opc
         int32_t backBytes = (int32_t)(loopTop - p) * 4;
         assert(backBytes >= -32768 && backBytes <= 32764);
         *p++ = JitPpc::bne((int16_t)backBytes);
+        emitDeferredFlags(p, true);
         emitExit(takenDelta, newR15, 0, true);
         *bFalse = JitPpc::bc(brTrueWhenSet ? 4u : 12u, brBi, (int16_t)((p - bFalse) * 4));
+        emitDeferredFlags(p, false);
         emitExit((int32_t)totalDelta, brAddr + 8u, notTakenCycles, true);
+        resetDeferredFlags();
         return true;
     }
 
     emitExit(takenDelta, newR15, prefixCycles + 3, false, !useFastSamePage);
     *bFalse = JitPpc::bc(brTrueWhenSet ? 4u : 12u, brBi, (int16_t)((p - bFalse) * 4));
+    emitDeferredFlags(p, false);
     emitExit((int32_t)totalDelta, brAddr + 8u, notTakenCycles, false, false);
+    resetDeferredFlags();
     return true;
 }
 
@@ -5334,9 +5395,12 @@ bool ArmPpcJit::emitInlineBranchThumb(uint32_t *&p, Interpreter *cpu, uint16_t o
         int32_t backBytes = (int32_t)(loopTop - p) * 4;
         assert(backBytes >= -32768 && backBytes <= 32764);
         *p++ = JitPpc::bne((int16_t)backBytes);
+        emitDeferredFlags(p, true);
         emitExit(takenDelta, newR15, 0, true);
         *bFalse = JitPpc::bc(brTrueWhenSet ? 4u : 12u, brBi, (int16_t)((p - bFalse) * 4));
+        emitDeferredFlags(p, false);
         emitExit((int32_t)totalDelta, brAddr + 4u, prefixCycles + 1, true);
+        resetDeferredFlags();
         return true;
     }
 
@@ -9258,6 +9322,18 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         emitReloadPinned(p);
     }
 
+    struct HoistGuard { ~HoistGuard() { clearAllHoistSlots(); s_coldEnabled = false; resetColdBuf(); s_cr6Req = CR6_NONE; s_cr6Ready = false; s_cr6ReadyMode = CR6_NONE; resetDeferredFlags(); } } hoistGuard;
+    clearAllHoistSlots();
+    resetColdBuf();
+    s_coldEnabled = true;
+    s_cr6Req = CR6_NONE;
+    s_cr6Ready = false;
+    s_cr6ReadyMode = CR6_NONE;
+    resetDeferredFlags();
+
+    int slotEndIdx[MAX_HOIST_SLOTS] = {-1, -1, -1};
+    int8_t slotBaseReg[MAX_HOIST_SLOTS] = {-1, -1, -1};
+
     bool anyChecked = false;
     uint32_t *loopTop = nullptr;
     if (wantSelfLoop) {
@@ -9304,6 +9380,94 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         s_regCache.analyzeAndSelect(opList, nativeStart, nativeCount, emitFlagsList, sideExit,
                                     thumb, cpu->arm7, hasBranchTerm, isInlineBr, branchOpcode, true);
         s_regCache.emitPreload(p);
+        // Pre-loopTop invariant fastmem+alignment hoisting for self-loops (sawStore is false, minHits=1)
+        if (fusedTailStart < 0 && anyMemInPrefix) {
+            uint8_t loopHoistRegs[MAX_HOIST_SLOTS];
+            int maxLoopHoist = 0;
+            loopHoistRegs[maxLoopHoist++] = JitPpc::R10;
+#if NOODS_JIT_PINNED
+            const int f27 = (BlockRegCache::FIRST_PPC + BlockRegCache::MAX_SLOTS - 1 == JitPpc::R27) ? (BlockRegCache::MAX_SLOTS - 1) : 99;
+            const int f26 = (BlockRegCache::FIRST_PPC <= JitPpc::R26) ? (JitPpc::R26 - BlockRegCache::FIRST_PPC) : -1;
+            if (!s_regCache.active || s_regCache.slotCount <= f27) loopHoistRegs[maxLoopHoist++] = JitPpc::R27;
+            if (f26 >= 0 && (!s_regCache.active || s_regCache.slotCount <= f26)) loopHoistRegs[maxLoopHoist++] = JitPpc::R26;
+#else
+            if (!s_regCache.active || s_regCache.slotCount <= 7) loopHoistRegs[maxLoopHoist++] = JitPpc::R27;
+            if (!s_regCache.active || s_regCache.slotCount <= 6) loopHoistRegs[maxLoopHoist++] = JitPpc::R26;
+#endif
+            const uint32_t rmTblOff = (uint32_t)(offsetof(Core, memory) + (cpu->arm7 ? offsetof(Memory, readMap7) : offsetof(Memory, readMap9A)));
+            for (uint16_t i = nativeStart; i < nativeCount; i++) {
+                if (sideExit[i] || inlinedJump[i]) continue;
+                uint8_t rn0 = 0, sz0 = 0, rd0 = 0;
+                int32_t off0 = 0;
+                bool st0 = false;
+                if (!decodeHoistMemOp(thumb, cpu->arm7, opList[i], rn0, off0, sz0, st0, rd0) || st0) continue;
+                if ((bodyWrittenRegs & (1u << rn0)) != 0u) continue;
+                bool alreadyActive = false;
+                int freeSlot = -1;
+                for (int s = 0; s < maxLoopHoist; s++) {
+                    if (slotEndIdx[s] >= 0 && slotBaseReg[s] == (int8_t)rn0) { alreadyActive = true; break; }
+                    if (freeSlot < 0 && slotEndIdx[s] < 0) freeSlot = s;
+                }
+                if (alreadyActive || freeSlot < 0) continue;
+                int32_t minOff = off0, maxEnd = off0 + sz0 - 1;
+                bool needA4 = (sz0 == 4), needA2 = (sz0 == 2);
+                bool allOk = true;
+                for (uint16_t j = nativeStart; j < nativeCount; j++) {
+                    if (sideExit[j] || inlinedJump[j]) { allOk = false; break; }
+                    uint8_t rnJ = 0, szJ = 0, rdJ = 0;
+                    int32_t offJ = 0;
+                    bool stJ = false;
+                    if (decodeHoistMemOp(thumb, cpu->arm7, opList[j], rnJ, offJ, szJ, stJ, rdJ) && rnJ == rn0) {
+                        if (stJ || rdJ == rn0) { allOk = false; break; }
+                        int32_t nMin = (offJ < minOff) ? offJ : minOff;
+                        int32_t nMax = ((offJ + szJ - 1) > maxEnd) ? (offJ + szJ - 1) : maxEnd;
+                        if ((nMax - nMin) > 2048) { allOk = false; break; }
+                        minOff = nMin; maxEnd = nMax;
+                        if (szJ == 4) needA4 = true;
+                        if (szJ == 2) needA2 = true;
+                    } else if (!instrPreservesHoist(thumb, cpu->arm7, opList[j], emitFlagsList[j], rn0)) {
+                        allOk = false; break;
+                    }
+                }
+                if (!allOk) continue;
+                const uint8_t hPpc = loopHoistRegs[freeSlot];
+                uint32_t *hFails[4];
+                int hFailCnt = 0;
+                uint8_t rnR = regOrLoad(p, rn0, JitPpc::R3);
+                if (needA4) {
+                    *p++ = JitPpc::andi_rc(JitPpc::R0, rnR, 3u);
+                    hFails[hFailCnt++] = p++;
+                } else if (needA2) {
+                    *p++ = JitPpc::andi_rc(JitPpc::R0, rnR, 1u);
+                    hFails[hFailCnt++] = p++;
+                }
+                uint8_t loR = rnR;
+                if (minOff != 0) {
+                    *p++ = JitPpc::addi(JitPpc::R3, rnR, (int16_t)minOff);
+                    loR = JitPpc::R3;
+                }
+                *p++ = JitPpc::rlwinm(JitPpc::R7, loR, 0, 20, 31);
+                *p++ = JitPpc::cmplwi(0, JitPpc::R7, (uint16_t)(0xFFFu - (uint32_t)(maxEnd - minOff)));
+                uint32_t *bCross = p++;
+                *p++ = JitPpc::rlwinm(JitPpc::R5, loR, 22, 10, 29);
+                emitLoadTablePtr(p, JitPpc::R6, JitPpc::R5, (uint32_t)(uintptr_t)cpu->core + rmTblOff);
+                *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
+                uint32_t *bNull = p++;
+                *p++ = JitPpc::add(hPpc, JitPpc::R6, JitPpc::R7);
+                uint32_t *bOk = p++;
+                uint32_t *hFail = p;
+                *p++ = JitPpc::li(hPpc, 0);
+                uint32_t *hDone = p;
+                for (int f = 0; f < hFailCnt; f++) *hFails[f] = JitPpc::bne((int16_t)((hFail - hFails[f]) * 4));
+                *bCross = JitPpc::bgt((int16_t)((hFail - bCross) * 4));
+                *bNull  = JitPpc::beq((int16_t)((hFail - bNull) * 4));
+                *bOk    = JitPpc::b((int32_t)((hDone - bOk) * 4));
+                s_hoist[freeSlot] = {true, hPpc, (int8_t)rn0, (uint16_t)(nativeCount - 1u),
+                                     minOff, maxEnd, true, false, needA4, needA2};
+                slotEndIdx[freeSlot] = (int)(nativeCount - 1u);
+                slotBaseReg[freeSlot] = (int8_t)rn0;
+            }
+        }
         loopTop = p;
     }
 
@@ -9382,8 +9546,6 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
 
     HoistSeg hoistSegs[24];
     int hoistSegCnt = 0;
-    int slotEndIdx[MAX_HOIST_SLOTS] = {-1, -1, -1};
-    int8_t slotBaseReg[MAX_HOIST_SLOTS] = {-1, -1, -1};
     for (uint16_t i = nativeStart; i < nativeCount && hoistSegCnt < 24; i++) {
         for (int s = 0; s < maxConcurrentHoist; s++) {
             if (slotEndIdx[s] >= 0 && slotEndIdx[s] < (int)i) {
@@ -9442,13 +9604,6 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         }
     }
     int nextHoistSeg = 0;
-    struct HoistGuard { ~HoistGuard() { clearAllHoistSlots(); s_coldEnabled = false; resetColdBuf(); s_cr6Req = CR6_NONE; s_cr6Ready = false; s_cr6ReadyMode = CR6_NONE; } } hoistGuard;
-    clearAllHoistSlots();
-    resetColdBuf();
-    s_coldEnabled = true;
-    s_cr6Req = CR6_NONE;
-    s_cr6Ready = false;
-    s_cr6ReadyMode = CR6_NONE;
 
     int cr6ProdIdx = -1;
     Cr6FuseMode cr6ProdMode = CR6_NONE;
@@ -9494,6 +9649,67 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         }
     }
 
+    bool deferCr6Prod = false;
+    if (cr6ProdIdx >= (int)nativeStart) {
+        auto isReadOnlyFlagOp = [&](uint32_t op) -> bool {
+            if (thumb) {
+                uint16_t o = (uint16_t)op;
+                if ((o & 0xF800u) == 0x2800u) return true; // CMP Rd, #imm8
+                if ((o & 0xFFC0u) == 0x4200u || (o & 0xFFC0u) == 0x4280u || (o & 0xFFC0u) == 0x42C0u) return true; // TST/CMP/CMN reg
+                if ((o & 0xFF00u) == 0x4500u) return true; // CMP hi-reg
+                return false;
+            } else {
+                if ((op >> 28) != 0xEu) return false;
+                uint32_t top3 = (op >> 25) & 7u;
+                if (top3 != 0u && top3 != 1u) return false;
+                if (top3 == 0u && (op & 0x90u) == 0x90u) return false;
+                uint8_t alu = (uint8_t)((op >> 21) & 0xFu);
+                bool sBit = (op & (1u << 20)) != 0u;
+                return sBit && (alu >= 0x8u && alu <= 0xBu); // TST, TEQ, CMP, CMN
+            }
+        };
+        auto bodyReadsFlags = [&](int from, int to, bool allowFusedCond) -> bool {
+            for (int k = from; k < to; k++) {
+                if (inlinedJump[k] || sideExit[k]) return true;
+                uint32_t opK = opList[k];
+                if (!thumb) {
+                    if (!allowFusedCond && (opK >> 28) != 0xEu) return true;
+                    if (armReadsCarry(opK)) return true;
+                    if ((opK & 0x0FB00FF0u) == 0x01000000u) return true; // MRS
+                } else {
+                    if (((uint16_t)opK & 0xFC00u) == 0x4000u) {
+                        uint8_t tAlu = (uint8_t)(((uint16_t)opK >> 6) & 0xFu);
+                        if (tAlu == 0x5u || tAlu == 0x6u) return true; // ADC/SBC
+                    }
+                }
+            }
+            return false;
+        };
+        if (loopTop && fusedTailStart < 0 && cr6ProdIdx == (int)nativeCount - 1 &&
+            isReadOnlyFlagOp(opList[cr6ProdIdx]) &&
+            !bodyReadsFlags((int)nativeStart, (int)nativeCount, false)) {
+            deferCr6Prod = true;
+        } else if (!loopTop && !thumb && !firstIsLoad && !anySideExit && !anyInlinedJump &&
+                   fusedTailStart > (int)nativeStart && cr6ProdIdx == fusedTailStart - 1 &&
+                   hasBranchTerm && isInlineSamePageBr && (branchOpcode & (1u << 24)) == 0u &&
+                   isReadOnlyFlagOp(opList[cr6ProdIdx])) {
+            uint32_t brAddr = instrPC + (uint32_t)totalDelta;
+            int32_t off = (int32_t)(branchOpcode << 8) >> 6;
+            uint32_t target = (brAddr + 8u + (uint32_t)off) & ~3u;
+            if (target == instrPC && (opcode0 >> 28) == 0xEu &&
+                armWrittenFlagsMask(cpu->arm7, opcode0) == 0xFu &&
+                !armReadsCarry(opcode0) &&
+                !bodyReadsFlags((int)nativeStart, fusedTailStart, false) &&
+                !bodyReadsFlags(fusedTailStart, (int)nativeCount, true)) {
+                bool tailWritesFlags = false;
+                for (int k = fusedTailStart; k < (int)nativeCount; k++) {
+                    if (armWrittenFlagsMask(cpu->arm7, opList[k]) != 0u) { tailWritesFlags = true; break; }
+                }
+                if (!tailWritesFlags) deferCr6Prod = true;
+            }
+        }
+    }
+
     if (!loopTop) {
         for (uint16_t m = nativeStart; m < nativeCount; m++) {
             const uint32_t opM0 = opList[m];
@@ -9501,6 +9717,7 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
             if (isMem0 && exitAfter[oldEnd[m] < MAX_BLOCK_INSTRS ? oldEnd[m] : MAX_BLOCK_INSTRS]) {
                 *p++ = JitPpc::li(JitPpc::R29, -1);
                 anyChecked = true;
+                deferCr6Prod = false;
                 break;
             }
         }
@@ -9656,9 +9873,11 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
             cm = 1;
         } else {
             s_cr6Req = ((int)m == cr6ProdIdx) ? cr6ProdMode : CR6_NONE;
+            s_deferCr6Flags = (deferCr6Prod && (int)m == cr6ProdIdx);
             bool okM = thumb ? emitNativeThumb(p, cpu, (uint16_t)opM, cm, emitFlagsList[m])
                              : emitNativeArm(p, cpu, opM, cm, emitFlagsList[m]);
             s_cr6Req = CR6_NONE;
+            s_deferCr6Flags = false;
             assert(okM);
             (void)okM;
         }
