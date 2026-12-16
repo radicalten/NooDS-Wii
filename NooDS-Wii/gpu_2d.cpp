@@ -152,8 +152,10 @@ void Gpu2D::loadState(FILE *file) {
     memset(pre3dValid, 0, sizeof(pre3dValid));
     memset(pre3dOutDirect, 0, sizeof(pre3dOutDirect));
     memset(directGx3DLineZero, 0, sizeof(directGx3DLineZero));
+    memset(directGx3DObjValid, 0, sizeof(directGx3DObjValid));
     directGx3DFrame = false;
     memset(directGxM5LineZero, 0, sizeof(directGxM5LineZero));
+    memset(directGxM5ObjValid, 0, sizeof(directGxM5ObjValid));
     directGxM5Frame = false;
     directGxM5TexKey[0].valid = false;
     directGxM5TexKey[1].valid = false;
@@ -370,6 +372,8 @@ int Gpu2D::buildObjectLine(int line) {
 // superset: each selected entry still goes through the same tests as before, in OAM order.
 void Gpu2D::buildObjectMask() {
     memset(objMask, 0, sizeof(objMask));
+    memset(objLineHash0, 0, sizeof(objLineHash0));
+    memset(objLineHash1, 0, sizeof(objLineHash1));
     for (int i = 0; i < 128; i++) {
         const uint8_t byte = oam[i * 8 + 1];
         if ((byte & 0x3) == 2)
@@ -405,8 +409,23 @@ void Gpu2D::buildObjectMask() {
             from = (y < 0) ? 0 : y;
             to = (y + height2 > 192) ? 192 : y + height2;
         }
+        uint64_t h0 = ((uint64_t)obj0) | ((uint64_t)obj1 << 16) | ((uint64_t)obj2 << 32) | ((uint64_t)(i + 1) << 48);
+        uint64_t h1 = h0 * 0x9E3779B97F4A7C15ULL;
+        if (obj0 & BIT(8)) {
+            const uint32_t pBase = ((obj1 >> 9) & 0x1F) * 0x20u;
+            const uint64_t aff = ((uint64_t)U8TO16(oam, pBase + 0x06)) |
+                                 ((uint64_t)U8TO16(oam, pBase + 0x0E) << 16) |
+                                 ((uint64_t)U8TO16(oam, pBase + 0x16) << 32) |
+                                 ((uint64_t)U8TO16(oam, pBase + 0x1E) << 48);
+            h0 ^= aff * 0xBF58476D1CE4E5B9ULL;
+            h1 ^= aff * 0x94D049BB133111EBULL;
+        }
         const uint32_t bit = 1u << (i & 31);
-        for (int l = from; l < to; l++) objMask[l][i >> 5] |= bit;
+        for (int l = from; l < to; l++) {
+            objMask[l][i >> 5] |= bit;
+            objLineHash0[l] = (objLineHash0[l] ^ h0) * 0x100000001B3ULL;
+            objLineHash1[l] = (objLineHash1[l] * 0x9E3779B185EBCA87ULL) ^ h1;
+        }
     }
 }
 
@@ -790,6 +809,7 @@ void Gpu2D::backfillDirectGx3D(int upToLine) {
             }
         }
         directGx3DLineZero[y] = false;
+        directGx3DObjValid[y] = false;
         pre3dOutDirect[y] = false;
         fbStripGen[y >> 2]++;
     }
@@ -859,6 +879,7 @@ void Gpu2D::backfillDirectGxM5(int upToLine, bool prioReason) {
             dst[x] = (ov & BIT(31)) ? (ov & ~BIT(31)) : rgb5ToRgb6(l0[x]);
         }
         directGxM5LineZero[y] = false;
+        directGxM5ObjValid[y] = false;
         fbStripGen[y >> 2]++;
     }
     l1Needed = savedL1;
@@ -1096,14 +1117,87 @@ void Gpu2D::drawScanline(int line) {
         directGx3DFrame = false;
 #endif
     }
+    bool canD3DObjCache = false;
+    Direct3DObjKey curD3DObjKey;
     if (engine == 0 && directGx3DFrame) {
         if (rawNeeded || !noMasterBright || dispMode != 1 || bgMode != 0 ||
             (dispCnt & (BIT(3) | BIT(8))) != (BIT(3) | BIT(8))) {
             backfillDirectGx3D(line);
-        } else if (line == 0) {
-            directGx3DBackdrop = rgb5ToRgb6(U8TO16(palette, 0) & ~BIT(15));
+        } else {
+            if (line == 0)
+                directGx3DBackdrop = rgb5ToRgb6(U8TO16(palette, 0) & ~BIT(15));
+            // Per-scanline dirty cache for Engine A direct-GX 3D + OBJ overlay (BG1..3 off, no blend)
+            if (NOODS_OBJ_MASK && (unsigned)line < 192u && !Settings::highRes3D &&
+                (dispCnt & 0x0E00) == 0 && (bldCnt & 0x3F00) == 0) {
+                const uint8_t dRawBld = (bldCnt >> 6) & 0x3;
+                const bool dNoT1 = (bldCnt & 0x003F) == 0;
+                const uint8_t dBld = (dNoT1 || (dRawBld >= 2 && bldY == 0) || dRawBld == 1) ? 0 : dRawBld;
+                if (dBld == 0) {
+                    bool lineMayHaveObj = false;
+                    if (dispCnt & BIT(12)) {
+                        const uint32_t gen = core->memory.oamEngGen[0];
+                        if (objMaskGen != gen) {
+                            objMaskGen = gen;
+                            buildObjectMask();
+                        }
+                        lineMayHaveObj = (objMask[line][0] | objMask[line][1] | objMask[line][2] | objMask[line][3]) != 0;
+                    }
+                    if (!lineMayHaveObj) {
+                        bool bg0AllOn = true;
+                        if (dispCnt & 0xE000) {
+                            if (!(winOut & BIT(0))) bg0AllOn = false;
+                            if (bg0AllOn && (dispCnt & BIT(13)) && winVFlag[0] && !(winIn & BIT(0))) bg0AllOn = false;
+                            if (bg0AllOn && (dispCnt & BIT(14)) && winVFlag[1] && !(winIn & BIT(8))) bg0AllOn = false;
+                        }
+                        if (bg0AllOn) {
+                            if (!directGx3DLineZero[line]) {
+                                memset(&framebuffer[line * 256], 0, 256 * sizeof(uint32_t));
+                                directGx3DLineZero[line] = true;
+                                directGx3DObjValid[line] = false;
+                                pre3dOutDirect[line] = false;
+                                fbGen++; fbStripGen[line >> 2]++;
+                            }
+                            winMaskValid = false;
+                            objectLineCount = 0;
+                            objectLineHasWin = false;
+                            l1Needed = false;
+                            return;
+                        }
+                    }
+                    canD3DObjCache = true;
+                    curD3DObjKey.dispCnt = dispCnt;
+                    curD3DObjKey.vramObjGen = lineMayHaveObj ? core->memory.vramObjGen[0] : 0u;
+                    curD3DObjKey.palGen = core->memory.palGen[0];
+                    curD3DObjKey.misc = (uint32_t)(bgCnt[0] & 3u) | ((uint32_t)mosaic << 16);
+                    if (dispCnt & 0xE000) {
+                        curD3DObjKey.winInOut = (uint32_t)winIn | ((uint32_t)winOut << 16);
+                        curD3DObjKey.win0Pack = ((dispCnt & BIT(13)) && winVFlag[0])
+                            ? ((uint32_t)(winX1[0] & 0x1FF) | ((uint32_t)(winX2[0] & 0x1FF) << 9) |
+                               ((uint32_t)winHFlip[0] << 18) | (1u << 19))
+                            : 0u;
+                        curD3DObjKey.win1Pack = ((dispCnt & BIT(14)) && winVFlag[1])
+                            ? ((uint32_t)(winX1[1] & 0x1FF) | ((uint32_t)(winX2[1] & 0x1FF) << 9) |
+                               ((uint32_t)winHFlip[1] << 18) | (1u << 19))
+                            : 0u;
+                    } else {
+                        curD3DObjKey.winInOut = 0u;
+                        curD3DObjKey.win0Pack = 0u;
+                        curD3DObjKey.win1Pack = 0u;
+                    }
+                    curD3DObjKey.objHash0 = lineMayHaveObj ? objLineHash0[line] : 0ULL;
+                    curD3DObjKey.objHash1 = lineMayHaveObj ? objLineHash1[line] : 0ULL;
+                    if (directGx3DObjValid[line] && directGx3DObjKey[line] == curD3DObjKey) {
+                        winMaskValid = false;
+                        objectLineCount = 0;
+                        objectLineHasWin = false;
+                        l1Needed = false;
+                        return;
+                    }
+                }
+            }
         }
     }
+    if (engine == 0) directGx3DObjValid[line] = false;
 
 #if NOODS_GX_DIRECT_M5
     if (engine == 1) {
@@ -1168,8 +1262,10 @@ void Gpu2D::drawScanline(int line) {
                 backfillDirectGxM5(line, false);
             } else {
                 bool lineMayHaveObj = false;
+                const bool canM5ObjCache = NOODS_OBJ_MASK && (unsigned)line < 192u;
+                DirectM5ObjKey curM5ObjKey;
                 if (dispCnt & BIT(12)) {
-                    if (NOODS_OBJ_MASK && (unsigned)line < 192u) {
+                    if (canM5ObjCache) {
                         const uint32_t gen = core->memory.oamEngGen[1];
                         if (objMaskGen != gen) {
                             objMaskGen = gen;
@@ -1180,6 +1276,25 @@ void Gpu2D::drawScanline(int line) {
                         lineMayHaveObj = true;
                     }
                 }
+                if (canM5ObjCache && lineMayHaveObj) {
+                    curM5ObjKey.dispCnt = dispCnt;
+                    curM5ObjKey.vramObjGen = core->memory.vramObjGen[1];
+                    curM5ObjKey.palGen = core->memory.palGen[1];
+                    curM5ObjKey.misc = (uint32_t)mosaic | ((uint32_t)(uint8_t)directGxM5MinBgPrio << 16) | ((uint32_t)m5NoT2 << 24);
+                    curM5ObjKey.objHash0 = objLineHash0[line];
+                    curM5ObjKey.objHash1 = objLineHash1[line];
+                    if (directGxM5ObjValid[line] && directGxM5ObjKey[line] == curM5ObjKey) {
+                        objectLineCount = 0;
+                        objectLineHasWin = false;
+                        winMaskValid = false;
+                        has3DTranslucent = false;
+                        l1Needed = false;
+                        if (dispCnt & BIT(10)) { internalX[0] += bgPB[0]; internalY[0] += bgPD[0]; }
+                        if (dispCnt & BIT(11)) { internalX[1] += bgPB[1]; internalY[1] += bgPD[1]; }
+                        return;
+                    }
+                }
+                directGxM5ObjValid[line] = false;
                 objectLineCount = lineMayHaveObj ? buildObjectLineDs(line) : 0;
                 objectLineHasWin = false;
                 winMaskValid = false;
@@ -1239,6 +1354,10 @@ void Gpu2D::drawScanline(int line) {
                             fbGen++;
                             fbStripGen[line >> 2]++;
                         }
+                        if (canM5ObjCache) {
+                            directGxM5ObjKey[line] = curM5ObjKey;
+                            directGxM5ObjValid[line] = true;
+                        }
                         if (dispCnt & BIT(10)) { internalX[0] += bgPB[0]; internalY[0] += bgPD[0]; }
                         if (dispCnt & BIT(11)) { internalX[1] += bgPB[1]; internalY[1] += bgPD[1]; }
                         return;
@@ -1248,6 +1367,7 @@ void Gpu2D::drawScanline(int line) {
         }
     }
 #endif
+    if (engine == 1) directGxM5ObjValid[line] = false;
 
     // Tier 1: Full-scanline dirty cache for static Mode 0 and Mode 5 non-3D lines without windows.
     bool saveLineCache = false;
@@ -2128,6 +2248,10 @@ void Gpu2D::drawScanline(int line) {
                         directGx3DLineZero[line] = false;
                         pre3dOutDirect[line] = false;
                         fbGen++; fbStripGen[line >> 2]++;
+                    }
+                    if (canD3DObjCache) {
+                        directGx3DObjKey[line] = curD3DObjKey;
+                        directGx3DObjValid[line] = true;
                     }
                     winMaskValid = false;
                     objectLineCount = 0;

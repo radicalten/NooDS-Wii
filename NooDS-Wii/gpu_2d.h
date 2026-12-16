@@ -220,9 +220,42 @@ private:
     uint32_t pre3dBehindGen = 1;
     bool directGx3DLineZero[192] = {};
     uint32_t directGx3DBackdrop = 0;
+    struct Direct3DObjKey {
+        uint32_t dispCnt;
+        uint32_t vramObjGen;
+        uint32_t palGen;
+        uint32_t misc;
+        uint32_t winInOut;
+        uint32_t win0Pack;
+        uint32_t win1Pack;
+        uint64_t objHash0;
+        uint64_t objHash1;
+        bool operator==(const Direct3DObjKey &o) const {
+            return dispCnt == o.dispCnt && vramObjGen == o.vramObjGen && palGen == o.palGen &&
+                   misc == o.misc && winInOut == o.winInOut &&
+                   win0Pack == o.win0Pack && win1Pack == o.win1Pack &&
+                   objHash0 == o.objHash0 && objHash1 == o.objHash1;
+        }
+    };
+    Direct3DObjKey directGx3DObjKey[192] = {};
+    bool directGx3DObjValid[192] = {};
     void backfillDirectGx3D(int upToLine);
     bool directGxM5Frame = false;
     bool directGxM5LineZero[192] = {};
+    struct DirectM5ObjKey {
+        uint32_t dispCnt;
+        uint32_t vramObjGen;
+        uint32_t palGen;
+        uint32_t misc;
+        uint64_t objHash0;
+        uint64_t objHash1;
+        bool operator==(const DirectM5ObjKey &o) const {
+            return dispCnt == o.dispCnt && vramObjGen == o.vramObjGen && palGen == o.palGen &&
+                   misc == o.misc && objHash0 == o.objHash0 && objHash1 == o.objHash1;
+        }
+    };
+    DirectM5ObjKey directGxM5ObjKey[192] = {};
+    bool directGxM5ObjValid[192] = {};
     uint32_t directGxM5DispCnt = 0;
     uint16_t directGxM5BgCnt[2] = {};
     uint32_t directGxM5Backdrop = 0;
@@ -321,6 +354,8 @@ private:
     };
     ParsedObj parsedObj[128] = {};
     uint32_t objMask[192][4] = {};
+    uint64_t objLineHash0[192] = {};
+    uint64_t objLineHash1[192] = {};
     uint32_t objMaskGen = 0;
     void buildObjectMask();
     int buildObjectLineDs(int line);
