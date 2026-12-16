@@ -512,6 +512,7 @@ public:
     static int condBranchArm(Interpreter *cpu, uint32_t opcode);
     static int execBranchArm(Interpreter *cpu, uint32_t opcode, int32_t remDelta, int32_t totalDelta, int32_t prefixCycles);
     static uint32_t spinFastForward(Interpreter *cpu, uint32_t maxIters, uint32_t rd, uint32_t k, uint32_t cond);
+    static int execGxfifoCopyLoop(Interpreter *cpu, uint32_t packedRegs, uint32_t instrPC, uint32_t packedCycles);
     struct PollLoop;
     static bool analysePollLoop(const uint32_t *ops, int count, uint32_t instrPC, PollLoop &d);
     static uint32_t pollFastForward(Interpreter *cpu, const PollLoop *d);
