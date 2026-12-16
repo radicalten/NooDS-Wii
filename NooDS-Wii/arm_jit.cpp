@@ -2741,8 +2741,9 @@ void ArmPpcJit::emitUpdateAddNZCV(uint32_t *&p, uint8_t resReg, uint8_t op1Reg, 
     emitInsertBit(p, cr, resReg, 31, 31);                  // N = res[31]
     *p++ = JitPpc::cntlzw(JitPpc::R7, resReg);
     emitInsertBit(p, cr, JitPpc::R7, 30, 5);               // Z = (res == 0)
-    *p++ = JitPpc::mfxer(JitPpc::R7);
-    emitInsertBit(p, cr, JitPpc::R7, 29, 29);              // C = XER.CA (standard bit 29)
+    *p++ = JitPpc::li(JitPpc::R7, 0);
+    *p++ = JitPpc::addze(JitPpc::R7, JitPpc::R7);          // R7 = XER.CA (0/1, avoids serializing mfxer)
+    emitInsertBit(p, cr, JitPpc::R7, 29, 0);               // C = R7[0]
     *p++ = JitPpc::xor_(JitPpc::R8, resReg, op2Reg);       // R8 = res ^ op2
     *p++ = JitPpc::eqv(JitPpc::R9, op1Reg, op2Reg);        // R9 = ~(op1 ^ op2)
     *p++ = JitPpc::and_(JitPpc::R8, JitPpc::R8, JitPpc::R9); // R8 = ~(op1 ^ op2) & (res ^ op2)
@@ -2776,8 +2777,9 @@ void ArmPpcJit::emitUpdateSubNZCV(uint32_t *&p, uint8_t resReg, uint8_t op1Reg, 
     emitInsertBit(p, cr, resReg, 31, 31);                  // N = res[31]
     *p++ = JitPpc::cntlzw(JitPpc::R7, resReg);
     emitInsertBit(p, cr, JitPpc::R7, 30, 5);               // Z = (res == 0)
-    *p++ = JitPpc::mfxer(JitPpc::R7);
-    emitInsertBit(p, cr, JitPpc::R7, 29, 29);              // C = XER.CA (standard bit 29)
+    *p++ = JitPpc::li(JitPpc::R7, 0);
+    *p++ = JitPpc::addze(JitPpc::R7, JitPpc::R7);          // R7 = XER.CA (0/1, avoids serializing mfxer)
+    emitInsertBit(p, cr, JitPpc::R7, 29, 0);               // C = R7[0]
     *p++ = JitPpc::xor_(JitPpc::R8, op1Reg, op2Reg);       // R8 = op1 ^ op2
     *p++ = JitPpc::eqv(JitPpc::R9, resReg, op2Reg);        // R9 = ~(res ^ op2)
     *p++ = JitPpc::and_(JitPpc::R8, JitPpc::R8, JitPpc::R9); // R8 = (op1 ^ op2) & ~(res ^ op2)
@@ -7525,9 +7527,12 @@ bool ArmPpcJit::emitNativeDspMulArm(uint32_t *&p, Interpreter *cpu, uint32_t opc
         else   *p++ = JitPpc::extsh(JitPpc::R5, rsR);
         uint8_t dst = regOrScratch(rd, JitPpc::R3);
         *p++ = JitPpc::mullw(JitPpc::R3, JitPpc::R4, JitPpc::R5);
-        *p++ = JitPpc::addo(dst, JitPpc::R3, rnR);
-        *p++ = JitPpc::mfxer(JitPpc::R7);
-        *p++ = JitPpc::rlwinm(JitPpc::R7, JitPpc::R7, 29, 4, 4);
+        *p++ = JitPpc::add(JitPpc::R9, JitPpc::R3, rnR);
+        *p++ = JitPpc::xor_(JitPpc::R7, JitPpc::R9, rnR);
+        *p++ = JitPpc::eqv(JitPpc::R8, JitPpc::R3, rnR);
+        *p++ = JitPpc::and_(JitPpc::R7, JitPpc::R7, JitPpc::R8);
+        *p++ = JitPpc::rlwinm(JitPpc::R7, JitPpc::R7, 28, 4, 4); // sign-bit overflow -> ARM Q (bit 27)
+        if (dst != JitPpc::R9) *p++ = JitPpc::mr(dst, JitPpc::R9);
         uint8_t cR = cpsrOrLoad(p, JitPpc::R8);
         *p++ = JitPpc::or_(cR, cR, JitPpc::R7);
         commitCpsr(p, cR);
@@ -7556,9 +7561,12 @@ bool ArmPpcJit::emitNativeDspMulArm(uint32_t *&p, Interpreter *cpu, uint32_t opc
         else   *p++ = JitPpc::rlwinm(JitPpc::R5, rsR, 16, 0, 15);
         uint8_t dst = regOrScratch(rd, JitPpc::R3);
         *p++ = JitPpc::mulhw(JitPpc::R3, rmR, JitPpc::R5);
-        *p++ = JitPpc::addo(dst, JitPpc::R3, rnR);
-        *p++ = JitPpc::mfxer(JitPpc::R7);
-        *p++ = JitPpc::rlwinm(JitPpc::R7, JitPpc::R7, 29, 4, 4);
+        *p++ = JitPpc::add(JitPpc::R9, JitPpc::R3, rnR);
+        *p++ = JitPpc::xor_(JitPpc::R7, JitPpc::R9, rnR);
+        *p++ = JitPpc::eqv(JitPpc::R8, JitPpc::R3, rnR);
+        *p++ = JitPpc::and_(JitPpc::R7, JitPpc::R7, JitPpc::R8);
+        *p++ = JitPpc::rlwinm(JitPpc::R7, JitPpc::R7, 28, 4, 4); // sign-bit overflow -> ARM Q (bit 27)
+        if (dst != JitPpc::R9) *p++ = JitPpc::mr(dst, JitPpc::R9);
         uint8_t cR = cpsrOrLoad(p, JitPpc::R8);
         *p++ = JitPpc::or_(cR, cR, JitPpc::R7);
         commitCpsr(p, cR);
