@@ -218,7 +218,8 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
 
     // Same budget rule as tryExecuteBlock: the whole block must end before the next event.
     const uint32_t pref = e.prefixCycles;
-    if (__builtin_expect(core->globalCycles + ((pref & 0xFFu) << shift) >= core->events.frontCycles, 0)) {
+    const uint32_t basePref = pref & 0xFFu;
+    if (__builtin_expect(core->globalCycles + (basePref << shift) >= core->events.frontCycles, 0)) {
 #if NOODS_STEP_BLOCK
         // v1.117: the block does not fit before the next event, so the slow path would look
         // the block up again, reject it for the same reason and interpret this one
@@ -265,11 +266,10 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
             useIndep = ((baseAddr - 0x04000000u) < 0x140u);
         }
         const uint32_t rem = remFn(useIndep);
-        if (rem > 1u) {
-            // v1.117: (rem - 1) / loopCyc + 1, capped at 4096, without the divide (this runs
-            // for every entry into a loop block). Past the cap no quotient is needed; below
-            // it rem - 1 < 4096 * 255, where a 32-bit reciprocal gives the exact quotient.
-            const uint32_t n = rem - 1u;
+        if (rem > basePref + 1u) {
+            // Subtract basePref before dividing by loopCyc so self-loops never overshoot
+            // the event/slice boundary relative to the interpreter.
+            const uint32_t n = rem - basePref - 1u;
             if (__builtin_expect(loopCyc < 2u, 0)) {
                 maxIters = n / loopCyc + 1u;
                 if (maxIters > 4096u) maxIters = 4096u;
@@ -282,6 +282,9 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
 
     cpu->registersUsr[15] = r15 + step;
     cpu->pcData = pd + step;
+#if NOODS_JIT_POLL_SKIP
+    ++pollEpoch;
+#endif
     DISPATCH_STAT(++g_fdWhy[arm7?1:0][FD_ENTER]);
 #if NOODS_MPU_PURE_JIT && NOODS_MPU_PATH_STATS
     if (!arm7 && core->cp15.mpuRestricted &&
