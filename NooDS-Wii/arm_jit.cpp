@@ -9384,7 +9384,7 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         if (fusedTailStart < 0 && anyMemInPrefix) {
             uint8_t loopHoistRegs[MAX_HOIST_SLOTS];
             int maxLoopHoist = 0;
-            loopHoistRegs[maxLoopHoist++] = JitPpc::R10;
+            loopHoistRegs[maxLoopHoist++] = JitPpc::R10; // slot 0 reserved for straight-line availHoistRegs[0]
 #if NOODS_JIT_PINNED
             const int f27 = (BlockRegCache::FIRST_PPC + BlockRegCache::MAX_SLOTS - 1 == JitPpc::R27) ? (BlockRegCache::MAX_SLOTS - 1) : 99;
             const int f26 = (BlockRegCache::FIRST_PPC <= JitPpc::R26) ? (JitPpc::R26 - BlockRegCache::FIRST_PPC) : -1;
@@ -9404,7 +9404,7 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
                 if ((bodyWrittenRegs & (1u << rn0)) != 0u) continue;
                 bool alreadyActive = false;
                 int freeSlot = -1;
-                for (int s = 0; s < maxLoopHoist; s++) {
+                for (int s = 1; s < maxLoopHoist; s++) {
                     if (slotEndIdx[s] >= 0 && slotBaseReg[s] == (int8_t)rn0) { alreadyActive = true; break; }
                     if (freeSlot < 0 && slotEndIdx[s] < 0) freeSlot = s;
                 }
@@ -9689,24 +9689,6 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
             isReadOnlyFlagOp(opList[cr6ProdIdx]) &&
             !bodyReadsFlags((int)nativeStart, (int)nativeCount, false)) {
             deferCr6Prod = true;
-        } else if (!loopTop && !thumb && !firstIsLoad && !anySideExit && !anyInlinedJump &&
-                   fusedTailStart > (int)nativeStart && cr6ProdIdx == fusedTailStart - 1 &&
-                   hasBranchTerm && isInlineSamePageBr && (branchOpcode & (1u << 24)) == 0u &&
-                   isReadOnlyFlagOp(opList[cr6ProdIdx])) {
-            uint32_t brAddr = instrPC + (uint32_t)totalDelta;
-            int32_t off = (int32_t)(branchOpcode << 8) >> 6;
-            uint32_t target = (brAddr + 8u + (uint32_t)off) & ~3u;
-            if (target == instrPC && (opcode0 >> 28) == 0xEu &&
-                armWrittenFlagsMask(cpu->arm7, opcode0) == 0xFu &&
-                !armReadsCarry(opcode0) &&
-                !bodyReadsFlags((int)nativeStart, fusedTailStart, false) &&
-                !bodyReadsFlags(fusedTailStart, (int)nativeCount, true)) {
-                bool tailWritesFlags = false;
-                for (int k = fusedTailStart; k < (int)nativeCount; k++) {
-                    if (armWrittenFlagsMask(cpu->arm7, opList[k]) != 0u) { tailWritesFlags = true; break; }
-                }
-                if (!tailWritesFlags) deferCr6Prod = true;
-            }
         }
     }
 
