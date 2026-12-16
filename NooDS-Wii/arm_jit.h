@@ -55,9 +55,9 @@ static inline bool mpuPureThumb(uint16_t op) {
 #endif
 
 #if NOODS_JIT_REGCACHE
-static constexpr int16_t JIT_FRAME_SIZE     = 64;
-static constexpr int16_t JIT_LR_SAVE_OFF    = 68;
-static constexpr uint8_t JIT_SAVE_FIRST_REG = 20;
+static constexpr int16_t JIT_FRAME_SIZE     = 80;
+static constexpr int16_t JIT_LR_SAVE_OFF    = 84;
+static constexpr uint8_t JIT_SAVE_FIRST_REG = 19;
 static constexpr int16_t JIT_SAVE_OFF       = 16;
 #else
 static constexpr int16_t JIT_FRAME_SIZE     = 32;
