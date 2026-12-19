@@ -830,6 +830,48 @@ static inline unsigned candidateContext(unsigned cpuIdx) {
     return (NOODS_JIT_CONTEXT_CANDIDATES && cpuIdx == 0 && ArmPpcJit::soloBit) ? 2u : cpuIdx;
 }
 
+#ifndef NOODS_JIT_CHURN_STATS
+#define NOODS_JIT_CHURN_STATS 0
+#endif
+#if NOODS_JIT_CHURN_STATS
+// Diagnostic: does a new block start inside a block that already exists? One bit per guest
+// halfword (addresses folded to 4 MiB), per block table: 0 ARM9 solo, 1 ARM7, 2 ARM9 dual.
+static constexpr uint32_t CHURN_BITS = 1u << 21;
+enum { CHURN_FRESH, CHURN_INSIDE, CHURN_AGAIN, CHURN_KINDS };
+static uint8_t *s_churnStart[3], *s_churnInside[3];
+static uint32_t s_churnBlocks[3][CHURN_KINDS];
+static uint64_t s_churnBytes[3][CHURN_KINDS];
+
+static void churnClear() {
+    for (unsigned table = 0; table < 3; table++) {
+        if (s_churnStart[table]) std::memset(s_churnStart[table], 0, CHURN_BITS / 8);
+        if (s_churnInside[table]) std::memset(s_churnInside[table], 0, CHURN_BITS / 8);
+    }
+}
+
+static void churnRecord(unsigned table, uint32_t pc, unsigned instrs, unsigned step, uint64_t bytes) {
+    if (!s_churnStart[table]) {
+        s_churnStart[table] = static_cast<uint8_t *>(jitAllocMem2(CHURN_BITS / 8));
+        s_churnInside[table] = static_cast<uint8_t *>(jitAllocMem2(CHURN_BITS / 8));
+        if (!s_churnStart[table] || !s_churnInside[table]) Noods_FatalOom("jit_churn", CHURN_BITS / 8);
+        std::memset(s_churnStart[table], 0, CHURN_BITS / 8);
+        std::memset(s_churnInside[table], 0, CHURN_BITS / 8);
+    }
+    auto bit = [](uint32_t address) { return (address >> 1) & (CHURN_BITS - 1); };
+    const uint32_t first = bit(pc);
+    unsigned kind = CHURN_FRESH;
+    if (s_churnInside[table][first >> 3] & (1u << (first & 7))) kind = CHURN_INSIDE;
+    else if (s_churnStart[table][first >> 3] & (1u << (first & 7))) kind = CHURN_AGAIN;
+    s_churnBlocks[table][kind]++;
+    s_churnBytes[table][kind] += bytes;
+    s_churnStart[table][first >> 3] |= (uint8_t)(1u << (first & 7));
+    for (unsigned i = 1; i < instrs; i++) {
+        const uint32_t b = bit(pc + i * step);
+        s_churnInside[table][b >> 3] |= (uint8_t)(1u << (b & 7));
+    }
+}
+#endif
+
 // ---- Native guest load/store classification (ARM & Thumb) ----
 static inline bool isRegShiftAluArm(bool arm7, uint32_t opcode);
 // v1.113: ARM9 MUL/MLA and UMULL/UMLAL/SMULL/SMLAL without S and without PC operands
@@ -2071,6 +2113,9 @@ void ArmPpcJit::wrapPool() {
     }
     std::memset(pageHasBlockBits, 0, sizeof(pageHasBlockBits));
     std::memset(codeLineBits, 0, sizeof(codeLineBits));
+#if NOODS_JIT_CHURN_STATS
+    churnClear();
+#endif
     JIT_STAT(stats.poolWraps++);
     JIT_STAT(stats.poolWordsUsed = 0);
 }
@@ -10844,12 +10889,19 @@ FORCE_INLINE int ArmPpcJit::tryExecuteBlock(Interpreter *cpu, uint32_t instrPC, 
         if (bTbl == blockTable[2]) unpatchDirectSlot(0, (size_t)(bp - blockTable[2]));
         else if (bTbl == blockTable[1]) unpatchDirectSlot(1, (size_t)(bp - blockTable[1]));
 #endif
+#if NOODS_JIT_CHURN_STATS
+        const uint64_t churnBytesBefore = s_codegenTotal;
+#endif
         if (!compileBlock(cpu, instrPC, opcode, thumb, (*bp))) {
             if (!makeStepBlock(cpu, instrPC, opcode, opcode1, thumb)) // v1.121
             s_candHits[candidateContext(cpuIdx)][bIdx] = 0xFFu;
             JIT_STAT(stats.blockCompileFails[cpuIdx]++); JIT_STAT(s_rejWhy[cpuIdx][bIdx] = 6);
             return 0;
         }
+#if NOODS_JIT_CHURN_STATS
+        churnRecord(bTbl == blockTable[2] ? 2u : (unsigned)cpuIdx, instrPC, BLK_N((*bp).instrCount),
+                    thumb ? 2u : 4u, s_codegenTotal - churnBytesBefore);
+#endif
     }
 
 #if NOODS_MPU_PURE_JIT
@@ -11561,6 +11613,13 @@ void ArmPpcJit::dumpStats(FILE *f) {
         (unsigned)NOODS_JIT_LINE_ALIGN, (unsigned long long)s_codegenTotal,
         s_codegenDeferred);
     fprintf(f, "ENTRY_POLICY enabled=%u sequential_deferred=%u\n", (unsigned)NOODS_JIT_ENTRY_ONLY, s_sequentialSuppressed);
+#if NOODS_JIT_CHURN_STATS
+    for (unsigned table = 0; table < 3; table++)
+        fprintf(f, "JIT_CHURN table=%u fresh=%u bytes=%llu inside=%u bytes=%llu again=%u bytes=%llu\n", table,
+                s_churnBlocks[table][CHURN_FRESH], (unsigned long long)s_churnBytes[table][CHURN_FRESH],
+                s_churnBlocks[table][CHURN_INSIDE], (unsigned long long)s_churnBytes[table][CHURN_INSIDE],
+                s_churnBlocks[table][CHURN_AGAIN], (unsigned long long)s_churnBytes[table][CHURN_AGAIN]);
+#endif
 #if NOODS_JIT_LOAD_HIST
     for (unsigned c = 0; c < 2; ++c) {
         for (unsigned i = 0; i < 256; ++i) {

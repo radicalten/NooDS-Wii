@@ -703,6 +703,22 @@ struct NoodsTestHarness {
     static uint32_t currentFrame;
     static uint64_t startTick;
     static uint64_t accumFrameUs;
+#if NOODS_MODEL_COUNTERS
+    static constexpr uint32_t MODEL_FRAMES = 2400;
+    static ModelCounters::Totals modelCore;
+    static uint32_t modelPerFrame[MODEL_FRAMES][ModelCounters::COUNT];
+
+    // Call right after runCore(), before onFrameEnd() counts the frame.
+    static void modelFrameDone(const ModelCounters::Snapshot &start) {
+        ModelCounters::Snapshot end;
+        ModelCounters::read(end);
+        for (unsigned i = 0; i < ModelCounters::COUNT; i++) {
+            const uint32_t delta = end.value[i] - start.value[i];
+            modelCore.value[i] += delta;
+            if (currentFrame < MODEL_FRAMES) modelPerFrame[currentFrame][i] = delta;
+        }
+    }
+#endif
 
     static uint64_t fnv1a64(const void* data, size_t len, uint64_t h = 14695981039346656037ULL) {
         const uint8_t* p = (const uint8_t*)data;
@@ -1165,6 +1181,10 @@ struct NoodsTestHarness {
 #if NOODS_NDS_TASK_PROFILE
             Interpreter::dumpNdsTaskProfile(f);
 #endif
+#if NOODS_MODEL_COUNTERS
+            ModelCounters::print(f, "MODEL_CORE c=", modelCore);
+            Interpreter::dumpModelCounters(f);
+#endif
 #ifdef NOODS_V180_PROFILE
             fprintf(f, "PROFILE us 2d=%llu gba2d=%llu 3d=%llu scan1=%llu finish=%llu polygon=%llu edge=%llu clear=%llu calls poly=%llu linear=%llu dda=%llu fallback=%llu 2d=%llu gba=%llu 3d=%llu\n",
                 (unsigned long long)PPCTicksToUs(g_v180Profile[0]),
@@ -1212,6 +1232,12 @@ struct NoodsTestHarness {
                 fclose(ff);
             }
 #endif
+#if NOODS_MODEL_COUNTERS
+            if (FILE* cf = fopen("sd:/model_frames.bin", "wb")) {
+                fwrite(modelPerFrame, sizeof(modelPerFrame[0]), std::min(currentFrame, MODEL_FRAMES), cf);
+                fclose(cf);
+            }
+#endif
             fatUnmount("sd");
             fatInitDefault();
         }
@@ -1257,6 +1283,10 @@ uint32_t NoodsTestHarness::vramDumpFrom = 0, NoodsTestHarness::vramDumpTo = 0;
 uint32_t NoodsTestHarness::currentFrame = 0;
 uint64_t NoodsTestHarness::startTick = 0;
 uint64_t NoodsTestHarness::accumFrameUs = 0;
+#if NOODS_MODEL_COUNTERS
+ModelCounters::Totals NoodsTestHarness::modelCore;
+uint32_t NoodsTestHarness::modelPerFrame[NoodsTestHarness::MODEL_FRAMES][ModelCounters::COUNT];
+#endif
 
 // Extern declaration kept in sync with wii_video.cpp cursor globals.
 float g_wiiCursorMirrorUnused = 0.0f;
@@ -1440,8 +1470,15 @@ static sptr EmulatorThreadMain(void* /*arg*/) {
             Settings::frameskip = 0;
 #endif
             uint64_t t0 = PPCGetTickCount();
+#if NOODS_MODEL_COUNTERS
+            ModelCounters::Snapshot modelFrameStart;
+            ModelCounters::read(modelFrameStart);
+#endif
             ndsCore->runCore();
             uint64_t t1 = PPCGetTickCount();
+#if NOODS_MODEL_COUNTERS
+            NoodsTestHarness::modelFrameDone(modelFrameStart);
+#endif
 
             // v1.110: a plain DS frame is produced straight into a spare buffer that is then
             // swapped with the back buffer, instead of being copied with interrupts off.

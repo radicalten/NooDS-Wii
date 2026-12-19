@@ -40,6 +40,8 @@ FULL_RAM_DUMP ?= 0
 G2_SCRIPTED_INPUT ?= 0
 TEST_FAST ?= 0
 PROFILE ?= 0
+# Cache-model counters for bench runs in the patched Dolphin. Never for a real Wii.
+MODEL_COUNTERS ?= 0
 OBJ_WORD_READS ?= 1
 DS_OBJ_FAST ?= 1
 DS_OBJ_VERIFY ?= 0
@@ -155,6 +157,9 @@ ifeq ($(TEST_FAST),1)
 endif
 ifeq ($(PROFILE),1)
   TEST_DEFS += -DNOODS_V180_PROFILE=1 -DNOODS_NDS_TASK_PROFILE=1
+endif
+ifeq ($(MODEL_COUNTERS),1)
+  TEST_DEFS += -DNOODS_MODEL_COUNTERS=1
 endif
 CXXFLAGS += -O3 -fno-rtti -MMD -MP \
 -DENDIAN_BIG \

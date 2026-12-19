@@ -511,6 +511,32 @@ static uint64_t singleTaskTicks[3][MAX_TASKS];
 static uint32_t singleTaskCalls[3][MAX_TASKS];
 #endif
 
+#if NOODS_MODEL_COUNTERS
+static ModelCounters::Totals modelSingleCpu[3];
+static ModelCounters::Totals modelSingleTask[3][MAX_TASKS];
+static ModelCounters::Totals modelNdsCpu;
+static ModelCounters::Totals modelNdsTask[MAX_TASKS];
+
+void Interpreter::dumpModelCounters(FILE *f) {
+    char label[48];
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        snprintf(label, sizeof(label), "MODEL_SINGLE_CPU mode=%u c=", mode);
+        ModelCounters::print(f, label, modelSingleCpu[mode]);
+        for (unsigned task = 0; task < MAX_TASKS; ++task) {
+            if (!modelSingleTask[mode][task].value[0]) continue;
+            snprintf(label, sizeof(label), "MODEL_SINGLE_TASK mode=%u id=%u c=", mode, task);
+            ModelCounters::print(f, label, modelSingleTask[mode][task]);
+        }
+    }
+    ModelCounters::print(f, "MODEL_NDS_CPU c=", modelNdsCpu);
+    for (unsigned task = 0; task < MAX_TASKS; ++task) {
+        if (!modelNdsTask[task].value[0]) continue;
+        snprintf(label, sizeof(label), "MODEL_NDS_TASK id=%u c=", task);
+        ModelCounters::print(f, label, modelNdsTask[task]);
+    }
+}
+#endif
+
 // v1p190: number of guest instructions that reached the interpreter (per CPU).
 uint32_t g_interpCount[2];
 
@@ -2143,6 +2169,11 @@ template <bool _arm7, int shift> void Interpreter::runCoreSingle(Core &core) {
         const unsigned profileMode = core.gbaMode ? 2u : (_arm7 ? 1u : 0u);
         const uint64_t singleCpuStart = PPCGetTickCount();
 #endif
+#if NOODS_MODEL_COUNTERS
+        const unsigned modelMode = core.gbaMode ? 2u : (_arm7 ? 1u : 0u);
+        ModelCounters::Snapshot modelLast;
+        ModelCounters::read(modelLast);
+#endif
         // Run a CPU until the next scheduled task
         core.globalCycles = std::max(core.globalCycles, arm.cycles);
 #if NOODS_JIT && NOODS_JIT_BLOCKS
@@ -2231,6 +2262,9 @@ template <bool _arm7, int shift> void Interpreter::runCoreSingle(Core &core) {
 #if NOODS_NDS_TASK_PROFILE
         singleCpuTicks[profileMode] += PPCGetTickCount() - singleCpuStart;
 #endif
+#if NOODS_MODEL_COUNTERS
+        ModelCounters::mark(modelSingleCpu[modelMode], modelLast);
+#endif
         // Run all tasks scheduled up to the current timestamp, keeping mid-instruction GBA DMAs for runGbaOpcode Step 2!
         uint32_t initialTarget = core.events[0].cycles;
         uint32_t limit = std::max(initialTarget, arm.halted ? initialTarget : arm.cycles);
@@ -2252,6 +2286,9 @@ template <bool _arm7, int shift> void Interpreter::runCoreSingle(Core &core) {
             ++singleTaskCalls[profileMode][ev.task];
 #else
             core.tasks[ev.task]();
+#endif
+#if NOODS_MODEL_COUNTERS
+            ModelCounters::mark(modelSingleTask[modelMode][ev.task], modelLast);
 #endif
             if (ev.task == RESET_CYCLES) {
                 initialTarget = 0;
@@ -2310,6 +2347,10 @@ void Interpreter::runCoreNds(Core &core) {
         // Run the ARM9 and half-speed ARM7 until the next scheduled task
 #if NOODS_NDS_TASK_PROFILE
         uint64_t cpuStart = PPCGetTickCount();
+#endif
+#if NOODS_MODEL_COUNTERS
+        ModelCounters::Snapshot modelLast;
+        ModelCounters::read(modelLast);
 #endif
 #if NOODS_JIT && NOODS_JIT_BLOCKS
         const bool jitOn = Settings::armJit != 0;
@@ -2422,6 +2463,9 @@ void Interpreter::runCoreNds(Core &core) {
 #if NOODS_NDS_TASK_PROFILE
         ndsCpuTicks += PPCGetTickCount() - cpuStart;
 #endif
+#if NOODS_MODEL_COUNTERS
+        ModelCounters::mark(modelNdsCpu, modelLast);
+#endif
         // Jump to the next task and run all that are scheduled now
         uint32_t target = core.events[0].cycles;
         core.globalCycles = target;
@@ -2438,6 +2482,9 @@ void Interpreter::runCoreNds(Core &core) {
             ndsTaskCalls[ev.task]++;
 #else
             core.tasks[ev.task]();
+#endif
+#if NOODS_MODEL_COUNTERS
+            ModelCounters::mark(modelNdsTask[ev.task], modelLast);
 #endif
             if (ev.task == RESET_CYCLES)
                 target = 0;
