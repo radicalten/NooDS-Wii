@@ -971,6 +971,9 @@ struct NoodsTestHarness {
 
     static void onFrameEnd(Core* core, uint64_t frameTicks) {
         currentFrame++;
+#if NOODS_JIT_CHURN_STATS
+        { extern uint32_t g_churnFrame; g_churnFrame = currentFrame; }
+#endif
         if (currentFrame == 1) startTick = PPCGetTickCount();
         uint64_t frameUs = PPCTicksToUs(frameTicks);
         accumFrameUs += frameUs;
@@ -1230,6 +1233,20 @@ struct NoodsTestHarness {
                 fwrite(g_lastFrame, sizeof(uint32_t), scrPixels * 2, ff);
                 fflush(ff);
                 fclose(ff);
+            }
+#endif
+#if NOODS_JIT_CHURN_STATS
+            if (FILE* cf = fopen("sd:/jit_compiles.bin", "wb")) {
+                extern void churnDumpLog(FILE*);
+                churnDumpLog(cf);
+                fclose(cf);
+            }
+            {
+                FILE* pf = fopen("sd:/jit_pool.bin", "wb");
+                FILE* tf = fopen("sd:/jit_table.bin", "wb");
+                if (pf && tf) ArmPpcJit::churnDumpPool(pf, tf);
+                if (pf) fclose(pf);
+                if (tf) fclose(tf);
             }
 #endif
 #if NOODS_MODEL_COUNTERS

@@ -830,9 +830,6 @@ static inline unsigned candidateContext(unsigned cpuIdx) {
     return (NOODS_JIT_CONTEXT_CANDIDATES && cpuIdx == 0 && ArmPpcJit::soloBit) ? 2u : cpuIdx;
 }
 
-#ifndef NOODS_JIT_CHURN_STATS
-#define NOODS_JIT_CHURN_STATS 0
-#endif
 #if NOODS_JIT_CHURN_STATS
 // Diagnostic: does a new block start inside a block that already exists? One bit per guest
 // halfword (addresses folded to 4 MiB), per block table: 0 ARM9 solo, 1 ARM7, 2 ARM9 dual.
@@ -841,6 +838,25 @@ enum { CHURN_FRESH, CHURN_INSIDE, CHURN_AGAIN, CHURN_KINDS };
 static uint8_t *s_churnStart[3], *s_churnInside[3];
 static uint32_t s_churnBlocks[3][CHURN_KINDS];
 static uint64_t s_churnBytes[3][CHURN_KINDS];
+
+// Every compile, for sd:/jit_compiles.bin: frame, pc, and table | kind << 2 | instrs << 8 | bytes << 16.
+struct ChurnLogEntry { uint32_t frame, pc, info; };
+static uint32_t s_churnWipes, s_churnWipeEpochBumps;   // candidate-table wipes, and those that hit code
+static constexpr uint32_t CHURN_LOG_MAX = 40000;
+static ChurnLogEntry *s_churnLog;
+static uint32_t s_churnLogCount;
+uint32_t g_churnFrame;
+
+void churnDumpLog(FILE *f) {
+    if (s_churnLog) fwrite(s_churnLog, sizeof(ChurnLogEntry), s_churnLogCount, f);
+}
+
+// The code pool and the ARM9 and ARM7 block tables, for looking at emitted code offline.
+void ArmPpcJit::churnDumpPool(FILE *pool, FILE *tables) {
+    fwrite(codePool, sizeof(uint32_t), poolWordsUsed, pool);
+    fwrite(blockTable[2], sizeof(BlockEntry), BLOCK_TABLE_SIZE, tables);
+    fwrite(blockTable[1], sizeof(BlockEntry), BLOCK_TABLE_SIZE, tables);
+}
 
 static void churnClear() {
     for (unsigned table = 0; table < 3; table++) {
@@ -864,6 +880,9 @@ static void churnRecord(unsigned table, uint32_t pc, unsigned instrs, unsigned s
     else if (s_churnStart[table][first >> 3] & (1u << (first & 7))) kind = CHURN_AGAIN;
     s_churnBlocks[table][kind]++;
     s_churnBytes[table][kind] += bytes;
+    if (!s_churnLog) s_churnLog = static_cast<ChurnLogEntry *>(jitAllocMem2(sizeof(ChurnLogEntry) * CHURN_LOG_MAX));
+    if (s_churnLog && s_churnLogCount < CHURN_LOG_MAX)
+        s_churnLog[s_churnLogCount++] = { g_churnFrame, pc, table | (kind << 2) | (instrs << 8) | ((uint32_t)bytes << 16) };
     s_churnStart[table][first >> 3] |= (uint8_t)(1u << (first & 7));
     for (unsigned i = 1; i < instrs; i++) {
         const uint32_t b = bit(pc + i * step);
@@ -11346,6 +11365,9 @@ void ArmPpcJit::invalidateRange(bool arm7, uint32_t startAddr, uint32_t endAddr)
         for (int c = 0; c < 2; c++) {
             if (pageHasBlockBits[c][pageIdx >> 5] & (1u << (pageIdx & 31))) {
                 JIT_STAT(stats.smcInvalidations[c]++);
+#if NOODS_JIT_CHURN_STATS
+                s_churnWipeEpochBumps++;
+#endif
                 pageEpoch[c][pageIdx]++;
                 if (pageEpoch[c][pageIdx] == 0) pageEpoch[c][pageIdx] = 1;
 #if NOODS_DIRECT_CHAIN
@@ -11358,6 +11380,9 @@ void ArmPpcJit::invalidateRange(bool arm7, uint32_t startAddr, uint32_t endAddr)
     // Clear negative-cache entries on self-modifying code writes so modified instructions can recompile
     if (startAddr < 0x04000000u)
         std::memset(s_candHits, 0, sizeof(uint8_t) * CAND_CONTEXTS * BLOCK_TABLE_SIZE);
+#if NOODS_JIT_CHURN_STATS
+    if (startAddr < 0x04000000u) s_churnWipes++;
+#endif
 }
 
 void ArmPpcJit::invalidateMapRange(bool arm7, uint32_t startAddr, uint32_t endAddr) {
@@ -11614,6 +11639,7 @@ void ArmPpcJit::dumpStats(FILE *f) {
         s_codegenDeferred);
     fprintf(f, "ENTRY_POLICY enabled=%u sequential_deferred=%u\n", (unsigned)NOODS_JIT_ENTRY_ONLY, s_sequentialSuppressed);
 #if NOODS_JIT_CHURN_STATS
+    fprintf(f, "JIT_CAND_WIPES ranges=%u epoch_bumps=%u\n", s_churnWipes, s_churnWipeEpochBumps);
     for (unsigned table = 0; table < 3; table++)
         fprintf(f, "JIT_CHURN table=%u fresh=%u bytes=%llu inside=%u bytes=%llu again=%u bytes=%llu\n", table,
                 s_churnBlocks[table][CHURN_FRESH], (unsigned long long)s_churnBytes[table][CHURN_FRESH],

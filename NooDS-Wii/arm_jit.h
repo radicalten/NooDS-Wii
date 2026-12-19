@@ -396,8 +396,16 @@ constexpr inline uint32_t isync()                       { return (19u << 26) | (
 
 } // namespace JitPpc
 
+// Diagnostic build: classify and log every compiled block, and dump the code pool at the end.
+#ifndef NOODS_JIT_CHURN_STATS
+#define NOODS_JIT_CHURN_STATS 0
+#endif
+
 class ArmPpcJit {
 public:
+#if NOODS_JIT_CHURN_STATS
+    static void churnDumpPool(FILE *pool, FILE *tables);
+#endif
     static constexpr size_t STUB_TABLE_SIZE  = 32768; // Direct-mapped Phase 1/2 per-instruction cache per CPU
     static constexpr size_t BLOCK_TABLE_SIZE = 65536; // 2-way set-associative block cache per CPU (32K sets x 2 ways in MEM2)
     static constexpr size_t BLOCK_ALT_XOR    = 0x8000; // alternate slot of a block (index ^ this)
