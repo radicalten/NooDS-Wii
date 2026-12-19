@@ -407,8 +407,12 @@ public:
     static void churnDumpPool(FILE *pool, FILE *tables);
 #endif
     static constexpr size_t STUB_TABLE_SIZE  = 32768; // Direct-mapped Phase 1/2 per-instruction cache per CPU
-    static constexpr size_t BLOCK_TABLE_SIZE = 65536; // 2-way set-associative block cache per CPU (32K sets x 2 ways in MEM2)
+    static constexpr size_t BLOCK_TABLE_SIZE = 65536; // block cache per CPU (16K buckets x 4 slots in MEM2)
     static constexpr size_t BLOCK_ALT_XOR    = 0x8000; // alternate slot of a block (index ^ this)
+    // A block sits in its home slot or, when that is taken, in index ^ one of these, tried in
+    // this order. Two slots per bucket made hot blocks evict each other once a table filled up.
+    static constexpr size_t BLOCK_WAYS = 4;
+    static constexpr size_t BLOCK_WAY_XOR[BLOCK_WAYS] = { 0, BLOCK_ALT_XOR, 0x4000, 0xC000 };
     static constexpr size_t PAGE_EPOCH_SIZE  = 32768; // Collision-free 4 KB page slots covering 0x00000000..0x07FFFFFF
     static constexpr size_t CODE_LINE_WORDS  = 65536; // 64-byte line bitmap covering 0x00000000..0x07FFFFFF (256 KiB)
     static constexpr size_t DEFAULT_POOL_BYTES = 6 * 1024 * 1024; // maximum shared-arena NDS pool

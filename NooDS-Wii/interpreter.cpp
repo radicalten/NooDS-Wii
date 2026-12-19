@@ -125,13 +125,18 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
     }
     if (__builtin_expect(pd == nullptr, 0)) return 0;
 
-    const BlockEntry *ep = &(arm7 ? blockTable[1] : arm9Table)[bIdx];
-    if (__builtin_expect(ep->pc != instrPC || ep->opcode0 != op0 || ep->opcode1 != cpu->pipeline[1] ||
-                         ep->epochAndFlags != wantFlags, 0)) {
-        // v1.113: a block whose slot was taken lives in the alternate slot.
-        ep += (ptrdiff_t)(bIdx ^ BLOCK_ALT_XOR) - (ptrdiff_t)bIdx;
-        if (ep->pc != instrPC || ep->opcode0 != op0 || ep->opcode1 != cpu->pipeline[1] ||
-            ep->epochAndFlags != wantFlags) {
+    const BlockEntry *const table = arm7 ? blockTable[1] : arm9Table;
+    const auto isBlock = [&](const BlockEntry *e) {
+        return e->pc == instrPC && e->opcode0 == op0 && e->opcode1 == cpu->pipeline[1] &&
+               e->epochAndFlags == wantFlags;
+    };
+    const BlockEntry *ep = &table[bIdx];
+    if (__builtin_expect(!isBlock(ep), 0)) {
+        // v1.113: a block whose slot was taken lives in one of the alternate slots.
+        size_t way = 1;
+        do ep = &table[bIdx ^ BLOCK_WAY_XOR[way]];
+        while (!isBlock(ep) && ++way < BLOCK_WAYS);
+        if (way == BLOCK_WAYS) {
 #if NOODS_JIT_DISPATCH_STATS
             { const unsigned ci = arm7?1:0;
               ++g_fdWhy[ci][FD_MISS];

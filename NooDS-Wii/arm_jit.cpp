@@ -830,6 +830,28 @@ static inline unsigned candidateContext(unsigned cpuIdx) {
     return (NOODS_JIT_CONTEXT_CANDIDATES && cpuIdx == 0 && ArmPpcJit::soloBit) ? 2u : cpuIdx;
 }
 
+// The slot a new block for pc goes in: the one that holds this pc already, else the first
+// one, in probe order, with nothing compiled since the last pool wrap. With every slot taken,
+// the block in the home slot is replaced, and *evicts says so.
+// NOODS_JIT_WAY_STRESS (test builds) fills the last slot first, so the later probes get used.
+#ifndef NOODS_JIT_WAY_STRESS
+#define NOODS_JIT_WAY_STRESS 0
+#endif
+static ArmPpcJit::BlockEntry *blockSlotFor(ArmPpcJit::BlockEntry *table, size_t home, uint32_t pc,
+                                           uint32_t epoch, bool *evicts = nullptr) {
+    for (size_t way = 0; way < ArmPpcJit::BLOCK_WAYS; way++) {
+        ArmPpcJit::BlockEntry *e = &table[home ^ ArmPpcJit::BLOCK_WAY_XOR[way]];
+        if (e->pc == pc) return e;
+    }
+    for (size_t i = 0; i < ArmPpcJit::BLOCK_WAYS; i++) {
+        const size_t way = NOODS_JIT_WAY_STRESS ? ArmPpcJit::BLOCK_WAYS - 1 - i : i;
+        ArmPpcJit::BlockEntry *e = &table[home ^ ArmPpcJit::BLOCK_WAY_XOR[way]];
+        if (!(e->epochAndFlags & 1u) || (e->epochAndFlags >> 2) != epoch) return e;
+    }
+    if (evicts) *evicts = true;
+    return &table[home];
+}
+
 #if NOODS_JIT_CHURN_STATS
 // Diagnostic: does a new block start inside a block that already exists? One bit per guest
 // halfword (addresses folded to 4 MiB), per block table: 0 ARM9 solo, 1 ARM7, 2 ARM9 dual.
@@ -1342,12 +1364,7 @@ bool ArmPpcJit::makeStepBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcod
     const int cpuIdx = cpu->arm7 ? 1 : 0;
     const size_t bIdx = ((instrPC >> (thumb ? 1 : 2)) ^ (instrPC >> 17)) & (BLOCK_TABLE_SIZE - 1);
     BlockEntry *const bTbl = cpuIdx ? blockTable[1] : arm9Table;
-    BlockEntry *bp = &bTbl[bIdx];
-    if (bp->pc != instrPC && (bp->epochAndFlags & 1u) && (bp->epochAndFlags >> 2) == currentEpoch) {
-        BlockEntry *alt = &bTbl[bIdx ^ BLOCK_ALT_XOR];
-        if (alt->pc == instrPC || !(alt->epochAndFlags & 1u) || (alt->epochAndFlags >> 2) != currentEpoch)
-            bp = alt;
-    }
+    BlockEntry *bp = blockSlotFor(bTbl, bIdx, instrPC, currentEpoch);
     ensureSpace(32);
     alignCodePool();
     uint32_t *start = codePool + poolWordsUsed;
@@ -1412,8 +1429,9 @@ void ArmPpcJit::stepCandArm(Interpreter *cpu, uint32_t opcode) {
     const uint32_t opcode1 = cpu->pipeline[0];
     const uint32_t flags = (currentEpoch << 2) | 1u;
     BlockEntry *bp = &bTbl[bIdx];
-    if (!(bp->pc == instrPC && bp->opcode0 == opcode && bp->opcode1 == opcode1 && bp->epochAndFlags == flags))
-        bp = &bTbl[bIdx ^ BLOCK_ALT_XOR];
+    for (size_t way = 1; way < BLOCK_WAYS &&
+         !(bp->pc == instrPC && bp->opcode0 == opcode && bp->opcode1 == opcode1 && bp->epochAndFlags == flags); way++)
+        bp = &bTbl[bIdx ^ BLOCK_WAY_XOR[way]];
     if (bp->pc == instrPC && bp->opcode0 == opcode && bp->opcode1 == opcode1 && bp->epochAndFlags == flags) {
         bp->pageEpoch = pageEpoch[cpuIdx][(instrPC >> 12) & (PAGE_EPOCH_SIZE - 1)]; // one instruction, checked by opcode
         return;
@@ -4759,6 +4777,17 @@ void ArmPpcJit::emitLinkStub(Interpreter *cpu, bool thumb) {
         *p++ = lwz(R9, R8, 0);
         *p++ = cmpw(0, R9, R10);
         *p++ = beq((int16_t)((way1Ok - p) * 4));
+        // The last two slots of BLOCK_WAY_XOR: 0x8000 -> 0x4000 -> 0xC000, as byte offsets.
+        static_assert(BLOCK_WAYS == 4 && BLOCK_WAY_XOR[2] == 0x4000 && BLOCK_WAY_XOR[3] == 0xC000);
+        for (const uint16_t flip : { 0x0018, 0x0010 }) {
+            emitLoadImm32(p, R9, tblBase);
+            *p++ = subf(R0, R9, R8);
+            *p++ = xoris(R0, R0, flip);
+            *p++ = add(R8, R0, R9);
+            *p++ = lwz(R9, R8, 0);
+            *p++ = cmpw(0, R9, R10);
+            *p++ = beq((int16_t)((way1Ok - p) * 4));
+        }
         // fall through to fail path
     }
     for (int i = 0; i < nf; i++) {
@@ -5074,8 +5103,22 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
     *p++ = xoris(R0, R0, 0x0010);                        // (index ^ BLOCK_ALT_XOR) * 32
     *p++ = add(R8, R0, R10);
     *p++ = lwz(R0, R8, 0);
+    *p++ = cmpw(0, R0, R5);
+    uint32_t *const bHit1 = p++;
+    *p++ = subf(R0, R10, R8);
+    *p++ = xoris(R0, R0, 0x0018);                        // 0x8000 -> 0x4000 (BLOCK_WAY_XOR[2])
+    *p++ = add(R8, R0, R10);
+    *p++ = lwz(R0, R8, 0);
+    *p++ = cmpw(0, R0, R5);
+    uint32_t *const bHit2 = p++;
+    *p++ = subf(R0, R10, R8);
+    *p++ = xoris(R0, R0, 0x0010);                        // 0x4000 -> 0xC000 (BLOCK_WAY_XOR[3])
+    *p++ = add(R8, R0, R10);
+    *p++ = lwz(R0, R8, 0);
     *p++ = cmpw(0, R0, R5); fail(0);
     *bHit0 = beq((int16_t)((p - bHit0) * 4));
+    *bHit1 = beq((int16_t)((p - bHit1) * 4));
+    *bHit2 = beq((int16_t)((p - bHit2) * 4));
     *p++ = lwz(R10, R8, 4);
     *p++ = cmpw(0, R10, R6); fail(0);
     *p++ = lwz(R10, R8, 8);
@@ -10742,9 +10785,9 @@ FORCE_INLINE int ArmPpcJit::tryExecuteBlock(Interpreter *cpu, uint32_t instrPC, 
                 (*bp).opcode0 == opcode &&
                 (*bp).opcode1 == opcode1 &&
                 (*bp).epochAndFlags == expectedFlags);
-    // v1.113: second home for a block whose table slot is taken by another live block.
-    if (__builtin_expect(!hit, 0)) {
-        BlockEntry *alt = &bTbl[bIdx ^ BLOCK_ALT_XOR];
+    // v1.113: other homes for a block whose table slot is taken by another live block.
+    for (size_t way = 1; way < BLOCK_WAYS && !hit; way++) {
+        BlockEntry *alt = &bTbl[bIdx ^ BLOCK_WAY_XOR[way]];
         if (alt->pc == instrPC && alt->opcode0 == opcode && alt->opcode1 == opcode1 &&
             alt->epochAndFlags == expectedFlags) {
             bp = alt;
@@ -10883,14 +10926,13 @@ FORCE_INLINE int ArmPpcJit::tryExecuteBlock(Interpreter *cpu, uint32_t instrPC, 
             }
         }
 
-        if (bp->pc != instrPC && (bp->epochAndFlags & 1u) && (bp->epochAndFlags >> 2) == currentEpoch) {
+        if (NOODS_JIT_WAY_STRESS ||
+            (bp->pc != instrPC && (bp->epochAndFlags & 1u) && (bp->epochAndFlags >> 2) == currentEpoch)) {
             // The slot holds another block compiled since the last pool wrap: keep it and use
-            // the alternate slot if that one is free or stale.
-            BlockEntry *alt = &bTbl[bIdx ^ BLOCK_ALT_XOR];
-            if (alt->pc == instrPC || !(alt->epochAndFlags & 1u) || (alt->epochAndFlags >> 2) != currentEpoch)
-                bp = alt;
-            else
-                g_evCnt[8]++;
+            // an alternate slot that is free or stale.
+            bool evicts = false;
+            bp = blockSlotFor(bTbl, bIdx, instrPC, currentEpoch, &evicts);
+            if (evicts) g_evCnt[8]++;
         }
         s_candHits[candidateContext(cpuIdx)][bIdx] = NOODS_JIT_HOT_VISITS;
         if (bp->pc == instrPC && (bp->epochAndFlags >> 2) == currentEpoch) {
