@@ -837,16 +837,20 @@ static inline unsigned candidateContext(unsigned cpuIdx) {
 #ifndef NOODS_JIT_WAY_STRESS
 #define NOODS_JIT_WAY_STRESS 0
 #endif
-static ArmPpcJit::BlockEntry *blockSlotFor(ArmPpcJit::BlockEntry *table, size_t home, uint32_t pc,
-                                           uint32_t epoch, bool *evicts = nullptr) {
-    for (size_t way = 0; way < ArmPpcJit::BLOCK_WAYS; way++) {
-        ArmPpcJit::BlockEntry *e = &table[home ^ ArmPpcJit::BLOCK_WAY_XOR[way]];
-        if (e->pc == pc) return e;
-    }
-    for (size_t i = 0; i < ArmPpcJit::BLOCK_WAYS; i++) {
-        const size_t way = NOODS_JIT_WAY_STRESS ? ArmPpcJit::BLOCK_WAYS - 1 - i : i;
-        ArmPpcJit::BlockEntry *e = &table[home ^ ArmPpcJit::BLOCK_WAY_XOR[way]];
-        if (!(e->epochAndFlags & 1u) || (e->epochAndFlags >> 2) != epoch) return e;
+uint8_t ArmPpcJit::bucketSpilled[3][BLOCK_TABLE_SIZE / BLOCK_WAYS];
+
+ArmPpcJit::BlockEntry *ArmPpcJit::blockSlotFor(BlockEntry *table, size_t home, uint32_t pc, bool *evicts) {
+    // A stale entry keeps its pc across a pool wrap, which clears the flags: set the flag here too.
+    const auto use = [&](size_t way) {
+        if (way >= 2) spillFlag(table, home) = 1;
+        return &table[home ^ BLOCK_WAY_XOR[way]];
+    };
+    for (size_t way = 0; way < BLOCK_WAYS; way++)
+        if (table[home ^ BLOCK_WAY_XOR[way]].pc == pc) return use(way);
+    for (size_t i = 0; i < BLOCK_WAYS; i++) {
+        const size_t way = NOODS_JIT_WAY_STRESS ? BLOCK_WAYS - 1 - i : i;
+        const BlockEntry *e = &table[home ^ BLOCK_WAY_XOR[way]];
+        if (!(e->epochAndFlags & 1u) || (e->epochAndFlags >> 2) != currentEpoch) return use(way);
     }
     if (evicts) *evicts = true;
     return &table[home];
@@ -1364,7 +1368,7 @@ bool ArmPpcJit::makeStepBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcod
     const int cpuIdx = cpu->arm7 ? 1 : 0;
     const size_t bIdx = ((instrPC >> (thumb ? 1 : 2)) ^ (instrPC >> 17)) & (BLOCK_TABLE_SIZE - 1);
     BlockEntry *const bTbl = cpuIdx ? blockTable[1] : arm9Table;
-    BlockEntry *bp = blockSlotFor(bTbl, bIdx, instrPC, currentEpoch);
+    BlockEntry *bp = blockSlotFor(bTbl, bIdx, instrPC);
     ensureSpace(32);
     alignCodePool();
     uint32_t *start = codePool + poolWordsUsed;
@@ -1429,7 +1433,7 @@ void ArmPpcJit::stepCandArm(Interpreter *cpu, uint32_t opcode) {
     const uint32_t opcode1 = cpu->pipeline[0];
     const uint32_t flags = (currentEpoch << 2) | 1u;
     BlockEntry *bp = &bTbl[bIdx];
-    for (size_t way = 1; way < BLOCK_WAYS &&
+    for (size_t way = 1, ways = spillFlag(bTbl, bIdx) ? BLOCK_WAYS : 2; way < ways &&
          !(bp->pc == instrPC && bp->opcode0 == opcode && bp->opcode1 == opcode1 && bp->epochAndFlags == flags); way++)
         bp = &bTbl[bIdx ^ BLOCK_WAY_XOR[way]];
     if (bp->pc == instrPC && bp->opcode0 == opcode && bp->opcode1 == opcode1 && bp->epochAndFlags == flags) {
@@ -2150,6 +2154,7 @@ void ArmPpcJit::wrapPool() {
     }
     std::memset(pageHasBlockBits, 0, sizeof(pageHasBlockBits));
     std::memset(codeLineBits, 0, sizeof(codeLineBits));
+    std::memset(bucketSpilled, 0, sizeof(bucketSpilled));
 #if NOODS_JIT_CHURN_STATS
     churnClear();
 #endif
@@ -4777,6 +4782,14 @@ void ArmPpcJit::emitLinkStub(Interpreter *cpu, bool thumb) {
         *p++ = lwz(R9, R8, 0);
         *p++ = cmpw(0, R9, R10);
         *p++ = beq((int16_t)((way1Ok - p) * 4));
+        // Only a spilled bucket has blocks in the last two slots (spillFlag).
+        const uint8_t *const spilled = &spillFlag((const BlockEntry *)(uintptr_t)tblBase, 0);
+        emitLoadImm32(p, R9, tblBase);
+        *p++ = subf(R0, R9, R8);
+        *p++ = rlwinm(R9, R0, 27, 18, 31);   // slot offset / 32, within the bucket count
+        *p++ = addis(R9, R9, hi(spilled));
+        *p++ = lbz(R9, R9, lo(spilled));
+        *p++ = cmpwi(0, R9, 0); fail(1);
         // The last two slots of BLOCK_WAY_XOR: 0x8000 -> 0x4000 -> 0xC000, as byte offsets.
         static_assert(BLOCK_WAYS == 4 && BLOCK_WAY_XOR[2] == 0x4000 && BLOCK_WAY_XOR[3] == 0xC000);
         for (const uint16_t flip : { 0x0018, 0x0010 }) {
@@ -5105,7 +5118,13 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
     *p++ = lwz(R0, R8, 0);
     *p++ = cmpw(0, R0, R5);
     uint32_t *const bHit1 = p++;
+    // Only a spilled bucket has blocks in the last two slots (spillFlag).
+    const uint8_t *const spilled = &spillFlag(blockTable[2], 0);
     *p++ = subf(R0, R10, R8);
+    *p++ = rlwinm(R8, R0, 27, 18, 31);                   // slot offset / 32, within the bucket count
+    *p++ = addis(R8, R8, hi(spilled));
+    *p++ = lbz(R8, R8, lo(spilled));
+    *p++ = cmpwi(0, R8, 0); fail(1);
     *p++ = xoris(R0, R0, 0x0018);                        // 0x8000 -> 0x4000 (BLOCK_WAY_XOR[2])
     *p++ = add(R8, R0, R10);
     *p++ = lwz(R0, R8, 0);
@@ -5285,6 +5304,7 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
     *p++ = srwi(R10, R5, 17);
     *p++ = xor_(R8, R8, R10);
     *p++ = rlwinm(R0, R8, 5, 11, 26);
+    // Two probes only: ARM7's table is sparse, and the C++ lookup finds a block in a later slot.
     emitLoadImm32(p, R10, (uint32_t)(uintptr_t)&blockTable[1][0]);
     *p++ = add(R8, R0, R10);
     *p++ = lwz(R10, R8, 0);
@@ -10786,7 +10806,7 @@ FORCE_INLINE int ArmPpcJit::tryExecuteBlock(Interpreter *cpu, uint32_t instrPC, 
                 (*bp).opcode1 == opcode1 &&
                 (*bp).epochAndFlags == expectedFlags);
     // v1.113: other homes for a block whose table slot is taken by another live block.
-    for (size_t way = 1; way < BLOCK_WAYS && !hit; way++) {
+    for (size_t way = 1, ways = spillFlag(bTbl, bIdx) ? BLOCK_WAYS : 2; way < ways && !hit; way++) {
         BlockEntry *alt = &bTbl[bIdx ^ BLOCK_WAY_XOR[way]];
         if (alt->pc == instrPC && alt->opcode0 == opcode && alt->opcode1 == opcode1 &&
             alt->epochAndFlags == expectedFlags) {
@@ -10931,7 +10951,7 @@ FORCE_INLINE int ArmPpcJit::tryExecuteBlock(Interpreter *cpu, uint32_t instrPC, 
             // The slot holds another block compiled since the last pool wrap: keep it and use
             // an alternate slot that is free or stale.
             bool evicts = false;
-            bp = blockSlotFor(bTbl, bIdx, instrPC, currentEpoch, &evicts);
+            bp = blockSlotFor(bTbl, bIdx, instrPC, &evicts);
             if (evicts) g_evCnt[8]++;
         }
         s_candHits[candidateContext(cpuIdx)][bIdx] = NOODS_JIT_HOT_VISITS;

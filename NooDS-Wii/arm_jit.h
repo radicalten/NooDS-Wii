@@ -567,6 +567,14 @@ private:
     // Allocated in MEM2 so MEM1 stays dedicated to the JIT code pool (12+ MiB).
     static BlockEntry *blockTable[3];
     static BlockEntry *arm9Table; // blockTable[0] or blockTable[2]
+    // Nonzero once a block sits in one of the last two slots of its bucket, per table. A lookup
+    // that misses the first two slots only tries the others when this is set, so a plain miss
+    // costs two probes as before.
+    static uint8_t bucketSpilled[3][BLOCK_TABLE_SIZE / BLOCK_WAYS];
+    static uint8_t &spillFlag(const BlockEntry *table, size_t index) {
+        return bucketSpilled[(table - blockTable[0]) / BLOCK_TABLE_SIZE][index & (BLOCK_TABLE_SIZE / BLOCK_WAYS - 1)];
+    }
+    static BlockEntry *blockSlotFor(BlockEntry *table, size_t home, uint32_t pc, bool *evicts = nullptr);
     static uint32_t pageEpoch[2][PAGE_EPOCH_SIZE];
     static uint32_t pageHasBlockBits[2][PAGE_EPOCH_SIZE / 32];
     static uint32_t codeLineBits[CODE_LINE_WORDS];

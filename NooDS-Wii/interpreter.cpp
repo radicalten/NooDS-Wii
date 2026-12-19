@@ -133,10 +133,11 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
     const BlockEntry *ep = &table[bIdx];
     if (__builtin_expect(!isBlock(ep), 0)) {
         // v1.113: a block whose slot was taken lives in one of the alternate slots.
+        const size_t ways = spillFlag(table, bIdx) ? BLOCK_WAYS : 2;
         size_t way = 1;
         do ep = &table[bIdx ^ BLOCK_WAY_XOR[way]];
-        while (!isBlock(ep) && ++way < BLOCK_WAYS);
-        if (way == BLOCK_WAYS) {
+        while (!isBlock(ep) && ++way < ways);
+        if (way == ways) {
 #if NOODS_JIT_DISPATCH_STATS
             { const unsigned ci = arm7?1:0;
               ++g_fdWhy[ci][FD_MISS];
