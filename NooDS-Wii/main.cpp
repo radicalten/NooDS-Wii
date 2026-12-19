@@ -92,7 +92,13 @@ void Noods_MEM2_Free(void* ptr) {
     free(ptr);
 }
 
+volatile uint32_t g_a2Hi, g_a2Lo, g_a1Hi, g_a1Lo, g_heapUsed, g_heapArena, g_heapFree, g_a2Free;
+char g_oomWhat[48]; volatile uint32_t g_oomReq; volatile uint32_t g_oomA1; volatile uint32_t g_oomA2;
 [[noreturn]] void Noods_FatalOom(const char *what, size_t reqBytes) {
+    if (what) { strncpy(g_oomWhat, what, sizeof(g_oomWhat) - 1); }
+    g_oomReq = (uint32_t)reqBytes;
+    g_oomA1 = (uint32_t)((uintptr_t)SYS_GetArena1Hi() - (uintptr_t)SYS_GetArena1Lo());
+    g_oomA2 = (uint32_t)((uintptr_t)SYS_GetArena2Hi() - (uintptr_t)SYS_GetArena2Lo());
     const uintptr_t a1lo = (uintptr_t)SYS_GetArena1Lo();
     const uintptr_t a1hi = (uintptr_t)SYS_GetArena1Hi();
     const uintptr_t a2lo = (uintptr_t)SYS_GetArena2Lo();
@@ -786,6 +792,8 @@ struct NoodsTestHarness {
                         poolLimitWords = (uint32_t)strtoul(line.c_str() + 17, nullptr, 10);
                     } else if (line.rfind("NO_CKPT_HASH=", 0) == 0) {
                         noCkptHash = strtoul(line.c_str() + 13, nullptr, 10) != 0;
+                    } else if (line.rfind("THREADED_3D=", 0) == 0) {
+                        Settings::threaded3D = (int)strtoul(line.c_str() + 12, nullptr, 10);
                     } else if (line.rfind("ARM_JIT=", 0) == 0) {
                         Settings::armJit = strtoul(line.c_str() + 8, nullptr, 10) ? 1 : 0;
 #if NOODS_G2_SCRIPTED_INPUT
@@ -954,6 +962,7 @@ struct NoodsTestHarness {
     }
 
     static void onFrameEnd(Core* core, uint64_t frameTicks) {
+        { struct mallinfo mi = mallinfo(); g_heapUsed = (uint32_t)mi.uordblks; g_heapArena = (uint32_t)mi.arena; g_heapFree = (uint32_t)mi.fordblks; g_a2Hi = (uint32_t)(uintptr_t)SYS_GetArena2Hi(); g_a2Lo = (uint32_t)(uintptr_t)SYS_GetArena2Lo(); g_a1Hi = (uint32_t)(uintptr_t)SYS_GetArena1Hi(); g_a1Lo = (uint32_t)(uintptr_t)SYS_GetArena1Lo(); g_a2Free = (uint32_t)((uintptr_t)SYS_GetArena2Hi() - (uintptr_t)SYS_GetArena2Lo()); }
         currentFrame++;
         if (currentFrame == 1) startTick = PPCGetTickCount();
         uint64_t frameUs = PPCTicksToUs(frameTicks);
