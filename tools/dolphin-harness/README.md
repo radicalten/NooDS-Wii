@@ -181,3 +181,19 @@ Limiter on, wall(VI) ms/frame (16.67 = 100%), f1100-3200 in one deterministic ru
 
 The trade-off is audio latency: up to ~125 ms of buffered audio when the emulator is ahead (set `SPU_TARGET_LATENCY` back
 to 2048 for ~62 ms at the cost of the occasional hold slice in the race load).
+
+## Audio cushion refill and where the last dip comes from
+
+* While the SPU ring is more than 1024 samples below `SPU_TARGET_LATENCY` the frame schedule runs 16200 us/frame instead
+  of 16667 (`NOODS_REFILL_PERIOD_US`), so the cushion that absorbs heavy bursts is rebuilt whenever the host has
+  headroom. `SPU_TARGET_LATENCY` is now 5120 samples (ring 8192, about 156 ms of audio when the emulator is ahead).
+  Instrumented runs (ring fill and hold slices logged per frame) show that at 4096 the race load still dropped to
+  one grain of cushion and produced two hold slices; at 6144 the minimum fill was 2800 and there were none.
+* The remaining dip is real compute, not audio: f1400-1500 stays at 17.33 ms/frame (96%) because the game runs
+  bursts there that cost 25-37 ms per frame even with rendering skipped (f1401-1413 and f1443-1463). f1436-1448 profiled at
+  10-14 ms/frame of ARM9 time against ~6 ms elsewhere: tile-copy loops around `0x02149658` (calls into `0x02033E74` /
+  `0x0203B468`), a firmware-SPI busy-wait at `0x02016304` (ARM `LDRH; ANDS #0x80; BNE`, not covered by the Thumb
+  VCOUNT poll-loop recogniser), and the LZ loop at `0x0214D4FC`. The schedule repays the debt afterwards.
+
+Limiter on, wall(VI) ms/frame (one deterministic run): f1100-1200 16.50, f1200-1350 16.56, f1350-1400 16.67,
+f1400-1500 17.33, f1500-2100 16.44, f2100-2700 16.56, f2700-3200 16.57; f1100-3200 16.56 (100.6%).

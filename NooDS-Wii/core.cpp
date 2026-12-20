@@ -450,13 +450,19 @@ void Core::endFrame() {
 
 #if !NOODS_TEST_FAST
     if (Settings::fpsLimiter) {
+#ifndef NOODS_REFILL_PERIOD_US
+#define NOODS_REFILL_PERIOD_US 16200
+#endif
+        // While the audio ring is below its target the schedule runs about 2.8% fast (if the host has the headroom), so
+        // the cushion that rides out heavy-frame bursts is rebuilt instead of staying at whatever the last burst left.
         const uint64_t framePeriodTicks = PPCUsToTicks(16667);
+        const uint64_t schedPeriodTicks = (Settings::emulateAudio && spu.ringLow()) ? PPCUsToTicks(NOODS_REFILL_PERIOD_US) : framePeriodTicks;
         uint64_t frameNow = PPCGetTickCount();
         if (nextFrameDeadlineTicks == 0)
             nextFrameDeadlineTicks = frameNow + framePeriodTicks;
         if (frameNow < nextFrameDeadlineTicks) {
             KThreadSleepTicks(nextFrameDeadlineTicks - frameNow);
-            nextFrameDeadlineTicks += framePeriodTicks;
+            nextFrameDeadlineTicks += schedPeriodTicks;
             autoSkipRun = 0;
         } else {
             // Behind real time. Auto frameskip leaves the next frame unrendered (at most seven in a row) so the
@@ -468,7 +474,7 @@ void Core::endFrame() {
                 autoSkipRun = 0;
             }
             // Lag is banked (light frames repay it) up to 60 frames before the schedule is given up.
-            nextFrameDeadlineTicks += framePeriodTicks;
+            nextFrameDeadlineTicks += schedPeriodTicks;
             if (frameNow > nextFrameDeadlineTicks + 60 * framePeriodTicks)
                 nextFrameDeadlineTicks = frameNow + framePeriodTicks;
         }
