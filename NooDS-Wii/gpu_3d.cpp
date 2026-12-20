@@ -23,6 +23,18 @@
 #if NOODS_GX_HW_TNL
 extern void *Noods_MEM2_Alloc(size_t size);
 [[noreturn]] void Noods_FatalOom(const char *what, size_t reqBytes);
+#ifndef NOODS_HWTNL_LIST_HASH
+#define NOODS_HWTNL_LIST_HASH 0
+#endif
+#if NOODS_HWTNL_LIST_HASH
+// Test builds: a running hash of every finished vertex, batch and matrix list. They go to GX
+// only, so the state hashes of the bench do not cover them.
+uint64_t g_hwTnlListHash = 0xCBF29CE484222325ull;
+static void hashHwList(const void *data, size_t bytes) {
+    const uint8_t *p = static_cast<const uint8_t *>(data);
+    for (size_t i = 0; i < bytes; i++) g_hwTnlListHash = (g_hwTnlListHash ^ p[i]) * 0x100000001B3ull;
+}
+#endif
 uint32_t g_gxHwTnlStats[8] = {}; // [0]=hwFrames, [1]=fallbacks, [2]=batches, [3]=verts, [4]=skinnedBatches, [5]=fallbackMask, [6]=posMtx, [7]=projMtx
 #endif
 #ifndef NOODS_GX_NORMAL_MATH
@@ -1556,6 +1568,11 @@ void Gpu3D::swapBuffers() {
             hwVpCountOut = hwVpCountIn;
             hwWBufferOut = hwWBufferIn;
             hwTnlOut = true;
+#if NOODS_HWTNL_LIST_HASH
+            hashHwList(hwVertsOut, hwVertCountOut * sizeof(HwVertex));
+            hashHwList(hwBatchesOut, hwBatchCountOut * sizeof(HwBatch));
+            hashHwList(hwPosMtxOut, hwPosCountOut * sizeof(HwPosMtx));
+#endif
             g_gxHwTnlStats[0]++;
             g_gxHwTnlStats[2] += hwBatchCountOut;
             g_gxHwTnlStats[3] += hwVertCountOut;

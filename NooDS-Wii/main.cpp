@@ -708,6 +708,24 @@ struct NoodsTestHarness {
     static uint32_t g_touchFrom[4], g_touchTo[4];
 #endif
     static uint32_t poolLimitWords;
+
+    // HID4_SET=<hex> in the script: turns on bits of the CPU's HID4 for a real-Wii A/B.
+    // libogc leaves the L2 at 32-byte fetches with no miss-under-miss; 20000000 is 64-byte
+    // fetch mode (L2FM), 00200000 miss-under-miss (L2MUM), 04000000 a second castout buffer.
+    static void setHid4Bits(uint32_t bits) {
+#ifdef GEKKO
+        const PPCIrqState state = PPCIrqLockByMsr();
+        uint32_t hid4;
+        __asm__ volatile("mfspr %0, 1011" : "=r"(hid4));
+        const uint32_t before = hid4;
+        hid4 |= bits;
+        __asm__ volatile("mtspr 1011, %0\n\tisync" : : "r"(hid4));
+        PPCIrqUnlockByMsr(state);
+        SYS_Report("[NOODS] HID4 %08X -> %08X\n", (unsigned)before, (unsigned)hid4);
+#else
+        (void)bits;
+#endif
+    }
     static bool noCkptHash;
 #if NOODS_G2_SCRIPTED_INPUT
     // Explicit test-build-only input windows; never compiled into the browser DOL.
@@ -824,6 +842,8 @@ struct NoodsTestHarness {
                         poolLimitWords = (uint32_t)strtoul(line.c_str() + 17, nullptr, 10);
                     } else if (line.rfind("NO_CKPT_HASH=", 0) == 0) {
                         noCkptHash = strtoul(line.c_str() + 13, nullptr, 10) != 0;
+                    } else if (line.rfind("HID4_SET=", 0) == 0) {
+                        setHid4Bits((uint32_t)strtoul(line.c_str() + 9, nullptr, 16));
                     } else if (line.rfind("ARM_JIT=", 0) == 0) {
                         Settings::armJit = strtoul(line.c_str() + 8, nullptr, 10) ? 1 : 0;
 #if NOODS_G2_SCRIPTED_INPUT
@@ -1147,6 +1167,9 @@ struct NoodsTestHarness {
             }
             { extern uint32_t g_gxDirectM5Stats[5]; fprintf(f, "DIRECT_GXM5 frames=%u fallbacks=%u bakes=%u presents=%u prioBackfills=%u\n", g_gxDirectM5Stats[0], g_gxDirectM5Stats[1], g_gxDirectM5Stats[2], g_gxDirectM5Stats[3], g_gxDirectM5Stats[4]); }
 #if NOODS_GX_HW_TNL
+#if defined(NOODS_HWTNL_LIST_HASH) && NOODS_HWTNL_LIST_HASH
+            { extern uint64_t g_hwTnlListHash; fprintf(f, "HW_TNL_LISTS hash=%016llX\n", (unsigned long long)g_hwTnlListHash); }
+#endif
             { extern uint32_t g_gxHwTnlStats[8]; fprintf(f, "HW_TNL frames=%u fallbacks=%u batches=%u verts=%u skinned=%u fbMask=%u posMtx=%u projMtx=%u\n", g_gxHwTnlStats[0], g_gxHwTnlStats[1], g_gxHwTnlStats[2], g_gxHwTnlStats[3], g_gxHwTnlStats[4], g_gxHwTnlStats[5], g_gxHwTnlStats[6], g_gxHwTnlStats[7]); }
 #endif
             { extern uint32_t g_gxIndexedStats[8]; fprintf(f, "GX_INDEXED fmt2=%u fmt3=%u fmt4=%u binds=%u verified=%u wrong=%u fallback=%u texels=%u\n", g_gxIndexedStats[0],g_gxIndexedStats[1],g_gxIndexedStats[2],g_gxIndexedStats[3],g_gxIndexedStats[4],g_gxIndexedStats[5],g_gxIndexedStats[6],g_gxIndexedStats[7]); }
