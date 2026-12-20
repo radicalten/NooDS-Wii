@@ -50,7 +50,13 @@ public:
     static int statesFolder;
     static int cheatsFolder;
     static int screenFilter;
-    static int screenLayout;    // 0=Vertical, 1=Side-Side, 2=HybridTop, 3=HybridBot, 4=Scr1Only, 5=Scr2Only
+    static int screenLayout;    // 0=Vertical, 1=Side-Side, 2=HybridTop, 3=HybridBot, 4=Scr1Only, 5=Scr2Only,
+                                // 6=Top big + Bottom in a corner, 7=Bottom big + Top in a corner
+    static int screenRotate;    // 0=None, 1=90 clockwise, 2=180, 3=90 counter-clockwise
+    static int cornerPos;       // corner layouts: 0=Bottom Right, 1=Bottom Left, 2=Top Right, 3=Top Left
+    static int cornerSize;      // corner layouts: 0=0.50x, 1=0.75x, 2=1.00x
+    static int swapButton;      // 0=Off, 1=On: Classic ZR / GameCube Z swaps screens when only one is big
+    static int videoMode;       // 0=Auto (the Wii's own TV mode), 1=240p
     static int screen1Size;     // 0=Auto, 1=0.50x..8=2.50x, 9=Off
     static int screen2Size;     // 0=Auto, 1=0.50x..8=2.50x, 9=Off
     static int screenSwap;      // 0=Off, 1=On
