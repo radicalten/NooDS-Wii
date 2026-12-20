@@ -25,10 +25,10 @@
 #include <vector>
 
 extern "C" {
-    #include <tuxedo/thread.h>
-    #include <tuxedo/tick.h>
-    #include <tuxedo/ppc/intrinsics.h>
-    #include <tuxedo/ppc/clock.h>
+#include <tuxedo/thread.h>
+#include <tuxedo/tick.h>
+#include <tuxedo/ppc/intrinsics.h>
+#include <tuxedo/ppc/clock.h>
 }
 
 #include "action_replay.h"
@@ -57,11 +57,7 @@ extern "C" {
 #include "wifi.h"
 #include "gba_timing.h"
 
-enum CoreError {
-    ERROR_BIOS,
-    ERROR_FIRM,
-    ERROR_ROM
-};
+enum CoreError { ERROR_BIOS, ERROR_FIRM, ERROR_ROM };
 
 enum SchedTask {
     UPDATE_RUN,
@@ -114,62 +110,100 @@ enum SchedTask {
 // on PowerPC where member-function pointers are two words anyway.
 // ---------------------------------------------------------------------------
 struct SchedCallback {
-    void (*fn)(void* obj, int arg);  // trampoline function
-    void*  obj;                      // receiver object
-    int    arg;                      // channel / index (0 if unused)
+    void (*fn)(void *obj, int arg); // trampoline function
+    void *obj;                      // receiver object
+    int arg;                        // channel / index (0 if unused)
 
     // Default-construct to a safe no-op so the array is always callable.
     SchedCallback() : fn(nullptr), obj(nullptr), arg(0) {}
 
-    SchedCallback(void (*f)(void*, int), void* o, int a = 0)
-        : fn(f), obj(o), arg(a) {}
+    SchedCallback(void (*f)(void *, int), void *o, int a = 0) : fn(f), obj(o), arg(a) {}
 
     // Invoke — inlined at every call site, single indirect branch on PPC.
-    inline void operator()() const {
+    inline void operator()() const
+    {
         fn(obj, arg);
     }
 };
 
 struct SchedEvent {
     SchedTask task;
-    uint32_t  cycles;
+    uint32_t cycles;
 
     SchedEvent() : task((SchedTask)0), cycles(0) {}
-    SchedEvent(SchedTask task, uint32_t cycles): task(task), cycles(cycles) {}
-    bool operator<(const SchedEvent& e) const { return cycles < e.cycles; }
+    SchedEvent(SchedTask task, uint32_t cycles) : task(task), cycles(cycles) {}
+    bool operator<(const SchedEvent &e) const
+    {
+        return cycles < e.cycles;
+    }
 };
 
 class EventQueue {
-public:
-    static constexpr uint32_t CAP  = 128;
+  public:
+    static constexpr uint32_t CAP = 128;
     static constexpr uint32_t MASK = CAP - 1;
 
     SchedEvent buf[CAP];
-    uint32_t   head = 0;
-    uint32_t   sz   = 0;
+    uint32_t head = 0;
+    uint32_t sz = 0;
     // Mirror of buf[head].cycles, refreshed by every mutator below. Lets the hot
     // per-instruction loops test the next event without indexing the ring buffer.
-    uint32_t   frontCycles = 0;
+    uint32_t frontCycles = 0;
 
-    inline void syncFront() { frontCycles = buf[head].cycles; }
+    inline void syncFront()
+    {
+        frontCycles = buf[head].cycles;
+    }
 
-    inline SchedEvent&       operator[](size_t i)       { return buf[(head + (uint32_t)i) & MASK]; }
-    inline const SchedEvent& operator[](size_t i) const { return buf[(head + (uint32_t)i) & MASK]; }
-    inline size_t size()  const { return sz; }
-    inline bool   empty() const { return sz == 0; }
-    inline void   clear()       { head = 0; sz = 0; syncFront(); }
-    inline void   push_back(const SchedEvent& e) { buf[(head + sz) & MASK] = e; sz++; syncFront(); }
-    inline void   popFront()    { head = (head + 1u) & MASK; sz--; syncFront(); }
+    inline SchedEvent &operator[](size_t i)
+    {
+        return buf[(head + (uint32_t)i) & MASK];
+    }
+    inline const SchedEvent &operator[](size_t i) const
+    {
+        return buf[(head + (uint32_t)i) & MASK];
+    }
+    inline size_t size() const
+    {
+        return sz;
+    }
+    inline bool empty() const
+    {
+        return sz == 0;
+    }
+    inline void clear()
+    {
+        head = 0;
+        sz = 0;
+        syncFront();
+    }
+    inline void push_back(const SchedEvent &e)
+    {
+        buf[(head + sz) & MASK] = e;
+        sz++;
+        syncFront();
+    }
+    inline void popFront()
+    {
+        head = (head + 1u) & MASK;
+        sz--;
+        syncFront();
+    }
 
-    inline void eraseAt(size_t idx) {
-        if (idx == 0) { popFront(); return; }
+    inline void eraseAt(size_t idx)
+    {
+        if (idx == 0) {
+            popFront();
+            return;
+        }
         for (size_t i = idx; i + 1 < sz; i++)
             (*this)[i] = (*this)[i + 1];
         sz--;
         syncFront();
     }
 
-    inline void insertUpperBound(const SchedEvent& e) {
+    inline void insertUpperBound(const SchedEvent &e)
+    {
         // v1.117: an event earlier than every queued one goes in front in one step (the
         // geometry engine schedules itself a few cycles ahead for every command); the
         // general path below would move the whole queue up by one for it.
@@ -198,42 +232,42 @@ public:
 extern uint32_t g_evCnt[12];
 
 class Core {
-public:
-    void* operator new  (size_t size);
-    void  operator delete  (void* p) noexcept;
-    void* operator new[](size_t size);
-    void  operator delete[](void* p) noexcept;
+  public:
+    void *operator new(size_t size);
+    void operator delete(void *p) noexcept;
+    void *operator new[](size_t size);
+    void operator delete[](void *p) noexcept;
 
-    int  id      = 0;
-    int  fps     = 0;
+    int id = 0;
+    int fps = 0;
     bool arm7Hle = false;
     bool dsiMode = false;
     bool gbaMode = false;
 
-    ActionReplay    actionReplay;
-    CartridgeGba    cartridgeGba;
-    CartridgeNds    cartridgeNds;
-    Cp15            cp15;
-    DivSqrt         divSqrt;
-    Dldi            dldi;
-    Dma             dma[2];
-    Gpu             gpu;
-    Gpu2D           gpu2D[2];
-    Gpu3D           gpu3D;
-    Gpu3DRenderer   gpu3DRenderer;
-    HleArm7         hleArm7;
-    HleBios         hleBios[3];
-    Input           input;
-    Interpreter     interpreter[2];
-    Ipc             ipc;
-    Memory          memory;
-    Rtc             rtc;
-    SaveStates      saveStates;
-    Spi             spi;
-    Spu             spu;
-    Timers          timers[2];
-    Wifi            wifi;
-    GbaBus          gbaBus;
+    ActionReplay actionReplay;
+    CartridgeGba cartridgeGba;
+    CartridgeNds cartridgeNds;
+    Cp15 cp15;
+    DivSqrt divSqrt;
+    Dldi dldi;
+    Dma dma[2];
+    Gpu gpu;
+    Gpu2D gpu2D[2];
+    Gpu3D gpu3D;
+    Gpu3DRenderer gpu3DRenderer;
+    HleArm7 hleArm7;
+    HleBios hleBios[3];
+    Input input;
+    Interpreter interpreter[2];
+    Ipc ipc;
+    Memory memory;
+    Rtc rtc;
+    SaveStates saveStates;
+    Spi spi;
+    Spu spu;
+    Timers timers[2];
+    Wifi wifi;
+    GbaBus gbaBus;
 
     volatile uint8_t running;
 
@@ -245,14 +279,11 @@ public:
 
     uint32_t globalCycles = 0;
 
-    Core(std::string ndsRom = "", std::string gbaRom = "", int id = 0,
-         int ndsRomFd  = -1, int gbaRomFd  = -1,
-         int ndsSaveFd = -1, int gbaSaveFd = -1,
-         int ndsStateFd = -1, int gbaStateFd = -1,
-         int ndsCheatFd = -1);
+    Core(std::string ndsRom = "", std::string gbaRom = "", int id = 0, int ndsRomFd = -1, int gbaRomFd = -1,
+         int ndsSaveFd = -1, int gbaSaveFd = -1, int ndsStateFd = -1, int gbaStateFd = -1, int ndsCheatFd = -1);
 
-    void saveState(FILE* file);
-    void loadState(FILE* file);
+    void saveState(FILE *file);
+    void loadState(FILE *file);
 
     // Hot path: single load + indirect branch, no virtual dispatch.
 #ifndef NOODS_RUN_TO_FRAME
@@ -264,10 +295,13 @@ public:
     // frame check, ...). Now only endFrame() ends the call; a change of loop just continues
     // in the new loop.
     volatile bool frameEnded = false;
-    inline void runCore() {
+    inline void runCore()
+    {
 #if NOODS_RUN_TO_FRAME
         frameEnded = false;
-        do { (*runFunc)(*this); } while (!frameEnded);
+        do {
+            (*runFunc)(*this);
+        } while (!frameEnded);
 #else
         (*runFunc)(*this);
 #endif
@@ -277,14 +311,14 @@ public:
     void enterGbaMode();
     void endFrame();
 
-private:
+  private:
     bool realGbaBios;
-    void (*runFunc)(Core&) = &Interpreter::runCoreNds;
+    void (*runFunc)(Core &) = &Interpreter::runCoreNds;
 
-    uint64_t lastFpsTimeTicks      = 0;
+    uint64_t lastFpsTimeTicks = 0;
     uint64_t nextFrameDeadlineTicks = 0;
     int autoSkipRun = 0;
-    int      fpsCount              = 0;
+    int fpsCount = 0;
 
     void updateRun();
     void resetCycles();
@@ -307,45 +341,80 @@ private:
     // -----------------------------------------------------------------------
 
     // Core self-tasks (arg ignored)
-    static void shim_updateRun   (void* o, int) { static_cast<Core*>(o)->updateRun();    }
-    static void shim_resetCycles (void* o, int) { static_cast<Core*>(o)->resetCycles();  }
+    static void shim_updateRun(void *o, int)
+    {
+        static_cast<Core *>(o)->updateRun();
+    }
+    static void shim_resetCycles(void *o, int)
+    {
+        static_cast<Core *>(o)->resetCycles();
+    }
 
     // CartridgeNds::wordReady(int cpu)  — arg = cpu index
-    static void shim_cartWordReady(void* o, int a) {
-        static_cast<CartridgeNds*>(o)->wordReady(a);
+    static void shim_cartWordReady(void *o, int a)
+    {
+        static_cast<CartridgeNds *>(o)->wordReady(a);
     }
 
     // Dma::transfer(int channel)  — arg = channel
-    static void shim_dmaTransfer(void* o, int a) {
-        static_cast<Dma*>(o)->transfer(a);
+    static void shim_dmaTransfer(void *o, int a)
+    {
+        static_cast<Dma *>(o)->transfer(a);
     }
 
     // Gpu scanlines (arg ignored)
-    static void shim_gpuScanline256  (void* o, int) { static_cast<Gpu*>(o)->scanline256();     }
-    static void shim_gpuScanline355  (void* o, int) { static_cast<Gpu*>(o)->scanline355();     }
-    static void shim_gpuGbaScanline240(void* o, int) { static_cast<Gpu*>(o)->gbaScanline240(); }
-    static void shim_gpuGbaScanline308(void* o, int) { static_cast<Gpu*>(o)->gbaScanline308(); }
+    static void shim_gpuScanline256(void *o, int)
+    {
+        static_cast<Gpu *>(o)->scanline256();
+    }
+    static void shim_gpuScanline355(void *o, int)
+    {
+        static_cast<Gpu *>(o)->scanline355();
+    }
+    static void shim_gpuGbaScanline240(void *o, int)
+    {
+        static_cast<Gpu *>(o)->gbaScanline240();
+    }
+    static void shim_gpuGbaScanline308(void *o, int)
+    {
+        static_cast<Gpu *>(o)->gbaScanline308();
+    }
 
     // Gpu3D (arg ignored)
-    static void shim_gpu3dCommands(void* o, int) { static_cast<Gpu3D*>(o)->runCommands(); }
+    static void shim_gpu3dCommands(void *o, int)
+    {
+        static_cast<Gpu3D *>(o)->runCommands();
+    }
 
     // Interpreter::interrupt (arg ignored)
-    static void shim_interpreterInterrupt(void* o, int) {
-        static_cast<Interpreter*>(o)->interrupt();
+    static void shim_interpreterInterrupt(void *o, int)
+    {
+        static_cast<Interpreter *>(o)->interrupt();
     }
 
     // Spu (arg ignored)
-    static void shim_spuSample   (void* o, int) { static_cast<Spu*>(o)->runSample();    }
-    static void shim_spuGbaSample(void* o, int) { static_cast<Spu*>(o)->runGbaSample(); }
+    static void shim_spuSample(void *o, int)
+    {
+        static_cast<Spu *>(o)->runSample();
+    }
+    static void shim_spuGbaSample(void *o, int)
+    {
+        static_cast<Spu *>(o)->runGbaSample();
+    }
 
     // Timers::overflow(int timer)  — arg = timer index
-    static void shim_timersOverflow(void* o, int a) {
-        static_cast<Timers*>(o)->overflow(a);
+    static void shim_timersOverflow(void *o, int a)
+    {
+        static_cast<Timers *>(o)->overflow(a);
     }
 
     // Wifi (arg ignored / arg = cmd)
-    static void shim_wifiCountMs    (void* o, int)  { static_cast<Wifi*>(o)->countMs();          }
-    static void shim_wifiTransmit(void* o, int a) {
-    static_cast<Wifi*>(o)->transmitPacket(static_cast<PacketType>(a));
-}
+    static void shim_wifiCountMs(void *o, int)
+    {
+        static_cast<Wifi *>(o)->countMs();
+    }
+    static void shim_wifiTransmit(void *o, int a)
+    {
+        static_cast<Wifi *>(o)->transmitPacket(static_cast<PacketType>(a));
+    }
 };

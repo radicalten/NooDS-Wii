@@ -20,15 +20,18 @@
 
 #include "core.h"
 
-void ActionReplay::setPath(std::string path) {
+void ActionReplay::setPath(std::string path)
+{
     this->path = path;
 }
 
-void ActionReplay::setFd(int fd) {
+void ActionReplay::setFd(int fd)
+{
     this->fd = fd;
 }
 
-FILE *ActionReplay::openFile(const char *mode) {
+FILE *ActionReplay::openFile(const char *mode)
+{
     if (fd != -1)
         return fdopen(dup(fd), mode);
     else if (path != "")
@@ -36,7 +39,8 @@ FILE *ActionReplay::openFile(const char *mode) {
     return nullptr;
 }
 
-bool ActionReplay::loadCheats() {
+bool ActionReplay::loadCheats()
+{
     FILE *file = openFile("r");
     if (!file) return false;
     char data[512];
@@ -65,7 +69,8 @@ bool ActionReplay::loadCheats() {
     return true;
 }
 
-bool ActionReplay::saveCheats() {
+bool ActionReplay::saveCheats()
+{
     FILE *file = openFile("w");
     if (!file) return false;
 
@@ -83,7 +88,8 @@ bool ActionReplay::saveCheats() {
     return true;
 }
 
-void ActionReplay::applyCheats() {
+void ActionReplay::applyCheats()
+{
     PPCIrqState st = PPCIrqLockByMsr();
     for (uint32_t i = 0; i < cheats.size(); i++) {
         if (!cheats[i].enabled) continue;
@@ -103,8 +109,7 @@ void ActionReplay::applyCheats() {
                 else if (op == 0xC5)
                     counter++;
 
-                if (op != 0xD0 && op != 0xD1 && op != 0xD2)
-                    continue;
+                if (op != 0xD0 && op != 0xD1 && op != 0xD2) continue;
             }
 
             switch (line[0] >> 28) {

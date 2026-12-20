@@ -27,12 +27,13 @@
 class Core;
 
 class Dma {
-public:
-    Dma(Core *core, bool cpu): core(core), cpu(cpu) {}
+  public:
+    Dma(Core *core, bool cpu) : core(core), cpu(cpu) {}
     void saveState(FILE *file);
     void loadState(FILE *file);
     // True when an enabled channel starts on a cartridge word (ARM9 mode 5, ARM7 mode 2).
-    bool cartDmaArmed() const {
+    bool cartDmaArmed() const
+    {
         const uint32_t m = cpu ? 4u : 5u;
         for (int i = 0; i < 4; i++)
             if ((dmaCnt[i] & 0x80000000u) && ((dmaCnt[i] >> 27) & 7u) == m) return true;
@@ -42,8 +43,14 @@ public:
     void transfer(int channel);
     void trigger(int mode, uint8_t channels = 0xF);
 
-    uint32_t readDmaSad(int channel) { return dmaSad[channel]; }
-    uint32_t readDmaDad(int channel) { return dmaDad[channel]; }
+    uint32_t readDmaSad(int channel)
+    {
+        return dmaSad[channel];
+    }
+    uint32_t readDmaDad(int channel)
+    {
+        return dmaDad[channel];
+    }
     uint32_t readDmaCnt(int channel);
 
     void writeDmaSad(int channel, uint32_t mask, uint32_t value);
@@ -55,7 +62,7 @@ public:
 
     friend class ArmPpcJit;
 
-private:
+  private:
     Core *core;
     bool cpu;
 
