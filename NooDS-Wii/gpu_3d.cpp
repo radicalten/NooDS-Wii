@@ -18,6 +18,7 @@
     along with NooDS-Wii. If not, see <https://www.gnu.org/licenses/>.
 */
 
+#include <cmath>
 #include <cstring>
 #include "core.h"
 #if NOODS_GX_HW_TNL
@@ -1337,6 +1338,9 @@ bool Gpu3D::snapshotHwPos() {
     return true;
 }
 
+#ifndef NOODS_GX_HWTNL_GENERAL_PROJ
+#define NOODS_GX_HWTNL_GENERAL_PROJ 1
+#endif
 bool Gpu3D::snapshotHwProj() {
     if (hwProjCountIn >= HW_MAX_PROJ_MTX) {
         hwTnlFailed = true;
@@ -1390,6 +1394,32 @@ bool Gpu3D::snapshotHwProj() {
         dst.m[1][0] = (float)p[1] * s; dst.m[1][1] = (float)p[5] * s; dst.m[1][2] = (float)p[9] * s;  dst.m[1][3] = (float)p[13] * s;
         dst.m[2][0] = 0.5f * (float)p[2] * s; dst.m[2][1] = 0.5f * (float)p[6] * s; dst.m[2][2] = 0.5f * (float)p[10] * s; dst.m[2][3] = 0.5f * ((float)p[14] * s - 1.0f);
         dst.m[3][3] = 1.0f;
+    } else if (NOODS_GX_HWTNL_GENERAL_PROJ && p[15] != 0 && (p[3] | p[7] | p[11]) != 0) {
+        // A game that loads a combined view-projection matrix: clip = M * (x,y,z,1) with a general W row.
+        // GX can express this when the Z row is a W row multiple plus a constant (a perspective projection times an
+        // affine view): Z = a*W + b. Fold M into the position matrix as eye = (X, Y, -W) and load a plain GX
+        // perspective projection (m00 = m11 = 1) whose m22/m23 reproduce Z (GX z runs 0.5*(Z - W) over [-1, 0]).
+        const double w0 = p[3], w1 = p[7], w2 = p[11];
+        const double den = w0 * w0 + w1 * w1 + w2 * w2;
+        const double a = ((double)p[2] * w0 + (double)p[6] * w1 + (double)p[10] * w2) / den;
+        const double tol = 3.0; // fixed-point rounding of a product of two 12-bit matrices
+        const bool zOk = std::fabs((double)p[2] - a * w0) <= tol && std::fabs((double)p[6] - a * w1) <= tol &&
+                         std::fabs((double)p[10] - a * w2) <= tol;
+        if (!zOk) {
+            hwTnlFailed = true;
+            hwFallbackNextFrames = 4;
+            g_gxHwTnlStats[5] |= (1u << 1);
+            return false;
+        }
+        const double b = ((double)p[14] - a * (double)p[15]) * (1.0 / 4096.0);
+        dst.type = 0;
+        dst.foldIntoPos = 2; // general: m[0..2] = X, Y, -W rows; m[3][0..1] = GX m22, m23
+        const float k = 1.0f / 4096.0f;
+        dst.m[0][0] = (float)p[0]  * k; dst.m[0][1] = (float)p[4] * k; dst.m[0][2] = (float)p[8]  * k; dst.m[0][3] = (float)p[12] * k;
+        dst.m[1][0] = (float)p[1]  * k; dst.m[1][1] = (float)p[5] * k; dst.m[1][2] = (float)p[9]  * k; dst.m[1][3] = (float)p[13] * k;
+        dst.m[2][0] = -(float)p[3] * k; dst.m[2][1] = -(float)p[7] * k; dst.m[2][2] = -(float)p[11] * k; dst.m[2][3] = -(float)p[15] * k;
+        dst.m[3][0] = (float)(0.5 * (1.0 - a));
+        dst.m[3][1] = (float)(0.5 * b);
     } else {
         hwTnlFailed = true;
         hwFallbackNextFrames = 4;

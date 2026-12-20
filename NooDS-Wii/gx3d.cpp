@@ -2833,8 +2833,17 @@ void Gpu3DRenderer::drawFrameGxHwTnl() {
                 curPos = -2;
             }
         } else {
-            // General affine projection folded into GX_PNMTX0 with identity ortho
-            if (curProj != -2) {
+            // General projection folded into GX_PNMTX0: identity ortho for an affine one, a unit perspective
+            // (m22/m23 carry the depth mapping) for a combined view-projection matrix.
+            if (proj.foldIntoPos == 2) {
+                if ((int)b.projMtxIdx != curProj) {
+                    Mtx44 gp;
+                    memset(gp, 0, sizeof(gp));
+                    gp[0][0] = 1.0f; gp[1][1] = 1.0f; gp[2][2] = proj.m[3][0]; gp[2][3] = proj.m[3][1]; gp[3][2] = -1.0f;
+                    GX_LoadProjectionMtx(gp, GX_PERSPECTIVE);
+                    curProj = b.projMtxIdx;
+                }
+            } else if (curProj != -2) {
                 GX_LoadProjectionMtx(identOrtho, GX_ORTHOGRAPHIC);
                 curProj = -2;
             }

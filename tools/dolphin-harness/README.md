@@ -235,3 +235,16 @@ cycle count in both modes and diff them, then log what reaches the leaf entry.
 `-DNOODS_JIT_GXFIFO_LEAF=0` / `-DNOODS_JIT_GXFIFO_LOOP=0` switch the native GXFIFO write leaf / copy-loop fusion off for bisecting.
 The leaf also misses when the raw bulk FIFO is non-empty, as `Gpu3D::writeGxFifo` flushes it first.
 The JIT leaves junk in CPSR bit 26 (0x04000000); an `mrs` copies it into registers (harmless so far).
+
+### Nintendogs: hardware T&L for a combined view-projection matrix
+
+Nintendogs loads a combined view*projection matrix as its projection (all of the W column non-zero), which the hardware
+T&L path rejected (fbMask bit 1), so every frame fell back to the software transform: puppy-select scene 27.8 ms/frame
+(f3000-3300, limiter off). `snapshotHwProj` now folds such a matrix when its Z row is a W-row multiple plus a constant
+(`Z = a*W + b`, which is what a perspective times an affine view gives, checked to a 3-unit fixed-point tolerance): the
+GX position matrix becomes `(X, Y, -W)` rows of `M * pos`, and GX gets a unit perspective whose m22/m23 carry the depth
+mapping (`foldIntoPos == 2`, `-DNOODS_GX_HWTNL_GENERAL_PROJ=0` turns it off). Checked numerically against the DS clip
+math on the captured matrix: X/Y exact, depth within 1.5e-5. The DS framebuffer capture does not contain the GX 3D layer,
+so this is not pixel-verified. Result: HW T&L frames 7 -> 2868 of 3300, scene 27.8 -> 23.5 ms/frame; MKDS hashes and
+timing unchanged. Remaining cost there (per frame): ARM execution ~17 ms (a long tail, no single hot spot; ARM9 fallbacks
+are only ~800/frame), GPU3D command processing ~3.3 ms (NORMAL 1.8 of it: the multi-light path is `normalCmdSlow`).
