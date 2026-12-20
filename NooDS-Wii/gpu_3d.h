@@ -401,6 +401,12 @@ private:
     uint8_t gxFifoCount = 0;
 #if NOODS_GX_HW_TNL
     HwVertex *hwVerts1 = nullptr, *hwVerts2 = nullptr, *hwVertsIn = nullptr;
+    // The next free vertex of the list being built, with its cache line claimed.
+    HwVertex *appendHwVert() {
+        HwVertex *const v = &hwVertsIn[hwVertCountIn++];
+        claimAppended(v, sizeof(HwVertex), hwVertsIn + HW_MAX_VERTS);
+        return v;
+    }
     HwBatch *hwBatches1 = nullptr, *hwBatches2 = nullptr, *hwBatchesIn = nullptr;
     HwPosMtx *hwPosMtx1 = nullptr, *hwPosMtx2 = nullptr, *hwPosMtxIn = nullptr;
     HwProjMtx *hwProjMtx1 = nullptr, *hwProjMtx2 = nullptr, *hwProjMtxIn = nullptr;

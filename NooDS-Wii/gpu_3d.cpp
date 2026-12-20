@@ -702,7 +702,7 @@ bool Gpu3D::runRawTailStep() {
 do_tail_vtx:
 #if NOODS_GX_HW_TNL
     if (__builtin_expect(hwFastVtx && hwVertCountIn < HW_MAX_VERTS, 1)) {
-        uint32_t *w = reinterpret_cast<uint32_t*>(&hwVertsIn[hwVertCountIn++]);
+        uint32_t *w = reinterpret_cast<uint32_t*>(appendHwVert());
         w[0] = ((uint32_t)(uint16_t)savedVertex.x << 16) | (uint16_t)savedVertex.y;
         w[1] = ((uint32_t)(uint16_t)savedVertex.z << 16) | hwPosCur;
         w[2] = hwCurST;
@@ -858,7 +858,7 @@ void Gpu3D::runRawCommands() {
             do_fast_vtx:
 #if NOODS_GX_HW_TNL
                 if (__builtin_expect(hwFastVtx && hwVertCountIn < HW_MAX_VERTS, 1)) {
-                    uint32_t *w = reinterpret_cast<uint32_t*>(&hwVertsIn[hwVertCountIn++]);
+                    uint32_t *w = reinterpret_cast<uint32_t*>(appendHwVert());
                     w[0] = ((uint32_t)(uint16_t)savedVertex.x << 16) | (uint16_t)savedVertex.y;
                     w[1] = ((uint32_t)(uint16_t)savedVertex.z << 16) | hwPosCur;
                     w[2] = hwCurST;
@@ -1066,7 +1066,7 @@ void Gpu3D::runCommands() {
     do_vtx:
 #if NOODS_GX_HW_TNL
         if (__builtin_expect(hwFastVtx && hwVertCountIn < HW_MAX_VERTS, 1)) {
-            uint32_t *w = reinterpret_cast<uint32_t*>(&hwVertsIn[hwVertCountIn++]);
+            uint32_t *w = reinterpret_cast<uint32_t*>(appendHwVert());
             w[0] = ((uint32_t)(uint16_t)savedVertex.x << 16) | (uint16_t)savedVertex.y;
             w[1] = ((uint32_t)(uint16_t)savedVertex.z << 16) | hwPosCur;
             w[2] = hwCurST;
@@ -1319,6 +1319,7 @@ bool Gpu3D::snapshotHwPos() {
     }
     constexpr float kInv4096 = 1.0f / 4096.0f;
     HwPosMtx &dst = hwPosMtxIn[hwPosCountIn];
+    claimAppended(&dst, sizeof(dst), hwPosMtxIn + HW_MAX_POS_MTX);
     dst.m[0][0] = (float)c[0] * kInv4096;  dst.m[0][1] = (float)c[4] * kInv4096;
     dst.m[0][2] = (float)c[8] * kInv4096;  dst.m[0][3] = (float)c[12] * kInv4096;
     dst.m[1][0] = (float)c[1] * kInv4096;  dst.m[1][1] = (float)c[5] * kInv4096;
@@ -1421,6 +1422,7 @@ void Gpu3D::startHwBatch() {
         return;
     }
     HwBatch &b = hwBatchesIn[hwBatchCountIn++];
+    claimAppended(&b, sizeof(b), hwBatchesIn + HW_MAX_BATCHES);
     b.textureAddr = savedPolygon.textureAddr;
     b.paletteAddr = savedPolygon.paletteAddr << (4 - (savedPolygon.textureFmt == 2));
     b.sizeS = savedPolygon.sizeS;
@@ -1480,8 +1482,8 @@ void Gpu3D::splitHwBatchIfActive() {
         nb.posMtxIdx = prevPos;
         nb.projMtxIdx = prevProj;
         nb.vpIdx = prevVp;
-        hwVertsIn[hwVertCountIn++] = hwVertsIn[prevFirst + prevCount - 2];
-        hwVertsIn[hwVertCountIn++] = hwVertsIn[prevFirst + prevCount - 1];
+        *appendHwVert() = hwVertsIn[prevFirst + prevCount - 2];
+        *appendHwVert() = hwVertsIn[prevFirst + prevCount - 1];
         nb.vertCount = 2;
         if (hwVertsIn[nb.firstVert].mtxIdx != nb.posMtxIdx || hwVertsIn[nb.firstVert + 1].mtxIdx != nb.posMtxIdx)
             nb.flags |= HW_FLAG_SKINNED;
@@ -1521,7 +1523,7 @@ void Gpu3D::addVertexHw() {
         }
     }
 
-    HwVertex &v = hwVertsIn[hwVertCountIn++];
+    HwVertex &v = *appendHwVert();
     const int32_t x = savedVertex.x, y = savedVertex.y, z = savedVertex.z;
     v.x = (int16_t)x;
     v.y = (int16_t)y;
