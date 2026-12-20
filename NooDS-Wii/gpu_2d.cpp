@@ -113,6 +113,13 @@ Gpu2D::Gpu2D(Core *core, bool engine): core(core), engine(engine) {
     extPalettes = engine ? core->memory.engBExtPal : core->memory.engAExtPal;
 }
 
+#if NOODS_CMD_PROFILE
+uint32_t g_p2d[12], g_p2dN[12];
+struct P2dScope { uint32_t id, t0; P2dScope(uint32_t i):id(i){ asm volatile("mftb %0":"=r"(t0)); } ~P2dScope(){ uint32_t t; asm volatile("mftb %0":"=r"(t)); g_p2d[id]+=t-t0; g_p2dN[id]++; } };
+#define P2D(i) P2dScope _p2d(i)
+#else
+#define P2D(i) do {} while (0)
+#endif
 void Gpu2D::saveState(FILE *file) {
     // Write state data to the file
     fwrite(winHFlip, sizeof(bool), sizeof(winHFlip) / sizeof(bool), file);
@@ -649,6 +656,7 @@ void Gpu2D::drawGbaScanline(int line) {
 // DS BG mode 0, one text layer, no objects/windows/effective blending.
 // Compose straight into the visible line; transparency selects the backdrop.
 bool Gpu2D::soloTextLine(int bg, int line, uint32_t backdrop, bool raw) {
+    P2D(5);
     const uint16_t cnt = bgCnt[bg];
     if ((cnt & BIT(6)) && (mosaic & 15)) return false;
     const int hofs = bgHOfs[bg];
@@ -1118,6 +1126,7 @@ void Gpu2D::composeDirectGxM5ForPeek(uint32_t *outRgb8) {
 }
 
 void Gpu2D::drawScanline(int line) {
+    P2D(8);
 #if NOODS_OBJ_CACHE_VERIFY
     ObjCacheVerifyGuard objVerifyGuard;
 #endif
@@ -2746,6 +2755,7 @@ FORCE_INLINE void Gpu2D::drawObjPixel(int line, int x, uint32_t pixel, int8_t pr
 }
 
 template <bool gbaMode> void Gpu2D::drawText(int bg, int line) {
+    P2D(0);
     V180_PROFILE_SCOPE_IF(18, gbaMode);
     // If 3D is enabled, override BG0 in text mode
     if (!gbaMode && bg == 0 && (dispCnt & BIT(3))) {
@@ -3231,6 +3241,7 @@ template <bool gbaMode> void Gpu2D::drawText(int bg, int line) {
 }
 
 template <bool gbaMode> void Gpu2D::drawAffine(int bg, int line) {
+    P2D(2);
 #if NOODS_GBA_AFFINE_WINDOW && NOODS_GBA_AFFINE_VERIFY
     if constexpr (gbaMode) {
         // Verify the production fast path against the original ordering on the
@@ -3439,6 +3450,7 @@ template <bool gbaMode> void Gpu2D::drawAffineImpl(int bg, int line) {
 // its screen: read, convert to 18-bit and write to the frame in one pass. Returns false
 // (having drawn nothing) when the line is not that simple.
 bool Gpu2D::soloBitmapLine(int bg, int line, uint32_t backdrop, bool raw) {
+    P2D(6);
     if (!(bgCnt[bg] & BIT(7)) || bgPA[bg - 2] != 0x100 || bgPC[bg - 2] != 0) return false;
     static const uint16_t sizes[] = { 128, 128, 256, 256, 512, 256, 512, 512 };
     const uint16_t *size = &sizes[((bgCnt[bg] >> 13) & 0x6)];
@@ -3495,6 +3507,7 @@ bool Gpu2D::soloBitmapLine(int bg, int line, uint32_t backdrop, bool raw) {
 }
 
 bool Gpu2D::soloOpaqueDirectBitmapLine(int bg, int line, bool raw) {
+    P2D(7);
     const uint16_t cnt = bgCnt[bg];
     if ((cnt & (BIT(7) | BIT(2))) != (BIT(7) | BIT(2))) return false;
     if (bgPA[bg - 2] != 0x100 || bgPC[bg - 2] != 0) return false;
@@ -3602,6 +3615,7 @@ static __attribute__((noinline)) void drawExtendedAffineContig8(
 }
 
 void Gpu2D::drawExtended(int bg, int line) {
+    P2D(1);
     // Set the initial rotscale coordinates
     int rotscaleX = internalX[bg - 2] - bgPA[bg - 2];
     int rotscaleY = internalY[bg - 2] - bgPC[bg - 2];
@@ -4214,6 +4228,7 @@ void Gpu2D::drawExtendedGba(int bg, int line) {
 }
 
 void Gpu2D::drawLarge(int bg, int line) {
+    P2D(3);
     // Set the initial rotscale coordinates
     int rotscaleX = internalX[bg - 2] - bgPA[bg - 2];
     int rotscaleY = internalY[bg - 2] - bgPC[bg - 2];
@@ -4256,6 +4271,7 @@ void Gpu2D::drawLarge(int bg, int line) {
 }
 
 template <bool gbaMode> void Gpu2D::drawObjects(int line, bool window) {
+    P2D(4);
     V180_PROFILE_SCOPE_IF(17, gbaMode);
 #if NOODS_DS_OBJ_VERIFY
     if (!gbaMode || NOODS_OBJ_WORD_READS) {

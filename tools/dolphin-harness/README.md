@@ -50,3 +50,8 @@ scheduler calls), ARM9-only JIT time ~5.6 ms/frame, SPU mixing ~0.6 ms/frame. GP
 Remaining slow stretch: f1150-1500 (race load) runs ~19.7 ms/frame. The ARM9 is ~100% busy in the game's LZ77
 decompressor (RAM->RAM, SWPB writes; native SWP path already used), i.e. JIT code quality, not a scheduler or
 GPU issue. JIT_CODEGEN_KIB (256/1024) and JIT_PIN_GPRS=6 do not change it. From f1500 on the race runs at 12-15 ms/frame.
+
+CMD_PROFILE=1 also times the 2D renderer components (P2D lines in the checkpoint dump). In the f1150-1500 load stretch
+drawScanline costs ~3.4 ms/frame: text layers 0.8, objects 0.65, extended 0.08, the rest (~1.8 ms) is compositing.
+Further ideas not done: dead-flag elimination across JIT block exits (needs the CR6 compare/branch fusion decoupled
+from the r24 flag write; successor look-ahead is covered by the 4 KB page epoch), cheaper 2D compositing.
