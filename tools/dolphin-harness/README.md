@@ -22,3 +22,10 @@ renderer's stencil buffer, ~69 KB MEM2 and ~0.7 MB MEM1 arena left).
 Reaching the race window: `INPUT_A_REPEAT_FROM=300` / `INPUT_A_REPEAT_TO=<n>` in autoboot.txt (needs a
 `G2_SCRIPTED_INPUT=1` build) mashes A through the menus. `analyze.py bench_out.txt 1400 2000` prints core
 ms/frame per window from NooDS's own accumFrameUs. Baseline (speed branch @ a863a43): f1400-2000 = 17.85 ms/f.
+
+`sweep.sh <name> [make vars]` builds a variant (distinct build dir per name), runs it twice and prints core
+ms/frame for f1400-2000. NOTE: only some Makefile knobs are part of the build-dir tag, so the script adds a
+unique EXTRA_DEFS tag; without it, knob changes silently reuse stale objects.
+Results so far (f1400-2000, core ms/frame): base 17.85; GPU3D_BATCH=512 17.07 (output identical to base);
+NDS_DUAL_SLICE=2048 saves ~0.45 more but changes ARM9/ARM7 interleave (output differs); JIT_PIN_GPRS, JIT_LINE_ALIGN,
+SOLO_TEXT, JIT_HOT_VISITS: no gain.
