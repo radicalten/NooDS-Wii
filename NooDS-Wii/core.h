@@ -283,6 +283,7 @@ private:
 
     uint64_t lastFpsTimeTicks      = 0;
     uint64_t nextFrameDeadlineTicks = 0;
+    int autoSkipRun = 0;
     int      fpsCount              = 0;
 
     void updateRun();

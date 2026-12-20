@@ -25,6 +25,7 @@ int Settings::directBoot  = 1;
 int Settings::romInRam    = 0;
 int Settings::fpsLimiter  = 0;
 int Settings::frameskip   = 0;
+int Settings::autoFrameskip = 1;
 int Settings::threaded2D  = 1;
 int Settings::threaded3D  = 1;
 #ifndef NOODS_HW3D
@@ -92,6 +93,7 @@ std::vector<Setting> Settings::settings = {
     Setting("romInRam",     &romInRam,     false),
     Setting("fpsLimiter",   &fpsLimiter,   false),
     Setting("frameskip",    &frameskip,    false),
+    Setting("autoFrameskip", &autoFrameskip, false),
     Setting("threaded2D",   &threaded2D,   false),
     Setting("threaded3D",   &threaded3D,   false),
     Setting("gx3D",         &gx3D,         false),

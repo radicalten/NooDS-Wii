@@ -451,9 +451,19 @@ void Core::endFrame() {
         if (frameNow < nextFrameDeadlineTicks) {
             KThreadSleepTicks(nextFrameDeadlineTicks - frameNow);
             nextFrameDeadlineTicks += framePeriodTicks;
+            autoSkipRun = 0;
         } else {
+            // Behind real time. Auto frameskip leaves the next frame unrendered (at most seven in a row) so the
+            // emulated game keeps running at full speed; it only triggers when the host cannot keep up.
+            if (Settings::autoFrameskip && frameNow - nextFrameDeadlineTicks > PPCUsToTicks(1000) && autoSkipRun < 7) {
+                gpu.skipNextRender();
+                autoSkipRun++;
+            } else {
+                autoSkipRun = 0;
+            }
+            // Lag is banked (light frames repay it) up to 60 frames before the schedule is given up.
             nextFrameDeadlineTicks += framePeriodTicks;
-            if (frameNow > nextFrameDeadlineTicks + framePeriodTicks)
+            if (frameNow > nextFrameDeadlineTicks + 60 * framePeriodTicks)
                 nextFrameDeadlineTicks = frameNow + framePeriodTicks;
         }
     } else {

@@ -34,6 +34,8 @@ class Core;
 class Gpu {
     friend class ArmPpcJit;
 public:
+    // Auto frameskip: leave the next frame unrendered (the host is behind real time).
+    void skipNextRender() { frames = 1; }
     Gpu(Core *core);
     ~Gpu();
 

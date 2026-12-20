@@ -76,3 +76,22 @@ hashes identical, 19.73 vs 19.67 ms/frame). `JIT_POLL_SKIP=1` cannot be used for
 with `MPU_PURE_JIT`, which restricted-MPU titles need. The ~5900 dispatcher entries per frame in this stretch (about 0.9 us
 each) remain the main cost; RAM at 0x0214xxxx is overlay-dependent, so disassemble from a dump taken at the same frame
 as the profile.
+
+## Frame pacing: auto frameskip and lag banking (limiter on)
+
+With `FPS_LIMITER=1` the numbers above (core ms/frame with the limiter off) are not what the player sees: a frame that
+runs long cannot borrow time from the light frames after it, and the old limiter dropped any lag beyond one frame.
+`Core::endFrame` now (a) keeps up to 60 frames of lag so light frames repay it, and (b) when the host is more than
+1 ms behind its schedule, leaves the next frame unrendered (`Gpu::skipNextRender`, at most seven in a row, setting
+`autoFrameskip`, default on). Emulated timing and game logic are unchanged; only the presented frames are dropped,
+and only while the host is behind. With the limiter off nothing changes (framebuffer hashes are still those of `final1`).
+
+Limiter on, wall(VI) ms/frame from the Dolphin harness (`analyze.py`, lower is better, 16.67 = 100%):
+
+| build | f1150-1500 (race load) | f1400-2150 | f1500-2100 |
+|---|---|---|---|
+| final1 (no pacing change) | 20.86 (79.9%) | 17.20 (96.9%) | - |
+| + 60-frame bank, skip up to 7 | 17.91 (93.1%) | 16.88 (98.7%) | 16.67 (100.0%) |
+
+Skipping saves about 2 ms/frame in the load stretch (core 19.9 -> 17.7); the remaining ~1 ms there is ARM9 work in the
+card-read / decompression loops and non-rendering scheduler work, which skipping cannot remove.

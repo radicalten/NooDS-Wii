@@ -38,6 +38,7 @@ public:
     static int romInRam;
     static int fpsLimiter;
     static int frameskip;
+    static int autoFrameskip;
     static int threaded2D;
     static int threaded3D;
     static int gx3D;            // v1.108: 1 = DS 3D drawn by the Wii GPU, 0 = software rasteriser
