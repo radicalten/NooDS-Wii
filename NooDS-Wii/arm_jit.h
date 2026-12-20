@@ -39,6 +39,43 @@ static inline bool mpuPureThumb(uint16_t op) {
 #define NOODS_JIT_FORWARD 0
 #endif
 
+#ifndef NOODS_JIT_REGCACHE
+#define NOODS_JIT_REGCACHE 1
+#endif
+
+#ifndef NOODS_JIT_PINNED
+#define NOODS_JIT_PINNED 1
+#endif
+#if !NOODS_JIT_REGCACHE
+#undef NOODS_JIT_PINNED
+#define NOODS_JIT_PINNED 0
+#endif
+#ifndef NOODS_JIT_PIN_GPRS
+#define NOODS_JIT_PIN_GPRS 4
+#endif
+
+#ifndef NOODS_RAM_FAST
+#define NOODS_RAM_FAST 1
+#endif
+#if NOODS_JIT_REGCACHE
+#if NOODS_RAM_FAST
+static constexpr int16_t JIT_FRAME_SIZE     = 80;
+static constexpr int16_t JIT_LR_SAVE_OFF    = 84;
+static constexpr uint8_t JIT_SAVE_FIRST_REG = 19;
+static constexpr int16_t JIT_SAVE_OFF       = 16;
+#else
+static constexpr int16_t JIT_FRAME_SIZE     = 64;
+static constexpr int16_t JIT_LR_SAVE_OFF    = 68;
+static constexpr uint8_t JIT_SAVE_FIRST_REG = 20;
+static constexpr int16_t JIT_SAVE_OFF       = 16;
+#endif
+#else
+static constexpr int16_t JIT_FRAME_SIZE     = 32;
+static constexpr int16_t JIT_LR_SAVE_OFF    = 36;
+static constexpr uint8_t JIT_SAVE_FIRST_REG = 28;
+static constexpr int16_t JIT_SAVE_OFF       = 16;
+#endif
+
 #ifndef NOODS_REJECT_DISPATCH
 #define NOODS_REJECT_DISPATCH 0
 #endif
@@ -90,6 +127,10 @@ class Interpreter;
 #else
 #define MPU_PATH_STAT(x) do {} while (0)
 #endif
+#ifndef NOODS_NDS_DUAL_SLICE
+#define NOODS_NDS_DUAL_SLICE 128u
+#endif
+
 #ifndef NOODS_JIT_DISPATCH_STATS
 #define NOODS_JIT_DISPATCH_STATS 0
 #endif
@@ -113,7 +154,23 @@ class Interpreter;
 #ifndef NOODS_SKIP_FALSE
 #define NOODS_SKIP_FALSE 1 // v1.121: an ARM instruction whose condition is false is skipped in the dispatcher
 #endif
-extern "C" int jit_enter(void *code, Interpreter *cpu, uint32_t maxIters = 1);
+#ifndef NOODS_DIRECT_CHAIN
+#define NOODS_DIRECT_CHAIN 1 // Direct block chaining for static s_linkStub exits (ARM9 solo + ARM7 DS)
+#endif
+#ifndef NOODS_JIT_LINK_STATS
+#define NOODS_JIT_LINK_STATS 0 // Instrument s_linkStub / direct-chain / s_dynStub transition counts
+#endif
+// The instructions of a block that did not fit before an event are interpreted straight from
+// the dispatcher, not through the slow path (about 2,700 of them in a Mario Kart race frame).
+#ifndef NOODS_NOFIT_STEP_DIRECT
+#define NOODS_NOFIT_STEP_DIRECT NOODS_NOFIT_CHAIN
+#endif
+// A direct link's trampoline calls one shared copy of its tests. Inline, each trampoline was
+// 15 to 19 instructions in cache lines of its own, a fifth of the generated code a frame touches.
+#ifndef NOODS_LINK_SHARED_CHECK
+#define NOODS_LINK_SHARED_CHECK (NOODS_DIRECT_CHAIN && NOODS_JIT_PINNED && !NOODS_JIT_LINK_STATS)
+#endif
+extern "C" int jit_enter(void *code, Interpreter *cpu, uint32_t maxIters = 1, uint8_t *ramBase = nullptr);
 extern "C" void jit_exit(void);
 extern "C" int jit_fallback_arm(Interpreter *cpu, uint32_t opcode);
 extern "C" int jit_fallback_thumb(Interpreter *cpu, uint32_t opcode);
@@ -224,6 +281,9 @@ inline uint32_t stb(uint8_t rs, uint8_t ra, int16_t d)  { assert(ra != 0); retur
 inline uint32_t lmw(uint8_t rd, uint8_t ra, int16_t d)  { assert(ra != 0); return encodeD(46u, rd, ra, d); }
 inline uint32_t stmw(uint8_t rs, uint8_t ra, int16_t d) { assert(ra != 0); return encodeD(47u, rs, ra, d); }
 constexpr inline uint32_t lwzx(uint8_t rd, uint8_t ra, uint8_t rb)  { return encodeX(rd, ra, rb, 23u,  false); }
+constexpr inline uint32_t lhzx(uint8_t rd, uint8_t ra, uint8_t rb)  { return encodeX(rd, ra, rb, 279u, false); }
+constexpr inline uint32_t lbzx(uint8_t rd, uint8_t ra, uint8_t rb)  { return encodeX(rd, ra, rb, 87u,  false); }
+constexpr inline uint32_t stbx(uint8_t rs, uint8_t ra, uint8_t rb)  { return encodeX(rs, ra, rb, 215u, false); }
 constexpr inline uint32_t stwx(uint8_t rs, uint8_t ra, uint8_t rb)  { return encodeX(rs, ra, rb, 151u, false); }
 constexpr inline uint32_t lhbrx(uint8_t rd, uint8_t ra, uint8_t rb) { return encodeX(rd, ra, rb, 790u, false); }
 constexpr inline uint32_t lwbrx(uint8_t rd, uint8_t ra, uint8_t rb) { return encodeX(rd, ra, rb, 534u, false); }
@@ -235,6 +295,7 @@ constexpr inline uint32_t add(uint8_t rd, uint8_t ra, uint8_t rb, bool oe = fals
 constexpr inline uint32_t addo(uint8_t rd, uint8_t ra, uint8_t rb, bool rc = false)                  { return encodeXO(rd, ra, rb, 266u, true,  rc); }
 constexpr inline uint32_t addc(uint8_t rd, uint8_t ra, uint8_t rb, bool oe = false, bool rc = false)  { return encodeXO(rd, ra, rb, 10u,  oe, rc); }
 constexpr inline uint32_t adde(uint8_t rd, uint8_t ra, uint8_t rb, bool oe = false, bool rc = false)  { return encodeXO(rd, ra, rb, 138u, oe, rc); }
+constexpr inline uint32_t addze(uint8_t rd, uint8_t ra, bool oe = false, bool rc = false)             { return encodeXO(rd, ra, 0,  202u, oe, rc); }
 constexpr inline uint32_t subf(uint8_t rd, uint8_t ra, uint8_t rb, bool oe = false, bool rc = false)  { return encodeXO(rd, ra, rb, 40u,  oe, rc); }
 constexpr inline uint32_t subfo(uint8_t rd, uint8_t ra, uint8_t rb, bool rc = false)                 { return encodeXO(rd, ra, rb, 40u,  true,  rc); }
 constexpr inline uint32_t subfc(uint8_t rd, uint8_t ra, uint8_t rb, bool oe = false, bool rc = false) { return encodeXO(rd, ra, rb, 8u,   oe, rc); }
@@ -345,11 +406,23 @@ constexpr inline uint32_t isync()                       { return (19u << 26) | (
 
 } // namespace JitPpc
 
+// Diagnostic build: classify and log every compiled block, and dump the code pool at the end.
+#ifndef NOODS_JIT_CHURN_STATS
+#define NOODS_JIT_CHURN_STATS 0
+#endif
+
 class ArmPpcJit {
 public:
+#if NOODS_JIT_CHURN_STATS
+    static void churnDumpPool(FILE *pool, FILE *tables);
+#endif
     static constexpr size_t STUB_TABLE_SIZE  = 32768; // Direct-mapped Phase 1/2 per-instruction cache per CPU
-    static constexpr size_t BLOCK_TABLE_SIZE = 32768; // Direct-mapped Phase 2 multi-instruction block cache per CPU
-    static constexpr size_t BLOCK_ALT_XOR    = 0x4000; // v1.113: alternate slot of a block (index ^ this)
+    static constexpr size_t BLOCK_TABLE_SIZE = 65536; // block cache per CPU (16K buckets x 4 slots in MEM2)
+    static constexpr size_t BLOCK_ALT_XOR    = 0x8000; // alternate slot of a block (index ^ this)
+    // A block sits in its home slot or, when that is taken, in index ^ one of these, tried in
+    // this order. Two slots per bucket made hot blocks evict each other once a table filled up.
+    static constexpr size_t BLOCK_WAYS = 4;
+    static constexpr size_t BLOCK_WAY_XOR[BLOCK_WAYS] = { 0, BLOCK_ALT_XOR, 0x4000, 0xC000 };
     static constexpr size_t PAGE_EPOCH_SIZE  = 32768; // Collision-free 4 KB page slots covering 0x00000000..0x07FFFFFF
     static constexpr size_t CODE_LINE_WORDS  = 65536; // 64-byte line bitmap covering 0x00000000..0x07FFFFFF (256 KiB)
     static constexpr size_t DEFAULT_POOL_BYTES = 6 * 1024 * 1024; // maximum shared-arena NDS pool
@@ -431,16 +504,24 @@ public:
         return (codeLineBits[(addr >> 11) & (CODE_LINE_WORDS - 1)] & (1u << ((addr >> 6) & 31u))) != 0;
     }
 
+    static inline bool pageHasCode(uint32_t page) {
+        return page < 0x8000u && (codeLineBits[page * 2u] | codeLineBits[page * 2u + 1u]) != 0u;
+    }
+
     // SMC & Memory map invalidation hooks
     static void invalidateAddr(bool arm7, uint32_t addr);
     static void invalidateRange(bool arm7, uint32_t startAddr, uint32_t endAddr);
     static void invalidateMapRange(bool arm7, uint32_t startAddr, uint32_t endAddr);
+    static void invalidateMpuExec();
     static void invalidateSharedAddr(uint32_t addr);
     static void invalidateCpu(bool arm7);
     static void invalidateAll();
 
     // Broadway D-cache / I-cache synchronization
     static void flushCodeRange(void *start, size_t byteCount);
+#if NOODS_DIRECT_CHAIN
+    static void *patchDirectLink(uint32_t *patchSitePlus4, BlockEntry *targetEntry, int kind, int thumb, Interpreter *cpu);
+#endif
 
     static const Stats &getStats() { return stats; }
     static const uint32_t *getCodePool() { return codePool; }
@@ -464,6 +545,7 @@ public:
     static int condBranchArm(Interpreter *cpu, uint32_t opcode);
     static int execBranchArm(Interpreter *cpu, uint32_t opcode, int32_t remDelta, int32_t totalDelta, int32_t prefixCycles);
     static uint32_t spinFastForward(Interpreter *cpu, uint32_t maxIters, uint32_t rd, uint32_t k, uint32_t cond);
+    static int execGxfifoCopyLoop(Interpreter *cpu, uint32_t packedRegs, uint32_t instrPC, uint32_t packedCycles);
     struct PollLoop;
     static bool analysePollLoop(const uint32_t *ops, int count, uint32_t instrPC, PollLoop &d);
     static uint32_t pollFastForward(Interpreter *cpu, const PollLoop *d);
@@ -480,16 +562,29 @@ public:
     static uint32_t soloBit;      // nonzero while the ARM9 runs alone (ARM7 halted)
     static uint32_t linkMode;     // v1.120: run loop in charge (see emitLinkTry)
     // v1.123: next address of a run of instructions being stepped up to an event (noFitEv)
-    static uint32_t noFitNext[2], noFitEv[2];
+    static uint32_t noFitNext[2], noFitEv[2], noFitStart[2], noFitLen[2];
     static uint32_t linkEvTarget;
+    static uint32_t linkLimit;
     static void setSolo(bool solo);
 private:
     static bool initialized;
+    static void ensureTables();
 
+#if !NOODS_JIT_BLOCKS
     static StubEntry stubTable[2][STUB_TABLE_SIZE];
+#endif
     // [0] ARM9, [1] ARM7, [2] ARM9 while it runs alone (v1.104, see NOODS_STORE_EXIT)
-    static BlockEntry blockTable[3][BLOCK_TABLE_SIZE];
+    // Allocated in MEM2 so MEM1 stays dedicated to the JIT code pool (12+ MiB).
+    static BlockEntry *blockTable[3];
     static BlockEntry *arm9Table; // blockTable[0] or blockTable[2]
+    // Nonzero once a block sits in one of the last two slots of its bucket, per table. A lookup
+    // that misses the first two slots only tries the others when this is set, so a plain miss
+    // costs two probes as before.
+    static uint8_t bucketSpilled[3][BLOCK_TABLE_SIZE / BLOCK_WAYS];
+    static uint8_t &spillFlag(const BlockEntry *table, size_t index) {
+        return bucketSpilled[(table - blockTable[0]) / BLOCK_TABLE_SIZE][index & (BLOCK_TABLE_SIZE / BLOCK_WAYS - 1)];
+    }
+    static BlockEntry *blockSlotFor(BlockEntry *table, size_t home, uint32_t pc, bool *evicts = nullptr);
     static uint32_t pageEpoch[2][PAGE_EPOCH_SIZE];
     static uint32_t pageHasBlockBits[2][PAGE_EPOCH_SIZE / 32];
     static uint32_t codeLineBits[CODE_LINE_WORDS];
@@ -526,9 +621,13 @@ private:
     static bool emitNativeDspMulArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, int &outCycles);
     // v1p190: MRS Rd,CPSR / MSR CPSR,Rm / MSR CPSR,#imm, guarded at run time.
     static bool emitNativePsrArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, int &outCycles);
+    static bool canUseRamFastPath(Interpreter *cpu);
     static bool emitNativeLoadThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcode, int &outCycles);
     static bool emitNativeStoreThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcode, int &outCycles);
-    static bool emitNativePushPop(uint32_t *&p, Interpreter *cpu, uint16_t regMask, bool isLoad, uint32_t rawOpcode, bool isThumb, int &outCycles);
+    static bool emitNativePushPop(uint32_t *&p, Interpreter *cpu, uint16_t regMask, bool isLoad, uint32_t rawOpcode, bool isThumb, int &outCycles, uint8_t baseReg = 13, bool pre = false, bool up = true, bool writeback = true, bool userBank = false);
+    static bool emitNativeMrsArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, int &outCycles);
+    static bool emitNativeSwpArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, int &outCycles);
+    static bool emitNativeMsrCpsrRegArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, int &outCycles);
     static bool emitNativeLoadArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, int &outCycles);
     static bool emitNativeStoreArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, int &outCycles);
     static bool emitNativeMrcArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, int &outCycles);
@@ -544,18 +643,28 @@ private:
     static int linkKind(Interpreter *cpu);
     static bool linkKindOn(Interpreter *cpu);
     static void emitDynStub(Interpreter *cpu); static bool emitDynLink(uint32_t *&p); // v1.119
-    static void emitLinkTry(uint32_t *&p, Interpreter *cpu, uint32_t targetPC, bool thumb, int32_t baseCycles, bool helperInBlock); // v1.119
-    static bool emitInlineBranchArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, uint32_t instrPC, int32_t totalDelta, int32_t prefixCycles, bool helperInBlock, uint32_t *loopTop = nullptr);
+    static bool emitLinkTry(uint32_t *&p, Interpreter *cpu, uint32_t targetPC, bool thumb, int32_t baseCycles, bool helperInBlock); // v1.119
+    static bool emitInlineBranchArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, uint32_t instrPC, int32_t totalDelta, int32_t prefixCycles, bool helperInBlock, uint32_t *loopTop = nullptr, uint32_t *fusedNotTaken = nullptr, uint8_t fusedBi = 0, bool fusedTrueWhenSet = true, int32_t fusedSkipCycles = -1);
     static bool emitInlineBranchThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcode, uint32_t instrPC, int32_t totalDelta, int32_t prefixCycles, bool helperInBlock, uint32_t *loopTop = nullptr, bool fallThrough = false);
     static bool emitInlineBxArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, uint32_t instrPC, int32_t totalDelta, int32_t prefixCycles, bool helperInBlock);
     static bool emitInlineBxThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcode, uint32_t instrPC, int32_t totalDelta, int32_t prefixCycles, bool helperInBlock);
     static bool emitPcDestLoadTerminatorArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode, uint32_t instrPC, int32_t totalDelta, int32_t prefixCycles, bool helperInBlock);
+    static bool emitPopPcTerminatorThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcode, uint32_t instrPC, int32_t totalDelta, int32_t prefixCycles, bool helperInBlock);
 
     static void emitLoadGuestReg(uint32_t *&p, uint8_t dstPpc, uint8_t guestReg);
     static void emitStoreGuestReg(uint32_t *&p, uint8_t srcPpc, uint8_t guestReg);
+    static void emitLoadCpsr(uint32_t *&p, uint8_t dstPpc);
+    static void emitStoreCpsr(uint32_t *&p, uint8_t srcPpc);
+    static uint8_t regOrLoad(uint32_t *&p, uint8_t guestReg, uint8_t scratchPpc);
+    static uint8_t regOrScratch(uint8_t guestReg, uint8_t scratchPpc);
+    static void commitGuestReg(uint32_t *&p, uint8_t guestReg, uint8_t writtenPpc);
+    static uint8_t cpsrOrLoad(uint32_t *&p, uint8_t scratchPpc);
+    static void commitCpsr(uint32_t *&p, uint8_t writtenPpc);
+    static void emitUpdateCmpZero(uint32_t *&p, uint8_t op1Reg);
     static void emitUpdateNZ(uint32_t *&p, uint8_t resReg);
-    static void emitUpdateAddNZCV(uint32_t *&p);
-    static void emitUpdateSubNZCV(uint32_t *&p);
+    static void emitUpdateAddNZCV(uint32_t *&p, uint8_t resReg = JitPpc::R3, uint8_t op1Reg = JitPpc::R4, uint8_t op2Reg = JitPpc::R5);
+    static void emitUpdateSubNZCV(uint32_t *&p, uint8_t resReg = JitPpc::R3, uint8_t op1Reg = JitPpc::R4, uint8_t op2Reg = JitPpc::R5);
+        static void emitDeferredFlags(uint32_t *&p, bool recomputeXer);
 
     template <bool Track = false> static int tryExecuteBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode, bool thumb, bool &outIsNative0, bool *outPure = nullptr, uint32_t remIndep = 1, uint32_t remShared = 1);
     static bool compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode0, bool thumb, BlockEntry &entry);

@@ -83,13 +83,67 @@ void InitializeMem2Arena() {
     // while leaving Arena2Hi available for WPAD_Init() Bluetooth HCI & USBStorage.
 }
 
+#if NOODS_MODEL_COUNTERS
+namespace ModelCounters {
+struct Region { const char *name; const void *start; uint32_t size; const void *caller; };
+static Region s_regions[192];
+static unsigned s_regionCount;
+
+void noteRegion(const char *name, const void *start, size_t size, const void *caller) {
+    if (s_regionCount < 192) s_regions[s_regionCount++] = { name, start, (uint32_t)size, caller };
+}
+
+void printRegions(FILE *f) {
+    for (unsigned i = 0; i < s_regionCount; i++)
+        fprintf(f, "MODEL_REGION name=%s start=%08X size=%u caller=%08X\n", s_regions[i].name,
+                (unsigned)(uintptr_t)s_regions[i].start, (unsigned)s_regions[i].size, (unsigned)(uintptr_t)s_regions[i].caller);
+}
+} // namespace ModelCounters
+#endif
+
 void* Noods_MEM2_Alloc(size_t size) {
     if (size == 0) return nullptr;
-    return memalign(32, (size + 31u) & ~31u);
+    void *const block = memalign(32, (size + 31u) & ~31u);
+#if NOODS_MODEL_COUNTERS
+    if (size >= 16384) ModelCounters::noteRegion("alloc", block, size, __builtin_return_address(0));
+#endif
+    return block;
 }
 
 void Noods_MEM2_Free(void* ptr) {
     free(ptr);
+}
+
+[[noreturn]] void Noods_FatalOom(const char *what, size_t reqBytes) {
+    const uintptr_t a1lo = (uintptr_t)SYS_GetArena1Lo();
+    const uintptr_t a1hi = (uintptr_t)SYS_GetArena1Hi();
+    const uintptr_t a2lo = (uintptr_t)SYS_GetArena2Lo();
+    const uintptr_t a2hi = (uintptr_t)SYS_GetArena2Hi();
+    const size_t a1Free = (a1hi > a1lo) ? (size_t)(a1hi - a1lo) : 0u;
+    const size_t a2Free = (a2hi > a2lo) ? (size_t)(a2hi - a2lo) : 0u;
+    SYS_Report("[NOODS FATAL OOM] alloc=%s req=%u bytes a1free=%u a2free=%u (a1=%p..%p a2=%p..%p)\n",
+               what ? what : "unknown", (unsigned)reqBytes,
+               (unsigned)a1Free, (unsigned)a2Free,
+               (void*)a1lo, (void*)a1hi, (void*)a2lo, (void*)a2hi);
+    VIDEO_Init();
+    GXRModeObj *rm = VIDEO_GetPreferredMode(nullptr);
+    void *xfb = rm ? MEM_K0_TO_K1(SYS_AllocateFramebuffer(rm)) : nullptr;
+    if (xfb) {
+        console_init(xfb, 20, 20, rm->fbWidth, rm->xfbHeight, rm->fbWidth * VI_DISPLAY_PIX_SZ);
+        VIDEO_Configure(rm);
+        VIDEO_SetNextFramebuffer(xfb);
+        VIDEO_SetBlack(FALSE);
+        VIDEO_Flush();
+        VIDEO_WaitVSync();
+        printf("\n\n  NooDS-Wii FATAL OUT OF MEMORY\n");
+        printf("  Allocation : %s (%u bytes)\n", what ? what : "unknown", (unsigned)reqBytes);
+        printf("  MEM1 free  : %u bytes (%u KiB)\n", (unsigned)a1Free, (unsigned)(a1Free >> 10));
+        printf("  MEM2 free  : %u bytes (%u KiB)\n", (unsigned)a2Free, (unsigned)(a2Free >> 10));
+        printf("\n  Halted cleanly. Press POWER/RESET to exit.\n");
+    }
+    while (true) {
+        VIDEO_WaitVSync();
+    }
 }
 
 static Core*     ndsCore   = nullptr;
@@ -110,6 +164,8 @@ static void NoodsPanicHandler(unsigned exid, PPCContext* ctx) {
 static uint32_t* frontBuffer = nullptr;
 static uint32_t* backBuffer  = nullptr;
 static volatile bool frontIs565 = false, backIs565 = false; // v1.112: buffer holds GX RGB565 textures
+static Gpu::Direct3DInfo frontDirect3D = {}, backDirect3D = {};
+static Gpu::DirectM5Info frontDirectM5 = {}, backDirectM5 = {};
 static uint32_t* emuBuffer   = nullptr; // v1.110: the emulator thread draws here, then swaps with backBuffer
 
 // Optional cumulative renderer profiler counters (ticks), populated only by PROFILE=1 builds.
@@ -744,12 +800,8 @@ static void UpdateFileBrowser(const std::string& path) {
     displayOffset     = 0;
 }
 
-#if NOODS_TEST_MOVE_TEMP
-// Test only: allocate after the shared JIT arena has been reserved.
+// Allocate in MEM2 after the shared JIT arena so MEM1 stays free for the JIT code pool.
 static uint32_t *tempBuffer = nullptr;
-#else
-alignas(32) static uint32_t tempBuffer[NDS_SCREEN_WIDTH * NDS_SCREEN_HEIGHT * 8];
-#endif
 static uint32_t *g_lastFrame = tempBuffer;
 static bool g_lastFrameIsTex = false;      // v1.112: last frame went out as textures; harness re-derives it // most recent finished frame (test harness reads it)
 
@@ -765,6 +817,25 @@ struct NoodsTestHarness {
     static uint32_t g_touchFrom[4], g_touchTo[4];
 #endif
     static uint32_t poolLimitWords;
+
+    // HID4_SET=<hex> in the script: turns on bits of the CPU's HID4 for a real-Wii A/B.
+    // libogc leaves the L2 at 32-byte fetches with no miss-under-miss; 20000000 is 64-byte
+    // fetch mode (L2FM), 00200000 miss-under-miss (L2MUM), 04000000 a second castout buffer.
+    static void setHid4Bits(uint32_t bits) {
+#ifdef GEKKO
+        const PPCIrqState state = PPCIrqLockByMsr();
+        uint32_t hid4;
+        __asm__ volatile("mfspr %0, 1011" : "=r"(hid4));
+        const uint32_t before = hid4;
+        hid4 |= bits;
+        __asm__ volatile("mtspr 1011, %0\n\tisync" : : "r"(hid4));
+        PPCIrqUnlockByMsr(state);
+        SYS_Report("[NOODS] HID4 %08X -> %08X\n", (unsigned)before, (unsigned)hid4);
+#else
+        (void)bits;
+#endif
+    }
+    static bool noCkptHash;
 #if NOODS_G2_SCRIPTED_INPUT
     // Explicit test-build-only input windows; never compiled into the browser DOL.
     static uint32_t inputAFrom, inputATo, inputA2From, inputA2To;
@@ -781,6 +852,22 @@ struct NoodsTestHarness {
     static uint32_t currentFrame;
     static uint64_t startTick;
     static uint64_t accumFrameUs;
+#if NOODS_MODEL_COUNTERS
+    static constexpr uint32_t MODEL_FRAMES = 2400;
+    static ModelCounters::Totals modelCore;
+    static uint32_t modelPerFrame[MODEL_FRAMES][ModelCounters::COUNT];
+
+    // Call right after runCore(), before onFrameEnd() counts the frame.
+    static void modelFrameDone(const ModelCounters::Snapshot &start) {
+        ModelCounters::Snapshot end;
+        ModelCounters::read(end);
+        for (unsigned i = 0; i < ModelCounters::COUNT; i++) {
+            const uint32_t delta = end.value[i] - start.value[i];
+            modelCore.value[i] += delta;
+            if (currentFrame < MODEL_FRAMES) modelPerFrame[currentFrame][i] = delta;
+        }
+    }
+#endif
 
     static uint64_t fnv1a64(const void* data, size_t len, uint64_t h = 14695981039346656037ULL) {
         const uint8_t* p = (const uint8_t*)data;
@@ -811,6 +898,7 @@ struct NoodsTestHarness {
         maxFrames = 0;
         checkpoints.clear();
         poolLimitWords = 0;
+        noCkptHash = false;
 #if NOODS_G2_SCRIPTED_INPUT
         inputAFrom = inputATo = inputA2From = inputA2To = 0;
         inputRightFrom = inputRightTo = inputRight2From = inputRight2To = 0;
@@ -828,7 +916,14 @@ struct NoodsTestHarness {
 
         int testFpsLimiter = 1; // validation uses normal pacing unless explicitly benchmarking
         std::string chosen;
+#ifndef NOODS_BENCH_HW
+#define NOODS_BENCH_HW 0
+#endif
+#if NOODS_BENCH_HW
+        const char* abFiles[] = { "sd:/noods-wii/autoboot.txt", "sd:/autoboot.txt", "sd:/noods/autoboot.txt" };
+#else
         const char* abFiles[] = { "sd:/autoboot.txt", "sd:/noods/autoboot.txt" };
+#endif
         for (const char* ab : abFiles) {
             if (FILE* f = fopen(ab, "rb")) {
                 char lineBuf[256];
@@ -854,6 +949,12 @@ struct NoodsTestHarness {
                         }
                     } else if (line.rfind("POOL_LIMIT_WORDS=", 0) == 0) {
                         poolLimitWords = (uint32_t)strtoul(line.c_str() + 17, nullptr, 10);
+                    } else if (line.rfind("NO_CKPT_HASH=", 0) == 0) {
+                        noCkptHash = strtoul(line.c_str() + 13, nullptr, 10) != 0;
+                    } else if (line.rfind("HID4_SET=", 0) == 0) {
+                        setHid4Bits((uint32_t)strtoul(line.c_str() + 9, nullptr, 16));
+                    } else if (line.rfind("ARM_JIT=", 0) == 0) {
+                        Settings::armJit = strtoul(line.c_str() + 8, nullptr, 10) ? 1 : 0;
 #if NOODS_G2_SCRIPTED_INPUT
                     } else if (line.rfind("INPUT_A_FROM=", 0) == 0) {
                         inputAFrom = (uint32_t)strtoul(line.c_str() + 13, nullptr, 10);
@@ -955,7 +1056,16 @@ struct NoodsTestHarness {
             if (!checkpoints.empty() || maxFrames > 0) {
                 Settings::fpsLimiter = testFpsLimiter;
                 Settings::frameskip  = 0;
+#if NOODS_BENCH_HW
+                mkdir("sd:/noods-wii", 0755);
+                if (FILE* f = fopen("sd:/noods-wii/bench.txt", "wb")) {
+                    fprintf(f, "BENCH_START rom=%s maxFrames=%u fpsLimiter=%d\n",
+                            chosen.c_str(), maxFrames, testFpsLimiter);
+                    fclose(f);
+                }
+#else
                 if (FILE* f = fopen("sd:/g2_state.log", "wb")) fclose(f);
+#endif
             }
 #if NOODS_JIT
             if (poolLimitWords > 0) {
@@ -1012,6 +1122,9 @@ struct NoodsTestHarness {
 
     static void onFrameEnd(Core* core, uint64_t frameTicks) {
         currentFrame++;
+#if NOODS_JIT_CHURN_STATS
+        { extern uint32_t g_churnFrame; g_churnFrame = currentFrame; }
+#endif
         if (currentFrame == 1) startTick = PPCGetTickCount();
         uint64_t frameUs = PPCTicksToUs(frameTicks);
         accumFrameUs += frameUs;
@@ -1032,37 +1145,51 @@ struct NoodsTestHarness {
             }
         }
 #endif
+        static uint32_t s_minA2Free = 0xFFFFFFFFu;
+        {
+            const uintptr_t a2l = (uintptr_t)SYS_GetArena2Lo(), a2h = (uintptr_t)SYS_GetArena2Hi();
+            const uint32_t a2f = (a2h > a2l) ? (uint32_t)(a2h - a2l) : 0u;
+            if (a2f < s_minA2Free) s_minA2Free = a2f;
+        }
         if (!isCheckpoint(currentFrame))
             return;
 
-        size_t ramLen = core->gbaMode ? 0x40000 : 0x400000;
-        uint64_t hRam   = fnv1a64(mem.ram, ramLen);
-        uint64_t hWram  = fnv1a64(mem.wram, sizeof(mem.wram));
-        uint64_t hItcm  = fnv1a64(mem.instrTcm, sizeof(mem.instrTcm));
-        uint64_t hDtcm  = fnv1a64(mem.dataTcm, sizeof(mem.dataTcm));
-        uint64_t hWram7 = fnv1a64(mem.wram7, sizeof(mem.wram7));
-        uint64_t hPal   = fnv1a64(mem.palette, sizeof(mem.palette));
-        uint64_t hOam   = fnv1a64(mem.oam, sizeof(mem.oam));
-        uint64_t hVram  = fnv1a64(mem.vramA, sizeof(mem.vramA));
-        hVram = fnv1a64(mem.vramB, sizeof(mem.vramB), hVram);
-        hVram = fnv1a64(mem.vramC, sizeof(mem.vramC), hVram);
-        hVram = fnv1a64(mem.vramD, sizeof(mem.vramD), hVram);
-        hVram = fnv1a64(mem.vramE, sizeof(mem.vramE), hVram);
-        hVram = fnv1a64(mem.vramF, sizeof(mem.vramF), hVram);
-        hVram = fnv1a64(mem.vramG, sizeof(mem.vramG), hVram);
-        hVram = fnv1a64(mem.vramH, sizeof(mem.vramH), hVram);
-        hVram = fnv1a64(mem.vramI, sizeof(mem.vramI), hVram);
-
-        uint64_t hTotalMem = hRam ^ (hWram << 1) ^ (hItcm << 2) ^ (hDtcm << 3) ^
-                             (hWram7 << 4) ^ (hPal << 5) ^ (hOam << 6) ^ (hVram << 7);
-
+        uint64_t hRam = 0, hWram = 0, hItcm = 0, hDtcm = 0, hWram7 = 0, hPal = 0, hOam = 0, hVram = 0, hTotalMem = 0;
+        uint64_t hFbTop = 0, hFbBot = 0, hFbAll = 0;
         size_t scrPixels = NDS_SCREEN_WIDTH * NDS_SCREEN_HEIGHT;
-        if (g_lastFrameIsTex) { core->gpu.peekFrame(tempBuffer); g_lastFrame = tempBuffer; g_lastFrameIsTex = false; }
-        uint64_t hFbTop  = fnv1a64(g_lastFrame, scrPixels * sizeof(uint32_t));
-        uint64_t hFbBot  = fnv1a64(g_lastFrame + scrPixels, scrPixels * sizeof(uint32_t));
-        uint64_t hFbAll  = fnv1a64(g_lastFrame, scrPixels * 2 * sizeof(uint32_t));
+        if (!noCkptHash) {
+            size_t ramLen = core->gbaMode ? 0x40000 : 0x400000;
+            hRam   = fnv1a64(mem.ram, ramLen);
+            hWram  = fnv1a64(mem.wram, sizeof(mem.wram));
+            hItcm  = fnv1a64(mem.instrTcm, sizeof(mem.instrTcm));
+            hDtcm  = fnv1a64(mem.dataTcm, sizeof(mem.dataTcm));
+            hWram7 = fnv1a64(mem.wram7, sizeof(mem.wram7));
+            hPal   = fnv1a64(mem.palette, sizeof(mem.palette));
+            hOam   = fnv1a64(mem.oam, sizeof(mem.oam));
+            hVram  = fnv1a64(mem.vramA, sizeof(mem.vramA));
+            hVram = fnv1a64(mem.vramB, sizeof(mem.vramB), hVram);
+            hVram = fnv1a64(mem.vramC, sizeof(mem.vramC), hVram);
+            hVram = fnv1a64(mem.vramD, sizeof(mem.vramD), hVram);
+            hVram = fnv1a64(mem.vramE, sizeof(mem.vramE), hVram);
+            hVram = fnv1a64(mem.vramF, sizeof(mem.vramF), hVram);
+            hVram = fnv1a64(mem.vramG, sizeof(mem.vramG), hVram);
+            hVram = fnv1a64(mem.vramH, sizeof(mem.vramH), hVram);
+            hVram = fnv1a64(mem.vramI, sizeof(mem.vramI), hVram);
 
+            hTotalMem = hRam ^ (hWram << 1) ^ (hItcm << 2) ^ (hDtcm << 3) ^
+                        (hWram7 << 4) ^ (hPal << 5) ^ (hOam << 6) ^ (hVram << 7);
+
+            if (g_lastFrameIsTex) { core->gpu.peekFrame(tempBuffer); g_lastFrame = tempBuffer; g_lastFrameIsTex = false; }
+            hFbTop  = fnv1a64(g_lastFrame, scrPixels * sizeof(uint32_t));
+            hFbBot  = fnv1a64(g_lastFrame + scrPixels, scrPixels * sizeof(uint32_t));
+            hFbAll  = fnv1a64(g_lastFrame, scrPixels * 2 * sizeof(uint32_t));
+        }
+
+#if NOODS_BENCH_HW
+        if (FILE* f = fopen("sd:/noods-wii/bench.txt", "ab")) {
+#else
         if (FILE* f = fopen("sd:/g2_state.log", "ab")) {
+#endif
             fprintf(f, "=== CHECKPOINT FRAME %u ===\n", currentFrame);
             fprintf(f, "CYCLES global=%u arm9=%u arm7=%u gbaMode=%d\n",
                     core->globalCycles, core->interpreter[0].cycles, core->interpreter[1].cycles, (int)core->gbaMode);
@@ -1078,7 +1205,9 @@ struct NoodsTestHarness {
             dumpCpuLine(f, "ARM9", core->interpreter[0]);
             dumpCpuLine(f, "ARM7", core->interpreter[1]);
 #if NOODS_G2_SCRIPTED_INPUT
-            dumpFbAtFrame(currentFrame);
+#if !NOODS_BENCH_HW
+            if (!noCkptHash) dumpFbAtFrame(currentFrame);
+#endif
             fprintf(f, "SCRIPT_INPUT frame=%u key=%04X ext=%04X right=%u:%u,%u:%u,%u:%u start=%u:%u,%u:%u up=%u:%u,%u:%u\n",
                     currentFrame, core->input.readKeyInput(), core->input.readExtKeyIn(),
                     inputRightFrom, inputRightTo, inputRight2From, inputRight2To,
@@ -1086,19 +1215,26 @@ struct NoodsTestHarness {
                     inputStart2From, inputStart2To, inputUpFrom, inputUpTo,
                     inputUp2From, inputUp2To);
 #endif
-            fprintf(f, "MEM_HASH ram=%016llX wram=%016llX itcm=%016llX dtcm=%016llX wram7=%016llX pal=%016llX vram=%016llX oam=%016llX total=%016llX\n",
-                    (unsigned long long)hRam, (unsigned long long)hWram,
-                    (unsigned long long)hItcm, (unsigned long long)hDtcm,
-                    (unsigned long long)hWram7, (unsigned long long)hPal,
-                    (unsigned long long)hVram, (unsigned long long)hOam,
-                    (unsigned long long)hTotalMem);
-            fprintf(f, "FB_HASH top=%016llX bottom=%016llX combined=%016llX\n",
-                    (unsigned long long)hFbTop, (unsigned long long)hFbBot, (unsigned long long)hFbAll);
+            if (!noCkptHash) {
+                fprintf(f, "MEM_HASH ram=%016llX wram=%016llX itcm=%016llX dtcm=%016llX wram7=%016llX pal=%016llX vram=%016llX oam=%016llX total=%016llX\n",
+                        (unsigned long long)hRam, (unsigned long long)hWram,
+                        (unsigned long long)hItcm, (unsigned long long)hDtcm,
+                        (unsigned long long)hWram7, (unsigned long long)hPal,
+                        (unsigned long long)hVram, (unsigned long long)hOam,
+                        (unsigned long long)hTotalMem);
+                fprintf(f, "FB_HASH top=%016llX bottom=%016llX combined=%016llX\n",
+                        (unsigned long long)hFbTop, (unsigned long long)hFbBot, (unsigned long long)hFbAll);
+            } else {
+                fprintf(f, "FB_HASH skipped=1\n");
+            }
             fprintf(f, "TEST_SETTINGS fps_limiter=%d frameskip=%d\n", Settings::fpsLimiter, Settings::frameskip);
             { extern uint32_t g_gbaAffineStats[3]; fprintf(f, "GBA_AFFINE_VERIFY lines=%u mismatches=%u bypassed_lines=%u\n", g_gbaAffineStats[0], g_gbaAffineStats[1], g_gbaAffineStats[2]); }
             { extern uint32_t g_dsObjStats[8]; fprintf(f, "DS_OBJ four=%u eight=%u affine=%u window=%u passes=%u wrong=%u ext=%u reserved=%u\n", g_dsObjStats[0],g_dsObjStats[1],g_dsObjStats[2],g_dsObjStats[3],g_dsObjStats[4],g_dsObjStats[5],g_dsObjStats[6],g_dsObjStats[7]); }
             { extern uint32_t g_soloTextStats[6]; fprintf(f, "SOLO_TEXT calls=%u four=%u eight=%u raw=%u wrong_pixels=%u wrong_raw=%u\n",
                 g_soloTextStats[0], g_soloTextStats[1], g_soloTextStats[2], g_soloTextStats[3], g_soloTextStats[4], g_soloTextStats[5]); }
+#if NOODS_OBJ_CACHE_VERIFY
+            { extern uint32_t g_objCacheVerifyStats[4]; fprintf(f, "OBJ_CACHE_VERIFY d3d_hits=%u d3d_mismatch=%u m5_hits=%u m5_mismatch=%u\n", g_objCacheVerifyStats[0], g_objCacheVerifyStats[1], g_objCacheVerifyStats[2], g_objCacheVerifyStats[3]); }
+#endif
 #if NOODS_GX_NORMAL_VERIFY
             { extern uint32_t g_gxNormalMathStats[4]; fprintf(f, "GX_NORMAL_MATH eligible=%u fallback=%u checked=%u mismatch=%u\n", g_gxNormalMathStats[0], g_gxNormalMathStats[1], g_gxNormalMathStats[2], g_gxNormalMathStats[3]); }
 #endif
@@ -1123,6 +1259,28 @@ struct NoodsTestHarness {
             { extern uint32_t g_gxOverlayActive, g_gxOverlayBudgetSkip, g_gxOverlayRunCount, g_gxOverlayStats[8]; fprintf(f, "GX_OVERLAY active=%u budget_skip=%u frames=%u runs=%u pixels=%u cached=%u rebuilt=%u budget=%u max_runs=%u skipped=%u queued_runs=%u\n", g_gxOverlayActive, g_gxOverlayBudgetSkip, g_gxOverlayStats[0], g_gxOverlayStats[1], g_gxOverlayStats[2], g_gxOverlayStats[3], g_gxOverlayStats[4], g_gxOverlayStats[5], g_gxOverlayStats[6], g_gxOverlayStats[7], g_gxOverlayRunCount); }
 #endif
             { extern uint32_t g_gx3dDbg[8]; fprintf(f, "GX3D shadowPolys=%u shadowPx=%u z0=%06X id0=%02X zraw=%08X emptyFast=%u frames=%u\n", g_gx3dDbg[0], g_gx3dDbg[1], g_gx3dDbg[2], g_gx3dDbg[3], g_gx3dDbg[4], g_gx3dDbg[5], g_gx3dDbg[6]); }
+            { extern uint32_t g_gxDirect3DStats[4]; fprintf(f, "DIRECT_GX3D frames=%u hwShadows=%u lazyUnpacks=%u presents=%u\n", g_gxDirect3DStats[0], g_gxDirect3DStats[1], g_gxDirect3DStats[2], g_gxDirect3DStats[3]); }
+            { const uintptr_t a1l = (uintptr_t)SYS_GetArena1Lo(), a1h = (uintptr_t)SYS_GetArena1Hi(), a2l = (uintptr_t)SYS_GetArena2Lo(), a2h = (uintptr_t)SYS_GetArena2Hi(); fprintf(f, "MEM_HEADROOM a1free=%u a2free=%u\n", (unsigned)(a1h > a1l ? a1h - a1l : 0u), (unsigned)(a2h > a2l ? a2h - a2l : 0u)); }
+            {
+                extern uint32_t g_gx3dTexAllocFail;
+                extern uint32_t g_gxAccuracyRoutes[5];
+                extern uint32_t g_gxDirectM5Stats[5];
+#if NOODS_GX_HW_TNL
+                extern uint32_t g_gxHwTnlStats[8];
+                const uint32_t gxFb = g_gxAccuracyRoutes[1] + g_gxDirectM5Stats[1] + g_gxHwTnlStats[1];
+#else
+                const uint32_t gxFb = g_gxAccuracyRoutes[1] + g_gxDirectM5Stats[1];
+#endif
+                fprintf(f, "DISPLAY_GATE texAllocFail=%u gxFallbacks=%u minA2Free=%u\n",
+                        (unsigned)g_gx3dTexAllocFail, (unsigned)gxFb, (unsigned)s_minA2Free);
+            }
+            { extern uint32_t g_gxDirectM5Stats[5]; fprintf(f, "DIRECT_GXM5 frames=%u fallbacks=%u bakes=%u presents=%u prioBackfills=%u\n", g_gxDirectM5Stats[0], g_gxDirectM5Stats[1], g_gxDirectM5Stats[2], g_gxDirectM5Stats[3], g_gxDirectM5Stats[4]); }
+#if NOODS_GX_HW_TNL
+#if defined(NOODS_HWTNL_LIST_HASH) && NOODS_HWTNL_LIST_HASH
+            { extern uint64_t g_hwTnlListHash; fprintf(f, "HW_TNL_LISTS hash=%016llX\n", (unsigned long long)g_hwTnlListHash); }
+#endif
+            { extern uint32_t g_gxHwTnlStats[8]; fprintf(f, "HW_TNL frames=%u fallbacks=%u batches=%u verts=%u skinned=%u fbMask=%u posMtx=%u projMtx=%u\n", g_gxHwTnlStats[0], g_gxHwTnlStats[1], g_gxHwTnlStats[2], g_gxHwTnlStats[3], g_gxHwTnlStats[4], g_gxHwTnlStats[5], g_gxHwTnlStats[6], g_gxHwTnlStats[7]); }
+#endif
             { extern uint32_t g_gxIndexedStats[8]; fprintf(f, "GX_INDEXED fmt2=%u fmt3=%u fmt4=%u binds=%u verified=%u wrong=%u fallback=%u texels=%u\n", g_gxIndexedStats[0],g_gxIndexedStats[1],g_gxIndexedStats[2],g_gxIndexedStats[3],g_gxIndexedStats[4],g_gxIndexedStats[5],g_gxIndexedStats[6],g_gxIndexedStats[7]); }
             { extern uint32_t g_gx2dSelfTest[2]; fprintf(f, "GX_2D_SELFTEST compared=%u wrong=%u\n",g_gx2dSelfTest[0],g_gx2dSelfTest[1]); }
 #if NOODS_GX_2D_BATCH
@@ -1180,6 +1338,20 @@ struct NoodsTestHarness {
 #if NOODS_NDS_TASK_PROFILE
             Interpreter::dumpNdsTaskProfile(f);
 #endif
+#if NOODS_MODEL_COUNTERS
+            ModelCounters::print(f, "MODEL_CORE c=", modelCore);
+            Interpreter::dumpModelCounters(f);
+            ModelCounters::dumpHistogram(currentFrame);
+            ModelCounters::printRegions(f);
+            if (ndsCore) {
+#define NOODS_REGION(member) fprintf(f, "MODEL_REGION name=core." #member " start=%08X size=%u caller=0\n", \
+                                     (unsigned)(uintptr_t)&ndsCore->member, (unsigned)sizeof(ndsCore->member));
+                NOODS_REGION(memory) NOODS_REGION(gpu) NOODS_REGION(gpu2D) NOODS_REGION(gpu3D) NOODS_REGION(gpu3DRenderer)
+                NOODS_REGION(spu) NOODS_REGION(interpreter) NOODS_REGION(cartridgeNds) NOODS_REGION(wifi) NOODS_REGION(cp15)
+                NOODS_REGION(dma) NOODS_REGION(timers) NOODS_REGION(events) NOODS_REGION(tasks)
+#undef NOODS_REGION
+            }
+#endif
 #ifdef NOODS_V180_PROFILE
             fprintf(f, "PROFILE us 2d=%llu gba2d=%llu 3d=%llu scan1=%llu finish=%llu polygon=%llu edge=%llu clear=%llu calls poly=%llu linear=%llu dda=%llu fallback=%llu 2d=%llu gba=%llu 3d=%llu\n",
                 (unsigned long long)PPCTicksToUs(g_v180Profile[0]),
@@ -1209,6 +1381,7 @@ struct NoodsTestHarness {
 
         if (maxFrames > 0 && currentFrame == maxFrames) {
             mem.syncMgbaLogToSd(false);
+#if !NOODS_BENCH_HW
             if (FILE* mf = fopen("sd:/mem_dump.bin", "wb")) {
                 fwrite(mem.wram, 1, sizeof(mem.wram), mf);
                 fwrite(mem.instrTcm, 1, sizeof(mem.instrTcm), mf);
@@ -1225,6 +1398,27 @@ struct NoodsTestHarness {
                 fflush(ff);
                 fclose(ff);
             }
+#endif
+#if NOODS_JIT_CHURN_STATS
+            if (FILE* cf = fopen("sd:/jit_compiles.bin", "wb")) {
+                extern void churnDumpLog(FILE*);
+                churnDumpLog(cf);
+                fclose(cf);
+            }
+            {
+                FILE* pf = fopen("sd:/jit_pool.bin", "wb");
+                FILE* tf = fopen("sd:/jit_table.bin", "wb");
+                if (pf && tf) ArmPpcJit::churnDumpPool(pf, tf);
+                if (pf) fclose(pf);
+                if (tf) fclose(tf);
+            }
+#endif
+#if NOODS_MODEL_COUNTERS
+            if (FILE* cf = fopen("sd:/model_frames.bin", "wb")) {
+                fwrite(modelPerFrame, sizeof(modelPerFrame[0]), std::min(currentFrame, MODEL_FRAMES), cf);
+                fclose(cf);
+            }
+#endif
             fatUnmount("sd");
             fatInitDefault();
         }
@@ -1250,6 +1444,7 @@ uint32_t NoodsTestHarness::g_touchTo[4] = {};
 uint32_t NoodsTestHarness::maxFrames = 0;
 std::vector<uint32_t> NoodsTestHarness::checkpoints;
 uint32_t NoodsTestHarness::poolLimitWords = 0;
+bool NoodsTestHarness::noCkptHash = false;
 #if NOODS_G2_SCRIPTED_INPUT
 uint32_t NoodsTestHarness::inputAFrom = 0, NoodsTestHarness::inputATo = 0;
 uint32_t NoodsTestHarness::inputA2From = 0, NoodsTestHarness::inputA2To = 0;
@@ -1269,6 +1464,10 @@ uint32_t NoodsTestHarness::vramDumpFrom = 0, NoodsTestHarness::vramDumpTo = 0;
 uint32_t NoodsTestHarness::currentFrame = 0;
 uint64_t NoodsTestHarness::startTick = 0;
 uint64_t NoodsTestHarness::accumFrameUs = 0;
+#if NOODS_MODEL_COUNTERS
+ModelCounters::Totals NoodsTestHarness::modelCore;
+uint32_t NoodsTestHarness::modelPerFrame[NoodsTestHarness::MODEL_FRAMES][ModelCounters::COUNT];
+#endif
 
 // Extern declaration kept in sync with wii_video.cpp cursor globals.
 float g_wiiCursorMirrorUnused = 0.0f;
@@ -1337,16 +1536,13 @@ static sptr EmulatorThreadMain(void* /*arg*/) {
             const char* errMsg = nullptr;
             try {
                 ndsCore = new Core(ndsRom, gbaRom);
-#if NOODS_TEST_MOVE_TEMP
                 if (!tempBuffer) {
                     const size_t n = NDS_SCREEN_WIDTH * NDS_SCREEN_HEIGHT * 8u * sizeof(uint32_t);
                     tempBuffer = (uint32_t*)Noods_MEM2_Alloc(n);
-                    SYS_Report("[NOODS] TEST_TEMP_ALLOC ptr=%p bytes=%u\n", tempBuffer, (unsigned)n);
                     if (!tempBuffer) { delete ndsCore; ndsCore = nullptr; throw std::bad_alloc(); }
                     memset(tempBuffer, 0, n);
                     g_lastFrame = tempBuffer;
                 }
-#endif
 #if NOODS_TEST_MEM_DIAG
                 SYS_Report("[NOODS] TEST_CORE_READY\n");
 #endif
@@ -1455,8 +1651,15 @@ static sptr EmulatorThreadMain(void* /*arg*/) {
             Settings::frameskip = 0;
 #endif
             uint64_t t0 = PPCGetTickCount();
+#if NOODS_MODEL_COUNTERS
+            ModelCounters::Snapshot modelFrameStart;
+            ModelCounters::read(modelFrameStart);
+#endif
             ndsCore->runCore();
             uint64_t t1 = PPCGetTickCount();
+#if NOODS_MODEL_COUNTERS
+            NoodsTestHarness::modelFrameDone(modelFrameStart);
+#endif
 
             // v1.110: a plain DS frame is produced straight into a spare buffer that is then
             // swapped with the back buffer, instead of being copied with interrupts off.
@@ -1467,19 +1670,49 @@ static sptr EmulatorThreadMain(void* /*arg*/) {
             const bool texFrame = directFrame && !Settings::screenGhost && (((uintptr_t)emuBuffer) & 31) == 0;
             uint32_t *const frameTarget = directFrame ? emuBuffer : tempBuffer;
             bool gotFrame;
+            Gpu::Direct3DInfo d3dInfo = {};
+            Gpu::DirectM5Info dm5Info = {};
             if (texFrame) {
+                struct TexSlotGen { void *buf; uint32_t topGen; uint32_t botGen; uint32_t topStrips[48]; uint32_t botStrips[48]; };
+                static TexSlotGen s_texSlots[3] = {};
+                static Core *s_texLastCore = nullptr;
+                if (s_texLastCore != ndsCore) {
+                    memset(s_texSlots, 0, sizeof(s_texSlots));
+                    s_texLastCore = ndsCore;
+                }
+                TexSlotGen *slot = nullptr;
+                for (int si = 0; si < 3; si++) {
+                    if (s_texSlots[si].buf == emuBuffer) { slot = &s_texSlots[si]; break; }
+                }
+                if (!slot) {
+                    for (int si = 0; si < 3; si++) {
+                        if (!s_texSlots[si].buf) { slot = &s_texSlots[si]; slot->buf = emuBuffer; break; }
+                    }
+                    if (!slot) { slot = &s_texSlots[0]; slot->buf = emuBuffer; slot->topGen = 0; slot->botGen = 0; }
+                }
                 uint8_t *const tTop = (uint8_t*)emuBuffer;
                 uint8_t *const tBot = (uint8_t*)(emuBuffer + NDS_SCREEN_WIDTH * NDS_SCREEN_HEIGHT);
-                gotFrame = ndsCore->gpu.getFrameTex565(tTop, tBot);
+                bool topDirty = true, botDirty = true;
+                uint32_t topRange = 48u, botRange = 48u;
+                gotFrame = ndsCore->gpu.getFrameTex565(tTop, tBot, &slot->topGen, &slot->botGen, &topDirty, &botDirty,
+                                                       slot->topStrips, slot->botStrips, &topRange, &botRange, &d3dInfo, &dm5Info);
                 if (gotFrame) {
-                    // one bit that changes every frame, so a texture cache keyed on content
-                    // (Dolphin) never mistakes a new frame for the old one
+                    // one bit that changes when a screen updates, so a texture cache keyed on
+                    // content (Dolphin) never mistakes a new frame for the old one
                     static uint8_t gen = 0;
                     gen++;
-                    tTop[1] = (tTop[1] & ~1) | (gen & 1);
-                    tBot[1] = (tBot[1] & ~1) | (gen & 1);
-                    DCFlushRange(tTop, NDS_SCREEN_WIDTH * NDS_SCREEN_HEIGHT * 2);
-                    DCFlushRange(tBot, NDS_SCREEN_WIDTH * NDS_SCREEN_HEIGHT * 2);
+                    if (topDirty) {
+                        tTop[1] = (tTop[1] & ~1) | (gen & 1);
+                        const uint32_t s0 = topRange >> 16, s1 = topRange & 0xFFFFu;
+                        if (s0 > 0) DCFlushRange(tTop, 32);
+                        DCFlushRange(tTop + s0 * 2048u, (s1 - s0) * 2048u);
+                    }
+                    if (botDirty) {
+                        tBot[1] = (tBot[1] & ~1) | (gen & 1);
+                        const uint32_t s0 = botRange >> 16, s1 = botRange & 0xFFFFu;
+                        if (s0 > 0) DCFlushRange(tBot, 32);
+                        DCFlushRange(tBot + s0 * 2048u, (s1 - s0) * 2048u);
+                    }
                 }
             } else {
                 gotFrame = ndsCore->gpu.getFrame(frameTarget, ndsCore->gbaMode);
@@ -1491,6 +1724,8 @@ static sptr EmulatorThreadMain(void* /*arg*/) {
                 framesProduced++;
                 if (newFrameReady) framesOverwritten++;
                 backIs565 = texFrame;
+                backDirect3D = texFrame ? d3dInfo : Gpu::Direct3DInfo{};
+                backDirectM5 = texFrame ? dm5Info : Gpu::DirectM5Info{};
                 if (directFrame) {
                     emuBuffer  = backBuffer;
                     backBuffer = frameTarget;
@@ -1528,9 +1763,9 @@ static void InitializeNDS() {
     if (!emuBuffer) emuBuffer = (uint32_t*)malloc(bufSize);
     if (emuBuffer) memset(emuBuffer, 0, bufSize);
 
-    if (!frontBuffer || !backBuffer) {
-        while (true) KThreadSleepMs(16);
-    }
+    if (!frontBuffer) Noods_FatalOom("frontBuffer", bufSize);
+    if (!backBuffer)  Noods_FatalOom("backBuffer", bufSize);
+    if (!emuBuffer)   Noods_FatalOom("emuBuffer", bufSize);
     memset(frontBuffer, 0, bufSize);
     memset(backBuffer,  0, bufSize);
 
@@ -1570,9 +1805,8 @@ static void InitializeNDS() {
     audioThreadStack = (u8*)Noods_MEM2_Alloc(AUDIO_STACK_SIZE);
     if (!audioThreadStack) audioThreadStack = (u8*)malloc(AUDIO_STACK_SIZE);
 
-    if (!emulatorThreadStack || !audioThreadStack) {
-        while (true) KThreadSleepMs(16);
-    }
+    if (!emulatorThreadStack) Noods_FatalOom("emulatorThreadStack", EMULATION_STACK_SIZE);
+    if (!audioThreadStack)    Noods_FatalOom("audioThreadStack", AUDIO_STACK_SIZE);
 
     KThreadPrepare(&emulatorThread, EmulatorThreadMain, nullptr,
                    emulatorThreadStack + EMULATION_STACK_SIZE, 0x50);
@@ -2423,6 +2657,14 @@ int main(int /*argc*/, char** /*argv*/) {
     InitializeNDS();
 
     while (true) {
+#if NOODS_BENCH_HW
+        if (!runEmulatorThread) {
+            KThreadJoin(&emulatorThread);
+            ShutdownAudio();
+            StopAndDeleteCore();
+            exit(0);
+        }
+#endif
         ScanWiiInputs();
 
         const uint32_t* renderTop    = nullptr;
@@ -2439,6 +2681,8 @@ int main(int /*argc*/, char** /*argv*/) {
                     frontBuffer   = backBuffer;
                     backBuffer    = tmp;
                     const bool tf = frontIs565; frontIs565 = backIs565; backIs565 = tf;
+                    const Gpu::Direct3DInfo td3 = frontDirect3D; frontDirect3D = backDirect3D; backDirect3D = td3;
+                    const Gpu::DirectM5Info tdm = frontDirectM5; frontDirectM5 = backDirectM5; backDirectM5 = tdm;
                     newFrameReady = false;
                     perf.renderFrameCount++;
                 }
@@ -2539,7 +2783,34 @@ int main(int /*argc*/, char** /*argv*/) {
 
         uint64_t videoT0 = PPCGetTickCount();
         Wii_GxLock(); // v1.108: the emulator thread also draws with GX (hardware 3D)
-        Wii_VideoSetPreTiled(renderTop == frontBuffer && frontIs565 && !isGba);
+        const bool isPreTiled = (renderTop == frontBuffer && frontIs565 && !isGba);
+        Wii_VideoSetPreTiled(isPreTiled);
+        if (isPreTiled && frontDirect3D.screenIdx >= 0)
+            Wii_VideoSetDirect3D(frontDirect3D.tex3d, frontDirect3D.texGen, frontDirect3D.screenIdx, frontDirect3D.backdropRgb6, frontDirect3D.opaque3d, frontDirect3D.behindTex, frontDirect3D.behindGen);
+        else
+            Wii_VideoSetDirect3D(nullptr, 0, -1, 0, false);
+        if (isPreTiled && frontDirectM5.screenIdx >= 0) {
+            WiiDirectM5Info wi = {};
+            wi.screenIdx = frontDirectM5.screenIdx;
+            wi.backdropRgb6 = frontDirectM5.backdropRgb6;
+            for (int k = 0; k < 2; k++) {
+                wi.layers[k].tex = frontDirectM5.layers[k].tex;
+                wi.layers[k].texGen = frontDirectM5.layers[k].texGen;
+                wi.layers[k].width = frontDirectM5.layers[k].width;
+                wi.layers[k].height = frontDirectM5.layers[k].height;
+                wi.layers[k].startX = frontDirectM5.layers[k].startX;
+                wi.layers[k].startY = frontDirectM5.layers[k].startY;
+                wi.layers[k].pa = frontDirectM5.layers[k].pa;
+                wi.layers[k].pb = frontDirectM5.layers[k].pb;
+                wi.layers[k].pc = frontDirectM5.layers[k].pc;
+                wi.layers[k].pd = frontDirectM5.layers[k].pd;
+                wi.layers[k].prio = frontDirectM5.layers[k].prio;
+                wi.layers[k].wrap = frontDirectM5.layers[k].wrap;
+            }
+            Wii_VideoSetDirectM5(&wi);
+        } else {
+            Wii_VideoSetDirectM5(nullptr);
+        }
         Wii_VideoRender(renderTop, renderBottom, isGba, haveFrame || modeChanged || !activeRom);
         uint64_t videoT1 = PPCGetTickCount();
         Wii_VideoFlushAsync();

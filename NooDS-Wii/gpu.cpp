@@ -1,3 +1,7 @@
+#ifdef __wii__
+#include <ogc/cache.h>
+#endif
+#include <malloc.h>
 /*
     Copyright (C) 2019-2025 Hydr8gon
     Copyright (C) 2026 radicalten
@@ -48,6 +52,8 @@ Gpu::~Gpu() {
 
     for (int i = 0; i < 4; i++)
         delete[] framePool[i];
+    free(directBehindTex);
+    directBehindTex = nullptr;
 }
 
 sptr Gpu::GpuThreadEntry(void *arg) {
@@ -139,35 +145,183 @@ static inline __attribute__((always_inline)) uint32_t pack565(uint32_t a, uint32
 #endif
 }
 
-static void tile565(const uint32_t *__restrict__ src, uint8_t *__restrict__ dst8) {
+static inline void tile565Strip(const uint32_t *__restrict__ r0, uint8_t *__restrict__ dst8) {
     uint32_t *dst = (uint32_t*)dst8;
-    for (int ty = 0; ty < 192; ty += 4) {
-        const uint32_t *r0 = src + ty * 256, *r1 = r0 + 256, *r2 = r1 + 256, *r3 = r2 + 256;
-        for (int tx = 0; tx < 256; tx += 4, dst += 8) {
-            dst[0] = pack565(r0[tx], r0[tx + 1]);
-            dst[1] = pack565(r0[tx + 2], r0[tx + 3]);
-            dst[2] = pack565(r1[tx], r1[tx + 1]);
-            dst[3] = pack565(r1[tx + 2], r1[tx + 3]);
-            dst[4] = pack565(r2[tx], r2[tx + 1]);
-            dst[5] = pack565(r2[tx + 2], r2[tx + 3]);
-            dst[6] = pack565(r3[tx], r3[tx + 1]);
-            dst[7] = pack565(r3[tx + 2], r3[tx + 3]);
-        }
+    const uint32_t *r1 = r0 + 256, *r2 = r1 + 256, *r3 = r2 + 256;
+    for (int tx = 0; tx < 256; tx += 4, dst += 8) {
+#ifdef GEKKO
+        __asm__ __volatile__("dcbz 0, %0" : : "r"(dst) : "memory");
+#endif
+        dst[0] = pack565(r0[tx], r0[tx + 1]);
+        dst[1] = pack565(r0[tx + 2], r0[tx + 3]);
+        dst[2] = pack565(r1[tx], r1[tx + 1]);
+        dst[3] = pack565(r1[tx + 2], r1[tx + 3]);
+        dst[4] = pack565(r2[tx], r2[tx + 1]);
+        dst[5] = pack565(r2[tx + 2], r2[tx + 3]);
+        dst[6] = pack565(r3[tx], r3[tx + 1]);
+        dst[7] = pack565(r3[tx + 2], r3[tx + 3]);
     }
 }
 
-bool Gpu::getFrameTex565(uint8_t *top, uint8_t *bottom) {
+static void tile565(const uint32_t *__restrict__ src, uint8_t *__restrict__ dst8) {
+    for (int s = 0; s < 48; s++)
+        tile565Strip(src + s * 4 * 256, dst8 + s * 2048);
+}
+
+static inline __attribute__((always_inline)) uint16_t pack1Rgb5A3(uint32_t v) {
+    if (!(v & BIT(31))) return 0u;
+    return (uint16_t)(0x8000u | (((v >> 1) & 0x1Fu) << 10) | (((v >> 7) & 0x1Fu) << 5) | ((v >> 13) & 0x1Fu));
+}
+
+static inline void tileRgb5A3Strip(const uint32_t *__restrict__ r0, uint8_t *__restrict__ dst8) {
+    uint32_t *dst = (uint32_t*)dst8;
+    const uint32_t *r1 = r0 + 256, *r2 = r1 + 256, *r3 = r2 + 256;
+    for (int tx = 0; tx < 256; tx += 4, dst += 8) {
+#ifdef GEKKO
+        __asm__ __volatile__("dcbz 0, %0" : : "r"(dst) : "memory");
+#endif
+        dst[0] = ((uint32_t)pack1Rgb5A3(r0[tx]) << 16) | pack1Rgb5A3(r0[tx + 1]);
+        dst[1] = ((uint32_t)pack1Rgb5A3(r0[tx + 2]) << 16) | pack1Rgb5A3(r0[tx + 3]);
+        dst[2] = ((uint32_t)pack1Rgb5A3(r1[tx]) << 16) | pack1Rgb5A3(r1[tx + 1]);
+        dst[3] = ((uint32_t)pack1Rgb5A3(r1[tx + 2]) << 16) | pack1Rgb5A3(r1[tx + 3]);
+        dst[4] = ((uint32_t)pack1Rgb5A3(r2[tx]) << 16) | pack1Rgb5A3(r2[tx + 1]);
+        dst[5] = ((uint32_t)pack1Rgb5A3(r2[tx + 2]) << 16) | pack1Rgb5A3(r2[tx + 3]);
+        dst[6] = ((uint32_t)pack1Rgb5A3(r3[tx]) << 16) | pack1Rgb5A3(r3[tx + 1]);
+        dst[7] = ((uint32_t)pack1Rgb5A3(r3[tx + 2]) << 16) | pack1Rgb5A3(r3[tx + 3]);
+    }
+}
+
+static void tileRgb5A3(const uint32_t *__restrict__ src, uint8_t *__restrict__ dst8) {
+    for (int s = 0; s < 48; s++)
+        tileRgb5A3Strip(src + s * 4 * 256, dst8 + s * 2048);
+}
+
+static bool tileRgb5A3Dirty(const uint32_t *__restrict__ src, uint8_t *__restrict__ dst8,
+                            const uint32_t *curStrips, uint32_t *slotStrips, bool forceAll,
+                            uint32_t *dirtyRange) {
+    int first = 48, last = -1;
+    for (int s = 0; s < 48; s++) {
+        const uint32_t g = curStrips[s];
+        if (forceAll || slotStrips[s] != g) {
+            tileRgb5A3Strip(src + s * 4 * 256, dst8 + s * 2048);
+            slotStrips[s] = g;
+            if (s < first) first = s;
+            last = s;
+        }
+    }
+    if (dirtyRange) *dirtyRange = (last >= first) ? (((uint32_t)first << 16) | (uint32_t)(last + 1)) : 0u;
+    return last >= first;
+}
+
+static bool tile565Dirty(const uint32_t *__restrict__ src, uint8_t *__restrict__ dst8,
+                         const uint32_t *curStrips, uint32_t *slotStrips, bool forceAll,
+                         uint32_t *dirtyRange) {
+    int first = 48, last = -1;
+    for (int s = 0; s < 48; s++) {
+        const uint32_t g = curStrips[s];
+        if (forceAll || slotStrips[s] != g) {
+            tile565Strip(src + s * 4 * 256, dst8 + s * 2048);
+            slotStrips[s] = g;
+            if (s < first) first = s;
+            last = s;
+        }
+    }
+    if (dirtyRange) *dirtyRange = (last >= first) ? (((uint32_t)first << 16) | (uint32_t)(last + 1)) : 0u;
+    return last >= first;
+}
+
+bool Gpu::getFrameTex565(uint8_t *top, uint8_t *bottom, uint32_t *slotTopGen, uint32_t *slotBotGen, bool *topDirty, bool *botDirty,
+                         uint32_t *slotTopStrips, uint32_t *slotBotStrips, uint32_t *topDirtyRange, uint32_t *botDirtyRange,
+                         Direct3DInfo *direct3DOut, DirectM5Info *directM5Out) {
     if (!ready)
         return false;
+    if (direct3DOut) *direct3DOut = Direct3DInfo{};
+    if (directM5Out) *directM5Out = DirectM5Info{};
     Buffers &buffers = framebuffers.front();
+    bool td = true, bd = true;
+    if (topDirtyRange) *topDirtyRange = 48u;
+    if (botDirtyRange) *botDirtyRange = 48u;
     if (buffers.direct) {
-        tile565(core->gpu2D[buffers.topIsA ? 0 : 1].getFramebuffer(), top);
-        tile565(core->gpu2D[buffers.topIsA ? 1 : 0].getFramebuffer(), bottom);
+        const int topIdx = buffers.topIsA ? 0 : 1;
+        const int botIdx = buffers.topIsA ? 1 : 0;
+        const bool directA = core->gpu2D[0].isDirectGx3DFrame() && (core->gpu3DRenderer.getDirectTex() != nullptr);
+        const bool directB = core->gpu2D[1].isDirectGxM5Frame();
+        const bool topDirect = (directA && (topIdx == 0)) || (directB && (topIdx == 1));
+        const bool botDirect = (directA && (botIdx == 0)) || (directB && (botIdx == 1));
+        if (directB && directM5Out) {
+            core->gpu2D[1].prepareDirectGxM5(*directM5Out);
+            directM5Out->screenIdx = buffers.topIsA ? 1 : 0;
+        }
+        if (directA && direct3DOut) {
+            direct3DOut->tex3d = core->gpu3DRenderer.getDirectTex();
+            direct3DOut->texGen = core->gpu3DRenderer.getDirectTexGen();
+            direct3DOut->screenIdx = buffers.topIsA ? 0 : 1;
+            direct3DOut->backdropRgb6 = core->gpu2D[0].getDirectGx3DBackdrop();
+            direct3DOut->opaque3d = core->gpu3DRenderer.isClearOpaque();
+            if (!direct3DOut->opaque3d && core->gpu2D[0].hasDirectGx3DBehind() && core->gpu2D[0].getPre3DCache()) {
+                if (!directBehindTex)
+                    directBehindTex = (uint8_t*)memalign(32, 256 * 192 * 2);
+                if (directBehindTex) {
+                    const uint32_t bgGen = core->gpu2D[0].getPre3DBehindGen();
+                    if (directBehindTexGen != bgGen) {
+                        tile565(core->gpu2D[0].getPre3DCache(), directBehindTex);
+#ifdef __wii__
+                        DCFlushRange(directBehindTex, 256 * 192 * 2);
+#endif
+                        directBehindTexGen = bgGen;
+                    }
+                    direct3DOut->behindTex = directBehindTex;
+                    direct3DOut->behindGen = directBehindTexGen;
+                }
+            }
+        }
+        const uint32_t curTopGen = (core->gpu2D[topIdx].getFbGen() << 2) | (buffers.topIsA ? 2u : 0u) | (topDirect ? 1u : 0u);
+        const uint32_t curBotGen = (core->gpu2D[botIdx].getFbGen() << 2) | (buffers.topIsA ? 0u : 2u) | (botDirect ? 1u : 0u);
+        if (!slotTopGen || *slotTopGen != curTopGen) {
+            if (slotTopStrips && slotTopGen) {
+                const bool forceAll = (*slotTopGen == 0) || ((*slotTopGen & 3u) != (curTopGen & 3u));
+                if (topDirect)
+                    td = tileRgb5A3Dirty(core->gpu2D[topIdx].getFramebuffer(), top,
+                                         core->gpu2D[topIdx].getFbStripGen(), slotTopStrips, forceAll, topDirtyRange);
+                else
+                    td = tile565Dirty(core->gpu2D[topIdx].getFramebuffer(), top,
+                                      core->gpu2D[topIdx].getFbStripGen(), slotTopStrips, forceAll, topDirtyRange);
+            } else {
+                if (topDirect) tileRgb5A3(core->gpu2D[topIdx].getFramebuffer(), top);
+                else tile565(core->gpu2D[topIdx].getFramebuffer(), top);
+            }
+            if (slotTopGen) *slotTopGen = curTopGen;
+        } else {
+            td = false;
+            if (topDirtyRange) *topDirtyRange = 0u;
+        }
+        if (!slotBotGen || *slotBotGen != curBotGen) {
+            if (slotBotStrips && slotBotGen) {
+                const bool forceAll = (*slotBotGen == 0) || ((*slotBotGen & 3u) != (curBotGen & 3u));
+                if (botDirect)
+                    bd = tileRgb5A3Dirty(core->gpu2D[botIdx].getFramebuffer(), bottom,
+                                         core->gpu2D[botIdx].getFbStripGen(), slotBotStrips, forceAll, botDirtyRange);
+                else
+                    bd = tile565Dirty(core->gpu2D[botIdx].getFramebuffer(), bottom,
+                                      core->gpu2D[botIdx].getFbStripGen(), slotBotStrips, forceAll, botDirtyRange);
+            } else {
+                if (botDirect) tileRgb5A3(core->gpu2D[botIdx].getFramebuffer(), bottom);
+                else tile565(core->gpu2D[botIdx].getFramebuffer(), bottom);
+            }
+            if (slotBotGen) *slotBotGen = curBotGen;
+        } else {
+            bd = false;
+            if (botDirtyRange) *botDirtyRange = 0u;
+        }
     }
     else {
         tile565(&buffers.framebuffer[0], top);
         tile565(&buffers.framebuffer[256 * 192], bottom);
+        if (slotTopGen) *slotTopGen = 0;
+        if (slotBotGen) *slotBotGen = 0;
     }
+    if (topDirty) *topDirty = td;
+    if (botDirty) *botDirty = bd;
     delete[] buffers.hiRes3D;
     PPCIrqState st = PPCIrqLockByMsr();
     framebuffers.pop();
@@ -182,10 +336,40 @@ void Gpu::peekFrame(uint32_t *out) {
         return;
     }
     const bool topIsA = (powCnt1 & BIT(15)) != 0;
+    const bool directA = core->gpu2D[0].isDirectGx3DFrame() && (core->gpu3DRenderer.getDirectTex() != nullptr);
+    const bool directB = core->gpu2D[1].isDirectGxM5Frame();
     const uint32_t *top = core->gpu2D[topIsA ? 0 : 1].getFramebuffer();
     const uint32_t *bot = core->gpu2D[topIsA ? 1 : 0].getFramebuffer();
-    for (int i = 0; i < 256 * 192; i++) out[i] = rgb6ToRgb8(top[i]);
-    for (int i = 0; i < 256 * 192; i++) out[256 * 192 + i] = rgb6ToRgb8(bot[i]);
+    auto emitScreen = [&](uint32_t *dst, const uint32_t *src, bool isDirectA, bool isDirectB) {
+        if (isDirectB) {
+            core->gpu2D[1].composeDirectGxM5ForPeek(dst);
+            return;
+        }
+        if (!isDirectA) {
+            for (int i = 0; i < 256 * 192; i++) dst[i] = rgb6ToRgb8(src[i]);
+            return;
+        }
+        const uint32_t backdrop6 = core->gpu2D[0].getDirectGx3DBackdrop();
+        const uint32_t *const behind = core->gpu2D[0].hasDirectGx3DBehind() ? core->gpu2D[0].getPre3DCache() : nullptr;
+        for (int y = 0; y < 192; y++) {
+            const uint32_t *l3 = core->gpu3DRenderer.getLine(y);
+            const uint32_t *srow = src + y * 256;
+            const uint32_t *brow = behind ? (behind + y * 256) : nullptr;
+            uint32_t *drow = dst + y * 256;
+            for (int x = 0; x < 256; x++) {
+                const uint32_t ov = srow[x];
+                if (ov & BIT(31)) {
+                    drow[x] = rgb6ToRgb8(ov & ~BIT(31));
+                } else {
+                    const uint32_t p3 = l3[x];
+                    const uint32_t bg = brow ? brow[x] : backdrop6;
+                    drow[x] = rgb6ToRgb8((p3 & 0xFC0000u) ? p3 : bg);
+                }
+            }
+        }
+    };
+    emitScreen(out, top, directA && topIsA, directB && !topIsA);
+    emitScreen(out + 256 * 192, bot, directA && !topIsA, directB && topIsA);
 }
 
 bool Gpu::getFrame(uint32_t *out, bool gbaCrop) {
@@ -285,33 +469,33 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop) {
     delete[] buffers.hiRes3D;
 
     if (Settings::screenGhost) {
-#if NOODS_TEST_MOVE_GHOST
-        // Test-only: lazy zero-filled history; must retain state across cores.
+        // Lazy-allocate ghosting history in MEM2 so 1.5 MiB of MEM1 stays free for the JIT pool.
+        extern void *Noods_MEM2_Alloc(size_t size);
         static uint32_t *prev = nullptr;
         static bool attempted = false;
         if (!attempted) {
             attempted = true;
-            prev = static_cast<uint32_t *>(calloc(256u * 192u * 8u, sizeof(uint32_t)));
-            SYS_Report("[NOODS] TEST_GHOST_ALLOC ptr=%p bytes=%u\n", prev, 256u * 192u * 8u * 4u);
+            const size_t prevBytes = 256u * 192u * 8u * sizeof(uint32_t);
+            prev = static_cast<uint32_t *>(Noods_MEM2_Alloc(prevBytes));
+            if (prev) {
+                memset(prev, 0, prevBytes);
+            } else {
+                prev = static_cast<uint32_t *>(calloc(256u * 192u * 8u, sizeof(uint32_t)));
+            }
         }
         if (prev) {
-#else
-        static uint32_t prev[256 * 192 * 8];
-#endif
-        uint32_t width = (gbaCrop ? 240 : 256) << (Settings::highRes3D || Settings::screenFilter == 1);
-        uint32_t height = (gbaCrop ? 160 : (192 * 2)) << (Settings::highRes3D || Settings::screenFilter == 1);
-        uint32_t size = width * height;
+            uint32_t width = (gbaCrop ? 240 : 256) << (Settings::highRes3D || Settings::screenFilter == 1);
+            uint32_t height = (gbaCrop ? 160 : (192 * 2)) << (Settings::highRes3D || Settings::screenFilter == 1);
+            uint32_t size = width * height;
 
-        for (uint32_t i = 0; i < size; i++) {
-            uint8_t r = (((prev[i] >> 0) & 0xFF) + ((out[i] >> 0) & 0xFF)) >> 1;
-            uint8_t g = (((prev[i] >> 8) & 0xFF) + ((out[i] >> 8) & 0xFF)) >> 1;
-            uint8_t b = (((prev[i] >> 16) & 0xFF) + ((out[i] >> 16) & 0xFF)) >> 1;
-            prev[i] = out[i];
-            out[i] = 0xFF000000 | (b << 16) | (g << 8) | r;
+            for (uint32_t i = 0; i < size; i++) {
+                uint8_t r = (((prev[i] >> 0) & 0xFF) + ((out[i] >> 0) & 0xFF)) >> 1;
+                uint8_t g = (((prev[i] >> 8) & 0xFF) + ((out[i] >> 8) & 0xFF)) >> 1;
+                uint8_t b = (((prev[i] >> 16) & 0xFF) + ((out[i] >> 16) & 0xFF)) >> 1;
+                prev[i] = out[i];
+                out[i] = 0xFF000000 | (b << 16) | (g << 8) | r;
+            }
         }
-#if NOODS_TEST_MOVE_GHOST
-        } // A failed test allocation skips ghosting; never a release candidate as-is.
-#endif
     }
 
     PPCIrqState st = PPCIrqLockByMsr();
@@ -512,7 +696,12 @@ void Gpu::scanline256() {
             }}
 
             if (vCount + 1 == height) {
-                { extern uint32_t g_vramGen; g_vramGen++; } // captured image may be used as a texture
+                {
+                    extern uint32_t g_vramGen;
+                    extern uint32_t g_vramTex3DGen[4];
+                    g_vramGen++;
+                    for (int s = 0; s < 4; s++) g_vramTex3DGen[s]++;
+                } // captured image may be used as a texture
                 displayCapture = false;
                 dispCapCnt &= ~BIT(31);
             }
@@ -522,9 +711,11 @@ void Gpu::scanline256() {
 #ifdef GX3D_ALWAYS
     dirty3D |= BIT(0); // test builds: redraw 3D every frame, like a 60 fps game
 #endif
-    if (frames == 0 && dirty3D && (core->gpu2D[0].readDispCnt() & BIT(3)) && ((vCount + 48) % 263) < 192) {
+    const int line3d = (vCount + 48) % 263;
+    if (frames == 0 && dirty3D && (core->gpu2D[0].readDispCnt() & BIT(3)) && line3d < 192) {
         if (vCount == 215) dirty3D = BIT(1);
-        core->gpu3DRenderer.drawScanline((vCount + 48) % 263);
+        if (line3d == 0 || !core->gpu3DRenderer.isHwFrame())
+            core->gpu3DRenderer.drawScanline(line3d);
         if (vCount == 143) dirty3D &= ~BIT(1);
     }
 

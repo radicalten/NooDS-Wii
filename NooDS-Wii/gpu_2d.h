@@ -41,6 +41,16 @@ public:
     void finishGx2D();
 
     uint32_t *getFramebuffer() { return framebuffer; }
+    uint32_t getFbGen() const { return fbGen; }
+    const uint32_t *getFbStripGen() const { return fbStripGen; }
+    bool isDirectGx3DFrame() const { return directGx3DFrame; }
+    uint32_t getDirectGx3DBackdrop() const { return directGx3DBackdrop; }
+    bool hasDirectGx3DBehind() const { return directGx3DFrame && directGx3DHasBehind; }
+    const uint32_t *getPre3DCache() const { return pre3dCache; }
+    uint32_t getPre3DBehindGen() const { return pre3dBehindGen; }
+    bool isDirectGxM5Frame() const { return directGxM5Frame; }
+    void prepareDirectGxM5(Gpu::DirectM5Info &out);
+    void composeDirectGxM5ForPeek(uint32_t *outRgb8);
     uint32_t *getRawLine() { return layers[0]; }
 
     uint32_t readDispCnt() { return dispCnt; }
@@ -81,7 +91,7 @@ private:
     uint8_t *palette, *oam;
     uint8_t **extPalettes;
 
-    uint32_t framebuffer[256 * 192] = {};
+    alignas(32) uint32_t framebuffer[256 * 192] = {}; // rows start on cache lines (claimRow)
     uint32_t layers[2][256] = {};
     int8_t priorities[2][256] = {};
     int8_t blendBits[2][256] = {};
@@ -113,7 +123,12 @@ private:
     uint8_t bldY = 0;
     uint16_t masterBright = 0;
 
-    static uint32_t rgb5ToRgb6(uint32_t color);
+    FORCE_INLINE static uint32_t rgb5ToRgb6(uint32_t color) {
+        return (color & 0xFFFC0000u) |
+               ((color & 0x001Fu) << 1) |
+               ((color & 0x03E0u) << 2) |
+               ((color & 0x7C00u) << 3);
+    }
 
     // v1.72: inline hot pixel helpers and precomputed window/brightness caches
     FORCE_INLINE void drawBgPixel(int bg, int line, int x, uint32_t pixel);
@@ -128,8 +143,185 @@ private:
     uint8_t winMaskCache[256] = {};
     bool winMaskValid = false;
     bool soloTextLine(int bg, int line, uint32_t backdrop, bool raw);
-    bool soloBitmapLine(int bg, int line, uint32_t backdrop, bool raw); // v1.118
+    void vramDisplayLine(int line);
+    bool soloBitmapLine(int bg, int line, uint32_t backdrop, bool raw);
+    bool soloOpaqueDirectBitmapLine(int bg, int line, bool raw); // v1.118
     bool l1Needed = true; // v1.114: this line needs the second (underneath) layer
+    bool layer0Empty = false; // true while layers[0] holds only backdrop/prio 4
+    bool has3DTranslucent = false; // true if 3D BG0 wrote any alpha<63 pixel on this line
+    int objMinX = 256, objMaxX = 0; // horizontal span of DS OBJ pixels drawn on current line
+    bool objDrewSemi = false;       // true if DS drawObjects wrote any semi-transparent pixel
+    bool objWinAllOn = false;       // true if active windows enable OBJ across all 256 pixels
+
+    // Per-scanline dirty cache for static Mode 0 non-3D lines (e.g. static bottom screen)
+    // and pre-3D 2D layer cache for Mode 0 3D+2D lines (Engine A).
+    struct LineCacheKey {
+        uint32_t dispCnt;
+        uint32_t vramBgGen;
+        uint32_t vramObjGen;
+        uint32_t palGen;
+        uint32_t oamGen;
+        uint32_t bgCnt01;
+        uint32_t bgCnt23;
+        uint32_t bgHOfs01;
+        uint32_t bgHOfs23;
+        uint32_t bgVOfs01;
+        uint32_t bgVOfs23;
+        uint32_t bldMisc;    // bldCnt | (bldAlpha << 16)
+        uint32_t brightMisc; // masterBright | (mosaic << 16)
+        int32_t intX0;
+        int32_t intY0;
+        int32_t intX1;
+        int32_t intY1;
+        uint32_t bgPAC0;
+        uint32_t bgPAC1;
+        uint16_t bldY;
+        bool operator==(const LineCacheKey &o) const {
+            return dispCnt == o.dispCnt && vramBgGen == o.vramBgGen && vramObjGen == o.vramObjGen && palGen == o.palGen &&
+                   oamGen == o.oamGen && bgCnt01 == o.bgCnt01 && bgCnt23 == o.bgCnt23 &&
+                   bgHOfs01 == o.bgHOfs01 && bgHOfs23 == o.bgHOfs23 &&
+                   bgVOfs01 == o.bgVOfs01 && bgVOfs23 == o.bgVOfs23 &&
+                   bldMisc == o.bldMisc && brightMisc == o.brightMisc && bldY == o.bldY &&
+                   intX0 == o.intX0 && intY0 == o.intY0 && intX1 == o.intX1 && intY1 == o.intY1 &&
+                   bgPAC0 == o.bgPAC0 && bgPAC1 == o.bgPAC1;
+        }
+    };
+    LineCacheKey lineCacheKey[192] = {};
+    bool lineCacheValid[192] = {};
+    uint32_t fbGen = 1;
+    uint32_t fbStripGen[48] = {};
+
+    struct Pre3DCacheKey {
+        uint32_t dispCnt;
+        uint32_t vramBgGen;
+        uint32_t vramObjGen;
+        uint32_t palGen;
+        uint32_t oamGen;
+        uint32_t bgCnt01;
+        uint32_t bgCnt23;
+        uint32_t bgHOfs23;
+        uint32_t bgVOfs23;
+        uint32_t bgOfs1;    // bgHOfs[1] | (bgVOfs[1] << 16)
+        uint32_t bldMosaic; // bldCnt | (mosaic << 16)
+        bool operator==(const Pre3DCacheKey &o) const {
+            return dispCnt == o.dispCnt && vramBgGen == o.vramBgGen && vramObjGen == o.vramObjGen && palGen == o.palGen &&
+                   oamGen == o.oamGen && bgCnt01 == o.bgCnt01 && bgCnt23 == o.bgCnt23 &&
+                   bgHOfs23 == o.bgHOfs23 && bgVOfs23 == o.bgVOfs23 &&
+                   bgOfs1 == o.bgOfs1 && bldMosaic == o.bldMosaic;
+        }
+    };
+    Pre3DCacheKey pre3dKey[192] = {};
+    bool pre3dValid[192] = {};
+    bool pre3dHasFront[192] = {};
+    bool pre3dHasBehind[192] = {};
+    bool pre3dOutPure2D[192] = {};
+    bool pre3dOutDirect[192] = {};
+    bool directGx3DFrame = false;
+    bool directGx3DHasBehind = false;
+    uint32_t pre3dBehindGen = 1;
+    bool directGx3DLineZero[192] = {};
+    uint32_t directGx3DBackdrop = 0;
+    struct Direct3DObjKey {
+        uint32_t dispCnt;
+        uint32_t vramObjGen;
+        uint32_t palGen;
+        uint32_t misc;
+        uint32_t winInOut;
+        uint32_t win0Pack;
+        uint32_t win1Pack;
+        uint64_t objHash0;
+        uint64_t objHash1;
+        bool operator==(const Direct3DObjKey &o) const {
+            return dispCnt == o.dispCnt && vramObjGen == o.vramObjGen && palGen == o.palGen &&
+                   misc == o.misc && winInOut == o.winInOut &&
+                   win0Pack == o.win0Pack && win1Pack == o.win1Pack &&
+                   objHash0 == o.objHash0 && objHash1 == o.objHash1;
+        }
+    };
+    Direct3DObjKey directGx3DObjKey[192] = {};
+    bool directGx3DObjValid[192] = {};
+    void backfillDirectGx3D(int upToLine);
+    bool directGxM5Frame = false;
+    bool directGxM5LineZero[192] = {};
+    struct DirectM5ObjKey {
+        uint32_t dispCnt;
+        uint32_t vramObjGen;
+        uint32_t palGen;
+        uint32_t misc;
+        uint64_t objHash0;
+        uint64_t objHash1;
+        bool operator==(const DirectM5ObjKey &o) const {
+            return dispCnt == o.dispCnt && vramObjGen == o.vramObjGen && palGen == o.palGen &&
+                   misc == o.misc && objHash0 == o.objHash0 && objHash1 == o.objHash1;
+        }
+    };
+    DirectM5ObjKey directGxM5ObjKey[192] = {};
+    bool directGxM5ObjValid[192] = {};
+    uint32_t directGxM5DispCnt = 0;
+    uint16_t directGxM5BgCnt[2] = {};
+    uint32_t directGxM5Backdrop = 0;
+    uint32_t directGxM5VramGen = 0;
+    uint32_t directGxM5PalGen = 0;
+    int8_t directGxM5MinBgPrio = 4;
+    int32_t directGxM5StartX[2] = {};
+    int32_t directGxM5StartY[2] = {};
+    int16_t directGxM5PA[2] = {};
+    int16_t directGxM5PB[2] = {};
+    int16_t directGxM5PC[2] = {};
+    int16_t directGxM5PD[2] = {};
+    struct DirectM5TexKey {
+        uint32_t dispCntBits = 0;
+        uint16_t bgCnt = 0;
+        uint32_t vramBgGen = 0;
+        uint32_t palGen = 0;
+        bool valid = false;
+        bool operator==(const DirectM5TexKey &o) const {
+            return valid && o.valid && dispCntBits == o.dispCntBits && bgCnt == o.bgCnt &&
+                   vramBgGen == o.vramBgGen && palGen == o.palGen;
+        }
+    };
+    DirectM5TexKey directGxM5TexKey[2] = {};
+    uint32_t directGxM5TexGen[2] = {};
+    void backfillDirectGxM5(int upToLine, bool prioReason = false);
+    uint16_t pre3dOutBright[192] = {};
+    uint64_t pre3dSlot0Mask[192] = {};
+    uint32_t lastSeenSlot0Gen = 0;
+    bool recordingSlot0Mask = false;
+    uint64_t curSlot0Mask = 0;
+    uint32_t *pre3dCache = nullptr; // [192 * 256] allocated only for Engine A (192 KB)
+    uint8_t *pre3dFlags = nullptr;  // [192 * 256] bit0=front, bit1=canBlend
+
+    // Mode 5 BG-only (pre-OBJ) scanline cache for static/semi-static extended affine BGs
+    // (e.g. MKDS bottom screen where moving OBJs invalidate Tier 1 every frame).
+    struct Mode5BgKey {
+        uint32_t dispCntBg;
+        uint32_t vramBgGen;
+        uint32_t palGen;
+        uint32_t bgCnt01;
+        uint32_t bgCnt23;
+        uint32_t bgHOfs01;
+        uint32_t bgVOfs01;
+        int32_t intX0;
+        int32_t intY0;
+        int32_t intX1;
+        int32_t intY1;
+        uint32_t bgPAC0;
+        uint32_t bgPAC1;
+        uint16_t mosaicBg;
+        bool operator==(const Mode5BgKey &o) const {
+            return dispCntBg == o.dispCntBg && vramBgGen == o.vramBgGen && palGen == o.palGen &&
+                   bgCnt01 == o.bgCnt01 && bgCnt23 == o.bgCnt23 &&
+                   bgHOfs01 == o.bgHOfs01 && bgVOfs01 == o.bgVOfs01 &&
+                   intX0 == o.intX0 && intY0 == o.intY0 && intX1 == o.intX1 && intY1 == o.intY1 &&
+                   bgPAC0 == o.bgPAC0 && bgPAC1 == o.bgPAC1 && mosaicBg == o.mosaicBg;
+        }
+    };
+    Mode5BgKey mode5BgKey[192] = {};
+    bool mode5BgValid[192] = {};
+    uint32_t *mode5BgPx = nullptr;   // [192 * 256] 18-bit RGB6 BG-only line (allocated lazily)
+    int8_t *mode5BgPrio = nullptr;   // [192 * 256] BG priority (0..3, or 4=backdrop)
+    bool blendBitsNeeded = true;     // false when drawObjects can skip blendBits[0] stores
+    bool bgOverwriteAll = false;     // true when drawExtended can skip prio <= p0[i] checks
     void buildWindowMask(int line);
 
     // v1.80: one parsed active-object list per scanline. It replaces the old
@@ -147,9 +339,24 @@ private:
     } __attribute__((aligned(4)));
     ObjectLine objectLine[128] = {};
     int objectLineCount = 0;
+    bool objectLineHasWin = false;
     int buildObjectLine(int line);
     // v1.123: which OAM entries can touch each line, rebuilt when OAM is written
+    struct ParsedObj {
+        uint16_t object[3];
+        int16_t x;
+        int16_t y;
+        uint8_t width;
+        uint8_t height;
+        uint8_t width2;
+        uint8_t height2;
+        int8_t priority;
+        uint8_t type;
+    };
+    ParsedObj parsedObj[128] = {};
     uint32_t objMask[192][4] = {};
+    uint64_t objLineHash0[192] = {};
+    uint64_t objLineHash1[192] = {};
     uint32_t objMaskGen = 0;
     void buildObjectMask();
     int buildObjectLineDs(int line);

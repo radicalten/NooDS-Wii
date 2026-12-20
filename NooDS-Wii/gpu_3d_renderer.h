@@ -30,6 +30,9 @@
 #ifndef NOODS_V161_GX_OVERLAY
 #define NOODS_V161_GX_OVERLAY 0
 #endif
+#ifndef NOODS_GX_DIRECT_3D
+#define NOODS_GX_DIRECT_3D 1
+#endif
 
 extern "C" {
     #include <tuxedo/thread.h>
@@ -49,6 +52,12 @@ public:
 
     void drawScanline(int line);
     uint32_t *getLine(int line);
+    void ensureCpuUnpacked();
+    uint8_t getLineAlphaClass(int line) { if (!hwFrame) return 2; ensureCpuUnpacked(); return hwLineAlphaClass[line]; }
+    bool isHwFrame() const { return hwFrame; }
+    const void *getDirectTex() const { return (hwFrame && hwDirectTex) ? hwDirectTex : nullptr; }
+    uint32_t getDirectTexGen() const { return hwDirectTexGen; }
+    bool isClearOpaque() const { return hwClearOpaque; }
 #if NOODS_V161_GX_OVERLAY
     void prepareGxOverlay();
 #endif
@@ -68,10 +77,16 @@ private:
     Core *core;
 
     bool resShift = false;
-    uint32_t framebuffer[2][256 * 192 * 4] = {};
-    int32_t depthBuffer[2][256 * 192 * 4] = {};
-    uint32_t attribBuffer[2][256 * 192 * 4] = {};
-    uint8_t stencilBuffer[256 * 192 * 4] = {};
+    // Lazily allocated software 3D buffers (allocated on first actual use
+    // via ensureFb0() / ensureSwBuffers(), freeing ~4.31-5.06 MiB of MEM2
+    // whenever hardware GX 3D handles rendering).
+    static constexpr size_t SW_PIXEL_COUNT = 256u * 192u * 4u;
+    uint32_t *framebuffer[2] = {};
+    int32_t *depthBuffer[2] = {};
+    uint32_t *attribBuffer[2] = {};
+    uint8_t *stencilBuffer = nullptr;
+    void ensureFb0();
+    void ensureSwBuffers();
     bool stencilClear[256 * 2] = {};
 
     int polygonTop[2048] = {};
@@ -93,7 +108,7 @@ private:
     PolyInvariant computePolyInvariant(_Polygon *polygon);
     // v1.73: per-scanline active polygon lists (built once per frame, safe for dynamic)
     int linePolyCount[384] = {};
-    int linePolyIndices[384][256] = {}; // cap 256 per line, overflow falls back to scan
+    int (*linePolyIndices)[256] = nullptr; // [384][256], lazily allocated with SW buffers
     bool linePolyOverflow[384] = {};
 
     // Tuxedo Thread Structures
@@ -134,10 +149,18 @@ private:
 
     // v1.108: hardware (GX) rendering, gx3d.cpp
     bool hwFrame = false;
+    uint8_t hwLineAlphaClass[192] = {};
+    uint8_t *hwDirectTex = nullptr;
+    uint32_t hwDirectTexGen = 0;
+    bool hwClearOpaque = false;
+    bool hwCpuUnpacked = true;
     // Temporary output of reference coverage calculation for GX flat spans.
     bool gxSpanCapture = false;
     uint32_t gxSpanBegin = 0, gxSpanEnd = 0;
     void drawFrameGx();
+#if NOODS_GX_HW_TNL
+    void drawFrameGxHwTnl();
+#endif
 #if NOODS_V160_GX_DELTA
     void applyGxDelta();
 #endif

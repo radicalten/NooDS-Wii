@@ -59,13 +59,53 @@
     .align 4
     .globl jit_enter
     .type jit_enter, @function
+#if defined(NOODS_JIT_REGCACHE) && NOODS_JIT_REGCACHE
+#if defined(NOODS_RAM_FAST) && NOODS_RAM_FAST
+#define JIT_BRIDGE_FRAME 80
+#define JIT_BRIDGE_LR    84
+#define JIT_BRIDGE_FIRST 19
+#else
+#define JIT_BRIDGE_FRAME 64
+#define JIT_BRIDGE_LR    68
+#define JIT_BRIDGE_FIRST 20
+#endif
+#else
+#define JIT_BRIDGE_FRAME 32
+#define JIT_BRIDGE_LR    36
+#define JIT_BRIDGE_FIRST 28
+#endif
+
 jit_enter:
-    stwu    1, -32(1)
+    stwu    1, -JIT_BRIDGE_FRAME(1)
     mflr    0
-    stw     0, 36(1)
-    stmw    28, 16(1)
+    stw     0, JIT_BRIDGE_LR(1)
+    stmw    JIT_BRIDGE_FIRST, 16(1)
     mr      31, 4
     mr      30, 5
+#if defined(NOODS_JIT_REGCACHE) && NOODS_JIT_REGCACHE && defined(NOODS_RAM_FAST) && NOODS_RAM_FAST
+    mr      19, 6
+#endif
+#if defined(NOODS_JIT_REGCACHE) && NOODS_JIT_REGCACHE && defined(NOODS_JIT_PINNED) && NOODS_JIT_PINNED
+#if NOODS_JIT_PIN_GPRS >= 1
+    lwz     20, 164(31)
+#endif
+#if NOODS_JIT_PIN_GPRS >= 2
+    lwz     21, 168(31)
+#endif
+#if NOODS_JIT_PIN_GPRS >= 3
+    lwz     22, 172(31)
+#endif
+#if NOODS_JIT_PIN_GPRS >= 4
+    lwz     23, 176(31)
+#endif
+#if NOODS_JIT_PIN_GPRS >= 5
+    lwz     24, 180(31)
+#endif
+#if NOODS_JIT_PIN_GPRS >= 6
+    lwz     25, 184(31)
+#endif
+    lwz     (20 + NOODS_JIT_PIN_GPRS), 288(31)
+#endif
     mtctr   3
     bctr
     .size jit_enter, .-jit_enter
@@ -74,9 +114,9 @@ jit_enter:
     .globl jit_exit
     .type jit_exit, @function
 jit_exit:
-    lmw     28, 16(1)
-    lwz     0, 36(1)
+    lmw     JIT_BRIDGE_FIRST, 16(1)
+    lwz     0, JIT_BRIDGE_LR(1)
     mtlr    0
-    addi    1, 1, 32
+    addi    1, 1, JIT_BRIDGE_FRAME
     blr
     .size jit_exit, .-jit_exit

@@ -22,6 +22,7 @@
 
 #include <cstdint>
 #include "defines.h"
+#include "model_counters.h"
 
 class Core;
 class HleBios;
@@ -49,6 +50,9 @@ public:
 #endif
     static void runCoreNds(Core &core);
     static void runCoreDsi(Core &core);
+#if NOODS_MODEL_COUNTERS
+    static void dumpModelCounters(FILE *f);
+#endif
 #if NOODS_NDS_TASK_PROFILE
     static void dumpNdsTaskProfile(FILE *f);
 #endif

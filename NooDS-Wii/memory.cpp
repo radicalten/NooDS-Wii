@@ -65,6 +65,16 @@ Memory::Memory(Core *core, bool gbaOnly): core(core) {
         std::memset(readMap9B,  0, 0x100000 * sizeof(uint8_t*));
         std::memset(writeMap9B, 0, 0x100000 * sizeof(uint8_t*));
     }
+#if NOODS_MODEL_COUNTERS
+    ModelCounters::noteRegion("ram", ram, ramAllocBytes);
+    if (readMap9B) ModelCounters::noteRegion("readMap9B", readMap9B, 0x100000 * sizeof(uint8_t*));
+    if (writeMap9B) ModelCounters::noteRegion("writeMap9B", writeMap9B, 0x100000 * sizeof(uint8_t*));
+#define NOODS_NOTE(array) ModelCounters::noteRegion(#array, array, sizeof(array));
+    NOODS_NOTE(wram) NOODS_NOTE(instrTcm) NOODS_NOTE(dataTcm) NOODS_NOTE(wram7) NOODS_NOTE(palette) NOODS_NOTE(oam)
+    NOODS_NOTE(vramA) NOODS_NOTE(vramB) NOODS_NOTE(vramC) NOODS_NOTE(vramD) NOODS_NOTE(vramE)
+    NOODS_NOTE(vramF) NOODS_NOTE(vramG) NOODS_NOTE(vramH) NOODS_NOTE(vramI)
+#undef NOODS_NOTE
+#endif
 }
 
 Memory::~Memory() {
@@ -199,6 +209,7 @@ void Memory::loadState(FILE *file) {
     fread(vramI, 1, sizeof(vramI), file);
     fread(oam, 1, sizeof(oam), file);
     oamGen++;
+    vramBgGen[0]++; vramBgGen[1]++; vramBgOtherGen[0]++; vramObjGen[0]++; vramObjGen[1]++; palGen[0]++; palGen[1]++; oamEngGen[0]++; oamEngGen[1]++;
     fread(&gbaBiosAddr, sizeof(gbaBiosAddr), 1, file);
     fread(&gbaBiosOpenBus, sizeof(gbaBiosOpenBus), 1, file);
     fread(&gbaDmaOpenBus, sizeof(gbaDmaOpenBus), 1, file);
@@ -315,8 +326,12 @@ void Memory::updateMap9(uint32_t start, uint32_t end, bool tcm) {
                 case 0x6600000: mapping = &engBObj[(address & 0x1FFFF) >> 14]; break;
                 default: mapping = &lcdc[(address & 0xFFFFF) >> 14]; break;
             }
-            if (mapping->count == 1)
-                read = write = &mapping->mappings[0][address & 0x3FFF];
+            if (mapping->count == 1) {
+                uint8_t *ptr = &mapping->mappings[0][address & 0x3FFF];
+                read = ptr;
+                if (!tcm || (address & 0xFFE00000u) >= 0x6800000u)
+                    write = ptr;
+            }
             break;
         }
 
@@ -344,6 +359,10 @@ void Memory::updateMap9(uint32_t start, uint32_t end, bool tcm) {
             if (core->cp15.dtcmCanWrite)
                 write = &dataTcm[(address - core->cp15.dtcmAddr) & 0x3FFF];
         }
+#if NOODS_JIT
+        if (tcm && write && ArmPpcJit::pageHasCode((uint32_t)(address >> 12)))
+            write = (uint8_t *)((uintptr_t)write | 1u);
+#endif
     }
 
     // For non-TCM updates, update the TCM map as well
@@ -372,6 +391,13 @@ void Memory::updateVramMaps() {
         updateMap7(0x6000000, 0x7000000);
         return;
     }
+    // Every entry of 0x6000000-0x6FFFFFF is rewritten below, eight pages to a cache line: each
+    // line is claimed before its first entry is written. Only safe with the maps on line starts.
+#ifdef GEKKO
+    static_assert(8 * sizeof(uint8_t *) == 32, "eight page-map entries to a cache line");
+#endif
+    const bool claim9 = !(((uintptr_t)readMap9A | (uintptr_t)writeMap9A | (uintptr_t)readMap9B | (uintptr_t)writeMap9B) & 31u);
+    const bool claim7 = !(((uintptr_t)readMap7 | (uintptr_t)writeMap7) & 31u);
     for (uint32_t address = 0x6000000; address < 0x7000000; address += 0x4000) {
         VramMapping *mapping;
         switch (address & 0xFFE00000) {
@@ -383,10 +409,22 @@ void Memory::updateVramMaps() {
         }
         uint8_t *const base = (mapping->count == 1) ? mapping->mappings[0] : nullptr;
         const uint32_t page = address >> 12;
+        const bool is2DVram = (address < 0x6800000u);
+        if (claim9 && !(page & 7u)) {
+            claimCacheLine(&readMap9A[page]);
+            claimCacheLine(&writeMap9A[page]);
+            claimCacheLine(&readMap9B[page]);
+            claimCacheLine(&writeMap9B[page]);
+        }
         for (uint32_t k = 0; k < 4; k++) {
             uint8_t *const ptr = base ? base + (k << 12) : nullptr;
             readMap9A[page + k] = ptr;
-            writeMap9A[page + k] = ptr;
+            uint8_t *const wptr = is2DVram ? nullptr : ptr;
+#if NOODS_JIT
+            writeMap9A[page + k] = (wptr && ArmPpcJit::pageHasCode(page + k)) ? (uint8_t *)((uintptr_t)wptr | 1u) : wptr;
+#else
+            writeMap9A[page + k] = wptr;
+#endif
             readMap9B[page + k] = ptr;
             writeMap9B[page + k] = ptr;
         }
@@ -394,8 +432,16 @@ void Memory::updateVramMaps() {
     for (uint32_t address = 0x6000000; address < 0x7000000; address += 0x1000) {
         VramMapping *mapping = &vram7[(address & 0x3FFFF) >> 17];
         uint8_t *const ptr = (mapping->count == 1) ? &mapping->mappings[0][address & 0x1FFFF] : nullptr;
+        if (claim7 && !((address >> 12) & 7u)) {
+            claimCacheLine(&readMap7[address >> 12]);
+            claimCacheLine(&writeMap7[address >> 12]);
+        }
         readMap7[address >> 12] = ptr;
+#if NOODS_JIT
+        writeMap7[address >> 12] = (ptr && ArmPpcJit::pageHasCode(address >> 12)) ? (uint8_t *)((uintptr_t)ptr | 1u) : ptr;
+#else
         writeMap7[address >> 12] = ptr;
+#endif
     }
     // as updateMap9 / updateMap7 do: refresh the opcode pointers, drop blocks compiled from here
     core->interpreter[0].getOpcode16();
@@ -490,6 +536,10 @@ void Memory::updateMap7(uint32_t start, uint32_t end) {
                 break;
             }
         }
+#if NOODS_JIT
+        if (write && ArmPpcJit::pageHasCode((uint32_t)(address >> 12)))
+            write = (uint8_t *)((uintptr_t)write | 1u);
+#endif
     }
 
     // Update the ARM7 opcode pointer in case it was remapped
@@ -500,9 +550,23 @@ void Memory::updateMap7(uint32_t start, uint32_t end) {
 }
 
 uint32_t g_vramGen = 1; // v1.111: bumped whenever texture memory may have changed
+uint32_t g_vramTex3DGen[4] = { 1, 1, 1, 1 };
+uint32_t g_vramPal3DGen[6] = { 1, 1, 1, 1, 1, 1 };
 
 void Memory::updateVram() {
     g_vramGen++;
+    VramMapping prevEngABg[32], prevEngBBg[8], prevEngAObj[16], prevEngBObj[8];
+    uint8_t *prevEngAExtPal[5], *prevEngBExtPal[5];
+    uint8_t *prevTex3D[4];
+    uint8_t *prevPal3D[6];
+    memcpy(prevEngABg, engABg, sizeof(engABg));
+    memcpy(prevEngBBg, engBBg, sizeof(engBBg));
+    memcpy(prevEngAObj, engAObj, sizeof(engAObj));
+    memcpy(prevEngBObj, engBObj, sizeof(engBObj));
+    memcpy(prevEngAExtPal, engAExtPal, sizeof(engAExtPal));
+    memcpy(prevEngBExtPal, engBExtPal, sizeof(engBExtPal));
+    memcpy(prevTex3D, tex3D, sizeof(tex3D));
+    memcpy(prevPal3D, pal3D, sizeof(pal3D));
     // Clear the previous VRAM mappings
     memset(engABg, 0, sizeof(engABg));
     memset(engBBg, 0, sizeof(engBBg));
@@ -768,6 +832,26 @@ void Memory::updateVram() {
             break;
         }
     }
+
+    // Bump only the 3D texture/palette slots whose mapping actually changed
+    for (int i = 0; i < 4; i++) {
+        if (tex3D[i] != prevTex3D[i]) g_vramTex3DGen[i]++;
+    }
+    for (int i = 0; i < 6; i++) {
+        if (pal3D[i] != prevPal3D[i]) g_vramPal3DGen[i]++;
+    }
+    if (memcmp(engABg, prevEngABg, sizeof(engABg)) != 0 ||
+        memcmp(engAExtPal, prevEngAExtPal, 4 * sizeof(uint8_t *)) != 0)
+        vramBgGen[0]++; vramBgOtherGen[0]++;
+    if (memcmp(engBBg, prevEngBBg, sizeof(engBBg)) != 0 ||
+        memcmp(engBExtPal, prevEngBExtPal, 4 * sizeof(uint8_t *)) != 0)
+        vramBgGen[1]++;
+    if (memcmp(engAObj, prevEngAObj, sizeof(engAObj)) != 0 ||
+        engAExtPal[4] != prevEngAExtPal[4])
+        vramObjGen[0]++;
+    if (memcmp(engBObj, prevEngBObj, sizeof(engBObj)) != 0 ||
+        engBExtPal[4] != prevEngBExtPal[4])
+        vramObjGen[1]++;
 
     // Update the memory maps at the VRAM locations
     g_evCnt[3]++;
@@ -1111,9 +1195,16 @@ template <typename T> void Memory::writeFallback(bool arm7, uint32_t address, T 
             ioWrite9<T>(address, value);
             return;
 
-        case 0x5000000: // Palettes
-            data = &palette[address & 0x7FF];
-            break;
+        case 0x5000000: { // Palettes
+            uint8_t *dst = &palette[address & 0x7FF];
+            bool changed = false;
+            for (uint32_t i = 0; i < sizeof(T); i++) {
+                const uint8_t b = (uint8_t)(value >> (i * 8));
+                if (dst[i] != b) { dst[i] = b; changed = true; }
+            }
+            if (changed) palGen[(address >> 10) & 1u]++;
+            return;
+        }
 
         case 0x6000000: { // VRAM
             VramMapping *mapping;
@@ -1125,17 +1216,35 @@ template <typename T> void Memory::writeFallback(bool arm7, uint32_t address, T 
                 default: mapping = &lcdc[(address & 0xFFFFF) >> 14]; break;
             }
             if (mapping->count == 0) break;
-            mapping->write<T>(address & 0x3FFF, value);
+            if ((address & 0xFFE00000u) < 0x6800000u) {
+                const bool changed = (mapping->count > 1) || (mapping->read<T>(address & 0x3FFF) != value);
+                mapping->write<T>(address & 0x3FFF, value);
+                if (changed) {
+                    if (address & 0x400000u) vramObjGen[(address >> 21) & 1u]++;
+                    else { if (address & 0x200000u) vramBgGen[1]++; else markEngABgDirty(address, sizeof(T)); }
+                }
+            } else {
+                mapping->write<T>(address & 0x3FFF, value);
+            }
 #if NOODS_JIT
             ArmPpcJit::invalidateSharedAddr(address);
 #endif
             return;
         }
 
-        case 0x7000000: // OAM
-            data = &oam[address & 0x7FF];
-            oamGen++; // v1.123
-            break;
+        case 0x7000000: { // OAM
+            uint8_t *dst = &oam[address & 0x7FF];
+            bool changed = false;
+            for (uint32_t i = 0; i < sizeof(T); i++) {
+                const uint8_t b = (uint8_t)(value >> (i * 8));
+                if (dst[i] != b) { dst[i] = b; changed = true; }
+            }
+            if (changed) {
+                oamGen++; // v1.123
+                oamEngGen[(address >> 10) & 1u]++;
+            }
+            return;
+        }
 
         case 0xA000000: // GBA SRAM
             core->cartridgeGba.sramWrite(address + 0x4000000, value);
@@ -1237,6 +1346,36 @@ template <typename T> void Memory::writeFallback(bool arm7, uint32_t address, T 
 }
 
 template <typename T> T Memory::ioRead9(uint32_t address) {
+    // Fast early-outs for hottest aligned ARM9 MMIO reads (DivSqrt, IRQ, DMA3FILL)
+    if (sizeof(T) == 4 && !(address & 3u)) {
+        switch (address) {
+            case 0x4000280: return (T)core->divSqrt.readDivCnt();
+            case 0x4000290: return (T)core->divSqrt.readDivNumerL();
+            case 0x4000294: return (T)core->divSqrt.readDivNumerH();
+            case 0x4000298: return (T)core->divSqrt.readDivDenomL();
+            case 0x400029C: return (T)core->divSqrt.readDivDenomH();
+            case 0x40002A0: return (T)core->divSqrt.readDivResultL();
+            case 0x40002A4: return (T)core->divSqrt.readDivResultH();
+            case 0x40002A8: return (T)core->divSqrt.readDivRemResultL();
+            case 0x40002AC: return (T)core->divSqrt.readDivRemResultH();
+            case 0x40002B0: return (T)core->divSqrt.readSqrtCnt();
+            case 0x40002B4: return (T)core->divSqrt.readSqrtResult();
+            case 0x40002B8: return (T)core->divSqrt.readSqrtParamL();
+            case 0x40002BC: return (T)core->divSqrt.readSqrtParamH();
+            case 0x4000208: return (T)core->interpreter[0].readIme();
+            case 0x4000210: return (T)core->interpreter[0].readIe();
+            case 0x4000214: return (T)core->interpreter[0].readIrf();
+            case 0x40000EC: return (T)readDmaFill(3);
+            default: break;
+        }
+    } else if (sizeof(T) == 2 && !(address & 1u)) {
+        switch (address) {
+            case 0x4000280: return (T)core->divSqrt.readDivCnt();
+            case 0x40002B0: return (T)core->divSqrt.readSqrtCnt();
+            case 0x4000208: return (T)core->interpreter[0].readIme();
+            default: break;
+        }
+    }
     // Read a value from one or more ARM9 I/O registers
     T value = 0;
     for (uint32_t i = 0; i < sizeof(T);) {
@@ -1383,6 +1522,21 @@ template <typename T> T Memory::ioRead9(uint32_t address) {
 }
 
 template <typename T> T Memory::ioRead7(uint32_t address) {
+    if (sizeof(T) == 2 && !(address & 1u)) {
+        switch (address) {
+            case 0x40001A0: return (T)core->cartridgeNds.readAuxSpiCnt(1);
+            case 0x4000100: return (T)core->timers[1].readTmCntL(0);
+            case 0x4000208: return (T)core->interpreter[1].readIme();
+            default: break;
+        }
+    } else if (sizeof(T) == 4 && !(address & 3u)) {
+        switch (address) {
+            case 0x4000214: return (T)core->interpreter[1].readIrf();
+            case 0x4000210: return (T)core->interpreter[1].readIe();
+            case 0x4000208: return (T)core->interpreter[1].readIme();
+            default: break;
+        }
+    }
     // Mirror the WiFi regions
     if (address >= 0x4808000 && address < 0x4810000)
         address &= ~0x8000;
@@ -1677,15 +1831,40 @@ template <typename T> void Memory::ioWrite9(uint32_t address, T value) {
     // v1.115: the geometry command ports (0x4000440-0x40005C8, command = offset / 4) are by
     // far the most written registers in a 3D game; send a whole-word write straight to the
     // command FIFO instead of through the register switch below.
-    if (sizeof(T) == 4) {
+    if (sizeof(T) == 4 && !(address & 3u)) {
+        if ((address & ~0x3Cu) == 0x4000400u) {
+            core->gpu3D.writeGxFifo(0xFFFFFFFFu, (uint32_t)value);
+            return;
+        }
         const uint32_t off = address - 0x4000440;
-        if (off < 0x18C && !(off & 3)) {
+        if (off < 0x18C) {
             const uint32_t cmd = (off >> 2) + 0x10;
             static const uint32_t valid[4] = { 0x1FFF0000u, 0x001F0FFFu, 0x00010003u, 0x00070001u };
             if (valid[cmd >> 5] & (1u << (cmd & 31))) {
                 core->gpu3D.writeCommandPort(cmd, (uint32_t)value);
                 return;
             }
+        }
+        switch (address) {
+            case 0x4000280: core->divSqrt.writeDivCnt(0xFFFFu, (uint16_t)value); return;
+            case 0x4000290: core->divSqrt.writeDivNumerL(0xFFFFFFFFu, (uint32_t)value); return;
+            case 0x4000294: core->divSqrt.writeDivNumerH(0xFFFFFFFFu, (uint32_t)value); return;
+            case 0x4000298: core->divSqrt.writeDivDenomL(0xFFFFFFFFu, (uint32_t)value); return;
+            case 0x400029C: core->divSqrt.writeDivDenomH(0xFFFFFFFFu, (uint32_t)value); return;
+            case 0x40002B0: core->divSqrt.writeSqrtCnt(0xFFFFu, (uint16_t)value); return;
+            case 0x40002B8: core->divSqrt.writeSqrtParamL(0xFFFFFFFFu, (uint32_t)value); return;
+            case 0x40002BC: core->divSqrt.writeSqrtParamH(0xFFFFFFFFu, (uint32_t)value); return;
+            case 0x4000208: core->interpreter[0].writeIme((uint8_t)value); return;
+            case 0x4000210: core->interpreter[0].writeIe(0xFFFFFFFFu, (uint32_t)value); return;
+            case 0x4000214: core->interpreter[0].writeIrf(0xFFFFFFFFu, (uint32_t)value); return;
+            default: break;
+        }
+    } else if (sizeof(T) == 2 && !(address & 1u)) {
+        switch (address) {
+            case 0x4000280: core->divSqrt.writeDivCnt(0xFFFFu, (uint16_t)value); return;
+            case 0x40002B0: core->divSqrt.writeSqrtCnt(0xFFFFu, (uint16_t)value); return;
+            case 0x4000208: core->interpreter[0].writeIme((uint8_t)value); return;
+            default: break;
         }
     }
     for (uint32_t i = 0; i < sizeof(T);) {
@@ -1972,6 +2151,20 @@ template <typename T> void Memory::ioWrite9(uint32_t address, T value) {
 }
 
 template <typename T> void Memory::ioWrite7(uint32_t address, T value) {
+    if (sizeof(T) == 2 && !(address & 1u)) {
+        switch (address) {
+            case 0x40001A0: core->cartridgeNds.writeAuxSpiCnt(1, 0xFFFFu, (uint16_t)value); return;
+            case 0x4000208: core->interpreter[1].writeIme((uint8_t)value); return;
+            default: break;
+        }
+    } else if (sizeof(T) == 4 && !(address & 3u)) {
+        switch (address) {
+            case 0x4000208: core->interpreter[1].writeIme((uint8_t)value); return;
+            case 0x4000210: core->interpreter[1].writeIe(0xFFFFFFFFu, (uint32_t)value); return;
+            case 0x4000214: core->interpreter[1].writeIrf(0xFFFFFFFFu, (uint32_t)value); return;
+            default: break;
+        }
+    }
     // Mirror the WiFi regions
     if (address >= 0x4808000 && address < 0x4810000)
         address &= ~0x8000;

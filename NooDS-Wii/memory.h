@@ -39,16 +39,39 @@ struct VramMapping {
 class Memory {
 public:
     // 32-bit address space, split into 4KB blocks
-    uint8_t *readMap9A[0x100000] = {};
+    alignas(32) uint8_t *readMap9A[0x100000] = {}; // eight entries to a cache line (updateVramMaps)
     uint8_t **readMap9B = nullptr;
-    uint8_t *readMap7[0x100000] = {};
-    uint8_t *writeMap9A[0x100000] = {};
+    alignas(32) uint8_t *readMap7[0x100000] = {};
+    alignas(32) uint8_t *writeMap9A[0x100000] = {};
     uint8_t **writeMap9B = nullptr;
-    uint8_t *writeMap7[0x100000] = {};
+    alignas(32) uint8_t *writeMap7[0x100000] = {};
 
     uint8_t palette[0x800] = {}; // 2KB palette
     uint8_t oam[0x800] = {}; // 2KB OAM
     uint32_t oamGen = 1; // v1.123: bumped on every DS-side write to OAM (see Gpu2D::buildObjectLineDs)
+    uint32_t vramBgGen[2] = { 1, 1 };
+    uint32_t vramBgOtherGen[2] = { 1, 1 };
+    uint32_t vramBgSlot0Gen = 1;
+    uint64_t engABgSlot0Dirty = 0;
+    FORCE_INLINE void markEngABgDirty(uint32_t addr, uint32_t len) {
+        vramBgGen[0]++;
+        const uint32_t off = addr & 0x7FFFFu;
+        if (off < 0x4000u) {
+            const uint32_t b0 = off >> 8;
+            const uint32_t endOff = off + len - 1u;
+            const uint32_t b1 = (endOff < 0x4000u) ? (endOff >> 8) : 63u;
+            uint64_t m = (~0ULL << b0);
+            if (b1 < 63u) m &= (1ULL << (b1 + 1u)) - 1ULL;
+            engABgSlot0Dirty |= m;
+            vramBgSlot0Gen++;
+            if (endOff >= 0x4000u) vramBgOtherGen[0]++;
+        } else {
+            vramBgOtherGen[0]++;
+        }
+    }
+        uint32_t vramObjGen[2] = { 1, 1 }; // bumped on 2D BG/OBJ VRAM writes or VRAM bank remaps
+    uint32_t palGen[2] = { 1, 1 };    // bumped on engine A/B palette writes
+    uint32_t oamEngGen[2] = { 1, 1 }; // bumped on engine A/B OAM writes
     uint8_t *engAExtPal[5] = {};
     uint8_t *engBExtPal[5] = {};
     uint8_t *tex3D[4] = {};
@@ -254,7 +277,7 @@ template <typename T> FORCE_INLINE void Memory::write(bool arm7, uint32_t addres
     }
     // Look up a pointer to writable memory and write a value to it LSB-first
     uint8_t **writeMap = arm7 ? writeMap7 : (tcm ? writeMap9A : writeMap9B);
-    if (uint8_t *data = writeMap[address >> 12]) {
+    if (uint8_t *data = (uint8_t *)((uintptr_t)writeMap[address >> 12] & ~(uintptr_t)1u)) {
         data += address & (0x1000 - sizeof(T));
 #ifdef ENDIAN_BIG
         bool fastStore = false;

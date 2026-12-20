@@ -343,9 +343,16 @@ void Core::updateRun() {
     else
         runFunc = &Interpreter::runCoreSingle<false, 0>;
 #if NOODS_JIT
+#if NOODS_JIT_BLOCKS && NOODS_NDS_DUAL_SLICE > 0
+    ArmPpcJit::setSolo(runFunc == &Interpreter::runCoreSingle<false, 0> || runFunc == &Interpreter::runCoreNds);
+#else
     ArmPpcJit::setSolo(runFunc == &Interpreter::runCoreSingle<false, 0>);
 #endif
+#endif
 
+#if NOODS_JIT && NOODS_JIT_BLOCKS
+    ArmPpcJit::linkLimit = 0u;
+#endif
     PPCIrqState st = PPCIrqLockByMsr();
     running = 0;
     PPCIrqUnlockByMsr(st);
@@ -375,6 +382,9 @@ void Core::resetCycles() {
 // ---------------------------------------------------------------------------
 void Core::schedule(SchedTask task, uint32_t cycles) {
     events.insertUpperBound(SchedEvent(task, globalCycles + cycles));
+#if NOODS_JIT && NOODS_JIT_BLOCKS
+    if (events.frontCycles < ArmPpcJit::linkLimit) ArmPpcJit::linkLimit = events.frontCycles;
+#endif
 }
 
 // ---------------------------------------------------------------------------

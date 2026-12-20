@@ -71,6 +71,7 @@ Spu::~Spu() {
 // saveState
 // ---------------------------------------------------------------------------
 void Spu::saveState(FILE *file) {
+    if (!core->gbaMode) syncNdsSpu();
     fwrite(&gbaFrameSequencer, sizeof(gbaFrameSequencer), 1, file);
     fwrite(gbaSoundTimers,     sizeof(int32_t),  4,  file);
     fwrite(gbaEnvelopes,       sizeof(int8_t),   3,  file);
@@ -190,6 +191,9 @@ void Spu::loadState(FILE *file) {
     ringRead      = 0;
     lastPopSample = 0;
     PPCIrqUnlockByMsr(st);
+    ndsBatchStartCycle = 0;
+    ndsBatchCount      = 1;
+    spuSilentBatch     = 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -286,6 +290,32 @@ void Spu::pushSample(int16_t sampleLeft, int16_t sampleRight) {
     PPCIrqUnlockByMsr(st);
 }
 
+void Spu::pushSamplesBatch(const uint32_t *packed, uint32_t count) {
+    if (!Settings::emulateAudio || count == 0)
+        return;
+
+    extern volatile bool g_wiiAudioHardwareActive;
+    if ((Settings::fpsLimiter == 1 && g_wiiAudioHardwareActive) || Settings::fpsLimiter == 2) {
+        if ((ringWrite - ringRead) >= SPU_TARGET_LATENCY) {
+            u64 start   = PPCGetTickCount();
+            u64 timeout = PPCUsToTicks(Settings::fpsLimiter == 2 ? 1000000 : 30000);
+            while ((ringWrite - ringRead) >= SPU_TARGET_LATENCY) {
+                if (PPCGetTickCount() - start > timeout) break;
+                KThreadSleepUs(250);
+            }
+        }
+    }
+
+    PPCIrqState st = PPCIrqLockByMsr();
+    uint32_t wr = ringWrite;
+    if ((wr + count - ringRead) >= SPU_RING_SIZE)
+        ringRead = (wr + count) - (SPU_RING_SIZE - 1u);
+    for (uint32_t i = 0; i < count; ++i)
+        ringBuf[(wr + i) & SPU_RING_MASK] = packed[i];
+    ringWrite = wr + count;
+    PPCIrqUnlockByMsr(st);
+}
+
 // ---------------------------------------------------------------------------
 // runGbaSample
 //
@@ -331,28 +361,24 @@ void Spu::wakeSpuSchedule() {
 }
 
 void Spu::runGbaSample() {
-    if (!(gbaMainSoundCntX & BIT(7))) {
+    if (!Settings::emulateAudio || !(gbaMainSoundCntX & BIT(7))) {
         const uint32_t prevBatch = spuSilentBatch;
         spuSilentBatch = 32;
         spuSilentNextCycle = core->globalCycles + 32u * 512u;
         core->schedule(GBA_SPU_SAMPLE, 32u * 512u);
 
-        int16_t dc = 0;
         if (Settings::emulateAudio) {
             int32_t bias = gbaSoundBias & 0x3FF;
-            dc = (int16_t)((std::max(0, std::min(0x3FF, bias)) - 0x200) << 6);
+            int16_t dc = (int16_t)((std::max(0, std::min(0x3FF, bias)) - 0x200) << 6);
+            for (uint32_t k = 0; k < prevBatch; k++)
+                pushSample(dc, dc);
         }
-        for (uint32_t k = 0; k < prevBatch; k++)
-            pushSample(dc, dc);
         return;
     }
 
     spuSilentBatch = 1;
     // Reschedule immediately so the next sample fires on time.
     core->schedule(GBA_SPU_SAMPLE, 512);
-
-    if (!Settings::emulateAudio)
-        return pushSample(0, 0);
 
     int32_t sampleLeft  = 0;
     int32_t sampleRight = 0;
@@ -576,262 +602,911 @@ void Spu::runGbaSample() {
 // Mixes all 16 NDS SPU channels, runs the two capture units, applies master
 // volume and bias, and calls pushSample() with the final stereo pair.
 // ---------------------------------------------------------------------------
-void Spu::runSample() {
-    if (!enabled && !(sndCapCnt[0] & BIT(7)) && !(sndCapCnt[1] & BIT(7))) {
-        const uint32_t prevBatch = spuSilentBatch;
-        spuSilentBatch = 32;
-        spuSilentNextCycle = core->globalCycles + 32u * 1024u;
-        core->schedule(NDS_SPU_SAMPLE, 32u * 1024u);
+static FORCE_INLINE uint8_t spuRead8(Core *core, uint32_t addr) {
+    if (uint8_t *page = core->memory.readMap7[addr >> 12])
+        return page[addr & 0xFFFu];
+    return core->memory.read<uint8_t>(1, addr);
+}
 
-        int16_t dc = 0;
-        if (Settings::emulateAudio) {
-            if (Settings::audio16Bit)
-                dc = (int16_t)(std::max(0, std::min<int32_t>(0xFFFF, soundBias << 6)) - 0x8000);
-            else
-                dc = (int16_t)((std::max(0, std::min<int32_t>(0x3FF, soundBias)) - 0x200) << 6);
+static FORCE_INLINE uint16_t spuRead16(Core *core, uint32_t addr) {
+    if (uint8_t *page = core->memory.readMap7[addr >> 12]) {
+        const uint8_t *p = page + (addr & 0xFFEu);
+#ifdef ENDIAN_BIG
+        if (((uintptr_t)p & 1u) == 0) {
+            uint16_t raw;
+            __builtin_memcpy(&raw, p, 2);
+            return __builtin_bswap16(raw);
         }
-        for (uint32_t k = 0; k < prevBatch; k++)
-            pushSample(dc, dc);
+#endif
+        return (uint16_t)(p[0] | (p[1] << 8));
+    }
+    return core->memory.read<uint16_t>(1, addr);
+}
+
+static constexpr uint32_t NDS_SPU_BATCH_SIZE = 64u;
+
+void Spu::syncNdsSpu() {
+    if (core->gbaMode || ndsBatchCount <= 1u)
+        return;
+    const uint32_t now = core->globalCycles;
+    const uint32_t elapsed = (now >= ndsBatchStartCycle) ? (now - ndsBatchStartCycle) : 0u;
+    const uint32_t due = std::min<uint32_t>(ndsBatchCount - 1u, elapsed >> 10);
+    if (due == 0)
+        return;
+
+    if (!Settings::emulateAudio || (!enabled && !(sndCapCnt[0] & BIT(7)) && !(sndCapCnt[1] & BIT(7)))) {
+        if (Settings::emulateAudio) {
+            int16_t dc = Settings::audio16Bit
+                ? (int16_t)(std::max(0, std::min<int32_t>(0xFFFF, soundBias << 6)) - 0x8000)
+                : (int16_t)((std::max(0, std::min<int32_t>(0x3FF, soundBias)) - 0x200) << 6);
+            uint32_t packed = ((uint32_t)(uint16_t)dc << 16) | ((uint32_t)(uint16_t)dc & 0xFFFFu);
+            uint32_t buf[NDS_SPU_BATCH_SIZE];
+            for (uint32_t k = 0; k < due; ++k) buf[k] = packed;
+            pushSamplesBatch(buf, due);
+        }
+    } else if ((sndCapCnt[0] | sndCapCnt[1]) & BIT(7)) {
+        mixNdsSamplesWithCapture(due);
+    } else {
+        mixNdsSamples(due);
+    }
+
+    ndsBatchStartCycle += due << 10;
+    ndsBatchCount -= due;
+}
+
+void Spu::wakeNdsSpu() {
+    if (core->gbaMode || ndsBatchCount <= 1u)
+        return;
+    syncNdsSpu();
+    if (ndsBatchCount <= 1u)
+        return;
+
+    for (size_t idx = 0; idx < core->events.size(); idx++) {
+        if (core->events[idx].task == NDS_SPU_SAMPLE) {
+            core->events.eraseAt(idx);
+            const uint32_t nextCyc = ndsBatchStartCycle + 1024u;
+            const uint32_t delta = (nextCyc > core->globalCycles) ? (nextCyc - core->globalCycles) : 1u;
+            ndsBatchCount = 1u;
+            core->schedule(NDS_SPU_SAMPLE, delta);
+            return;
+        }
+    }
+    ndsBatchCount = 1u;
+}
+
+void Spu::mixNdsSamples(uint32_t count) {
+    mixNdsSamplesCore(count, false);
+}
+
+void Spu::mixNdsSamplesCore(uint32_t count, bool withCapture) {
+    int32_t mixL[NDS_SPU_BATCH_SIZE];
+    int32_t mixR[NDS_SPU_BATCH_SIZE];
+    int32_t ch1L[NDS_SPU_BATCH_SIZE];
+    int32_t ch1R[NDS_SPU_BATCH_SIZE];
+    int32_t ch3L[NDS_SPU_BATCH_SIZE];
+    int32_t ch3R[NDS_SPU_BATCH_SIZE];
+
+    memset(mixL, 0, count * sizeof(int32_t));
+    memset(mixR, 0, count * sizeof(int32_t));
+
+    const uint32_t outSelL = (mainSoundCnt & 0x0300u) >> 8;
+    const uint32_t outSelR = (mainSoundCnt & 0x0C00u) >> 10;
+    const bool needCh1 = (outSelL == 1 || outSelL == 3 || outSelR == 1 || outSelR == 3);
+    const bool needCh3 = (outSelL == 2 || outSelL == 3 || outSelR == 2 || outSelR == 3);
+    if (needCh1) {
+        memset(ch1L, 0, count * sizeof(int32_t));
+        memset(ch1R, 0, count * sizeof(int32_t));
+    }
+    if (needCh3) {
+        memset(ch3L, 0, count * sizeof(int32_t));
+        memset(ch3R, 0, count * sizeof(int32_t));
+    }
+
+    uint8_t **const readMap7 = core->memory.readMap7;
+
+    // Channel-outer, run-length inner: hoist per-channel register decode, combined
+    // volume*pan gains, ADPCM/PSG state, and 4 KiB page lookups across the batch,
+    // and emit contiguous constant-sample runs between timer overflows.
+    for (uint32_t mask = enabled; mask; mask &= mask - 1) {
+        const int i = __builtin_ctz(mask);
+        const uint32_t cnt = soundCnt[i];
+        const uint8_t format = (cnt >> 29) & 0x3;
+        const bool isLoop = (((cnt >> 27) & 0x3) == 1);
+        const uint16_t tmr = soundTmr[i];
+        const uint32_t loopAddr = soundSad[i] + soundPnt[i] * 4u;
+        const uint32_t endAddr  = loopAddr + soundLen[i] * 4u;
+
+        int divShift = (cnt >> 8) & 0x3;
+        if (divShift == 3) divShift = 4;
+        const int k = 4 - divShift;
+        const int32_t roundBias = 127 >> k;
+        const int panShift = 6 + divShift;
+
+        int mulFactor = cnt & 0x7F;
+        if (mulFactor == 127) mulFactor = 128;
+        int pan = (cnt >> 16) & 0x7F;
+        if (pan == 127) pan = 128;
+        const int32_t gainL = mulFactor * (128 - pan);
+        const int32_t gainR = mulFactor * pan;
+
+        const bool skipMixer = ((i == 1 && (mainSoundCnt & BIT(12))) ||
+                                (i == 3 && (mainSoundCnt & BIT(13))));
+        const bool recordCh1 = (i == 1 && needCh1);
+        const bool recordCh3 = (i == 3 && needCh3);
+        const bool fastMixOnly = (!recordCh1 && !recordCh3 && !skipMixer);
+        const bool silentGain = (mulFactor == 0 && !recordCh1 && !recordCh3);
+
+        uint16_t timer = soundTimers[i];
+        uint32_t curAddr = soundCurrent[i];
+        uint32_t cachedPageIdx = curAddr >> 12;
+        uint8_t *cachedPage = readMap7[cachedPageIdx];
+
+        auto read8Fast = [&](uint32_t addr) __attribute__((always_inline)) -> uint8_t {
+            const uint32_t pIdx = addr >> 12;
+            if (__builtin_expect(pIdx != cachedPageIdx, 0)) {
+                cachedPageIdx = pIdx;
+                cachedPage = readMap7[pIdx];
+            }
+            if (__builtin_expect(cachedPage != nullptr, 1))
+                return cachedPage[addr & 0xFFFu];
+            return core->memory.read<uint8_t>(1, addr);
+        };
+
+        auto read16Fast = [&](uint32_t addr) __attribute__((always_inline)) -> uint16_t {
+            const uint32_t pIdx = addr >> 12;
+            if (__builtin_expect(pIdx != cachedPageIdx, 0)) {
+                cachedPageIdx = pIdx;
+                cachedPage = readMap7[pIdx];
+            }
+            if (__builtin_expect(cachedPage != nullptr, 1)) {
+                const uint8_t *p = cachedPage + (addr & 0xFFEu);
+#ifdef ENDIAN_BIG
+                if (((uintptr_t)p & 1u) == 0) {
+                    uint16_t raw;
+                    __builtin_memcpy(&raw, p, 2);
+                    return __builtin_bswap16(raw);
+                }
+#endif
+                return (uint16_t)(p[0] | (p[1] << 8));
+            }
+            return core->memory.read<uint16_t>(1, addr);
+        };
+
+        auto emitRun = [&](uint32_t sStart, uint32_t sEnd, int32_t dL, int32_t dR) __attribute__((always_inline)) {
+            if (silentGain)
+                return;
+            if (fastMixOnly) {
+                for (uint32_t s = sStart; s < sEnd; ++s) {
+                    mixL[s] += dL;
+                    mixR[s] += dR;
+                }
+            } else {
+                for (uint32_t s = sStart; s < sEnd; ++s) {
+                    if (recordCh1) { ch1L[s] = dL; ch1R[s] = dR; }
+                    else if (recordCh3) { ch3L[s] = dL; ch3R[s] = dR; }
+                    if (!skipMixer) {
+                        mixL[s] += dL;
+                        mixR[s] += dR;
+                    }
+                }
+            }
+        };
+
+        if (format == 2) {
+            int32_t aVal = adpcmValue[i];
+            int8_t  aIdx = adpcmIndex[i];
+            bool    aTog = adpcmToggle[i];
+            int32_t aLoopVal = adpcmLoopValue[i];
+            int8_t  aLoopIdx = adpcmLoopIndex[i];
+            uint8_t curByte = 0;
+            bool    hasCurByte = false;
+
+            int32_t prodL = aVal * gainL;
+            int32_t prodR = aVal * gainR;
+            int32_t dataLeft  = (prodL + ((prodL >> 31) & roundBias)) >> panShift;
+            int32_t dataRight = (prodR + ((prodR >> 31) & roundBias)) >> panShift;
+
+            uint32_t s = 0;
+            while (s < count) {
+                const uint32_t run = ((0x10000u - (uint32_t)timer) + 511u) >> 9;
+                const uint32_t rem = count - s;
+                if (run > rem) {
+                    emitRun(s, count, dataLeft, dataRight);
+                    timer = (uint16_t)(timer + (rem << 9));
+                    break;
+                }
+                emitRun(s, s + run, dataLeft, dataRight);
+                s += run;
+                timer = (uint16_t)(timer + (run << 9));
+
+                bool overflow;
+                bool stopped = false;
+                do {
+                    timer += tmr;
+                    overflow = (timer < tmr);
+
+                    uint8_t nibble;
+                    if (!aTog) {
+                        if (__builtin_expect(curAddr == loopAddr, 0)) {
+                            aLoopVal = aVal;
+                            aLoopIdx = aIdx;
+                        }
+                        curByte = read8Fast(curAddr);
+                        hasCurByte = true;
+                        nibble = curByte & 0x0F;
+                        aTog = true;
+                    } else {
+                        if (__builtin_expect(!hasCurByte, 0)) {
+                            curByte = read8Fast(curAddr);
+                        }
+                        nibble = curByte >> 4;
+                        aTog = false;
+                        hasCurByte = false;
+                        curAddr++;
+                    }
+                    const int32_t step = adpcmTable[aIdx];
+                    int32_t diff = step >> 3;
+                    if (nibble & 1) diff += step >> 2;
+                    if (nibble & 2) diff += step >> 1;
+                    if (nibble & 4) diff += step;
+                    if (nibble & 8) {
+                        aVal -= diff;
+                        if (aVal < -0x7FFF) aVal = -0x7FFF;
+                    } else {
+                        aVal += diff;
+                        if (aVal >  0x7FFF) aVal =  0x7FFF;
+                    }
+                    int32_t idx = aIdx + indexTable[nibble & 0x7];
+                    if (idx <  0) idx =  0;
+                    if (idx > 88) idx = 88;
+                    aIdx = (int8_t)idx;
+
+                    if (__builtin_expect(curAddr >= endAddr, 0)) {
+                        if (isLoop) {
+                            curAddr = loopAddr;
+                            aVal = aLoopVal;
+                            aIdx = aLoopIdx;
+                            aTog = false;
+                            hasCurByte = false;
+                        } else {
+                            soundCnt[i] &= ~BIT(31);
+                            enabled     &= ~BIT(i);
+                            stopped = true;
+                            break;
+                        }
+                    }
+                } while (overflow);
+
+                if (stopped)
+                    break;
+
+                prodL = aVal * gainL;
+                prodR = aVal * gainR;
+                dataLeft  = (prodL + ((prodL >> 31) & roundBias)) >> panShift;
+                dataRight = (prodR + ((prodR >> 31) & roundBias)) >> panShift;
+            }
+
+            adpcmValue[i]     = aVal;
+            adpcmIndex[i]     = aIdx;
+            adpcmToggle[i]    = aTog;
+            adpcmLoopValue[i] = aLoopVal;
+            adpcmLoopIndex[i] = aLoopIdx;
+        } else if (format == 1) {
+            int32_t data = (int16_t)read16Fast(curAddr);
+            int32_t prodL = data * gainL;
+            int32_t prodR = data * gainR;
+            int32_t dataLeft  = (prodL + ((prodL >> 31) & roundBias)) >> panShift;
+            int32_t dataRight = (prodR + ((prodR >> 31) & roundBias)) >> panShift;
+
+            uint32_t s = 0;
+            while (s < count) {
+                const uint32_t run = ((0x10000u - (uint32_t)timer) + 511u) >> 9;
+                const uint32_t rem = count - s;
+                if (run > rem) {
+                    emitRun(s, count, dataLeft, dataRight);
+                    timer = (uint16_t)(timer + (rem << 9));
+                    break;
+                }
+                emitRun(s, s + run, dataLeft, dataRight);
+                s += run;
+                timer = (uint16_t)(timer + (run << 9));
+
+                bool overflow;
+                bool stopped = false;
+                do {
+                    timer += tmr;
+                    overflow = (timer < tmr);
+                    curAddr += 2;
+                    if (__builtin_expect(curAddr >= endAddr, 0)) {
+                        if (isLoop) {
+                            curAddr = loopAddr;
+                        } else {
+                            soundCnt[i] &= ~BIT(31);
+                            enabled     &= ~BIT(i);
+                            stopped = true;
+                            break;
+                        }
+                    }
+                } while (overflow);
+
+                if (stopped)
+                    break;
+
+                data = (int16_t)read16Fast(curAddr);
+                prodL = data * gainL;
+                prodR = data * gainR;
+                dataLeft  = (prodL + ((prodL >> 31) & roundBias)) >> panShift;
+                dataRight = (prodR + ((prodR >> 31) & roundBias)) >> panShift;
+            }
+        } else if (format == 0) {
+            int32_t data = (int8_t)read8Fast(curAddr) << 8;
+            int32_t prodL = data * gainL;
+            int32_t prodR = data * gainR;
+            int32_t dataLeft  = (prodL + ((prodL >> 31) & roundBias)) >> panShift;
+            int32_t dataRight = (prodR + ((prodR >> 31) & roundBias)) >> panShift;
+
+            uint32_t s = 0;
+            while (s < count) {
+                const uint32_t run = ((0x10000u - (uint32_t)timer) + 511u) >> 9;
+                const uint32_t rem = count - s;
+                if (run > rem) {
+                    emitRun(s, count, dataLeft, dataRight);
+                    timer = (uint16_t)(timer + (rem << 9));
+                    break;
+                }
+                emitRun(s, s + run, dataLeft, dataRight);
+                s += run;
+                timer = (uint16_t)(timer + (run << 9));
+
+                bool overflow;
+                bool stopped = false;
+                do {
+                    timer += tmr;
+                    overflow = (timer < tmr);
+                    curAddr += 1;
+                    if (__builtin_expect(curAddr >= endAddr, 0)) {
+                        if (isLoop) {
+                            curAddr = loopAddr;
+                        } else {
+                            soundCnt[i] &= ~BIT(31);
+                            enabled     &= ~BIT(i);
+                            stopped = true;
+                            break;
+                        }
+                    }
+                } while (overflow);
+
+                if (stopped)
+                    break;
+
+                data = (int8_t)read8Fast(curAddr) << 8;
+                prodL = data * gainL;
+                prodR = data * gainR;
+                dataLeft  = (prodL + ((prodL >> 31) & roundBias)) >> panShift;
+                dataRight = (prodR + ((prodR >> 31) & roundBias)) >> panShift;
+            }
+        } else {
+            // Format 3: PSG square (ch 8-13) or Noise (ch 14-15)
+            const bool isPsg = (i >= 8 && i <= 13);
+            const bool isNoise = (i >= 14);
+            const uint8_t duty = isPsg ? (uint8_t)(7 - ((cnt >> 24) & 0x7)) : 0u;
+            uint8_t dc = isPsg ? dutyCycles[i - 8] : 0u;
+            uint16_t nv = isNoise ? noiseValues[i - 14] : 0u;
+
+            const int32_t posL = (0x7FFF * gainL + ((0x7FFF * gainL >> 31) & roundBias)) >> panShift;
+            const int32_t posR = (0x7FFF * gainR + ((0x7FFF * gainR >> 31) & roundBias)) >> panShift;
+            const int32_t negL = (-0x7FFF * gainL + ((-0x7FFF * gainL >> 31) & roundBias)) >> panShift;
+            const int32_t negR = (-0x7FFF * gainR + ((-0x7FFF * gainR >> 31) & roundBias)) >> panShift;
+
+            auto curLevel = [&]() __attribute__((always_inline)) -> bool {
+                if (isPsg) return dc < duty;
+                if (isNoise) return (nv & BIT(15)) != 0;
+                return false;
+            };
+
+            bool neg = curLevel();
+            int32_t dataLeft  = (isPsg || isNoise) ? (neg ? negL : posL) : 0;
+            int32_t dataRight = (isPsg || isNoise) ? (neg ? negR : posR) : 0;
+
+            uint32_t s = 0;
+            while (s < count) {
+                const uint32_t run = ((0x10000u - (uint32_t)timer) + 511u) >> 9;
+                const uint32_t rem = count - s;
+                if (run > rem) {
+                    emitRun(s, count, dataLeft, dataRight);
+                    timer = (uint16_t)(timer + (rem << 9));
+                    break;
+                }
+                emitRun(s, s + run, dataLeft, dataRight);
+                s += run;
+                timer = (uint16_t)(timer + (run << 9));
+
+                bool overflow;
+                do {
+                    timer += tmr;
+                    overflow = (timer < tmr);
+                    if (isPsg) {
+                        dc = (dc + 1) & 7;
+                    } else if (isNoise) {
+                        uint16_t v = nv & ~BIT(15);
+                        if (v & 1)
+                            nv = (uint16_t)(BIT(15) | ((v >> 1) ^ 0x6000));
+                        else
+                            nv = v >> 1;
+                    }
+                } while (overflow);
+
+                if (isPsg || isNoise) {
+                    neg = curLevel();
+                    dataLeft  = neg ? negL : posL;
+                    dataRight = neg ? negR : posR;
+                }
+            }
+
+            if (isPsg) dutyCycles[i - 8] = dc;
+            else if (isNoise) noiseValues[i - 14] = nv;
+        }
+
+        soundTimers[i]  = timer;
+        soundCurrent[i] = curAddr;
+    }
+
+    if (withCapture) {
+        uint8_t **const writeMap7 = core->memory.writeMap7;
+        for (int c = 0; c < 2; ++c) {
+            const uint8_t capCnt = sndCapCnt[c];
+            if (!(capCnt & BIT(7))) continue;
+            const uint16_t capTmr = soundTmr[1 + (c << 1)];
+            const uint32_t capDad = sndCapDad[c];
+            const uint32_t capEnd = capDad + sndCapLen[c] * 4u;
+            const bool is8Bit = (capCnt & BIT(3)) != 0;
+            const bool oneShot = (capCnt & BIT(2)) != 0;
+            const int32_t *const srcMix = (c == 0) ? mixL : mixR;
+            uint16_t capTimer = sndCapTimers[c];
+            uint32_t capAddr = sndCapCurrent[c];
+            uint32_t cachedPageIdx = capAddr >> 12;
+            uint8_t *cachedPage = writeMap7[cachedPageIdx];
+
+            uint32_t s = 0;
+            bool stopped = false;
+            while (s < count) {
+                const uint32_t run = ((0x10000u - (uint32_t)capTimer) + 511u) >> 9;
+                const uint32_t rem = count - s;
+                if (run > rem) {
+                    capTimer = (uint16_t)(capTimer + (rem << 9));
+                    break;
+                }
+                const uint32_t hitSample = s + run - 1u;
+                s += run;
+                capTimer = (uint16_t)(capTimer + (run << 9));
+
+                int32_t sample = srcMix[hitSample];
+                if (sample >  0x7FFFFF) sample =  0x7FFFFF;
+                if (sample < -0x800000) sample = -0x800000;
+
+                bool overflow;
+                do {
+                    capTimer += capTmr;
+                    overflow = (capTimer < capTmr);
+                    const uint32_t pIdx = capAddr >> 12;
+                    if (__builtin_expect(pIdx != cachedPageIdx, 0)) {
+                        cachedPageIdx = pIdx;
+                        cachedPage = writeMap7[pIdx];
+                    }
+                    if (is8Bit) {
+                        const uint8_t v = (uint8_t)(sample >> 16);
+                        if (__builtin_expect(cachedPage != nullptr && (((uintptr_t)cachedPage & 1u) == 0u), 1))
+                            cachedPage[capAddr & 0xFFFu] = v;
+                        else
+                            core->memory.write<uint8_t>(1, capAddr, v);
+                        capAddr += 1u;
+                    } else {
+                        const uint16_t v = (uint16_t)(sample >> 8);
+                        if (__builtin_expect(cachedPage != nullptr && (((uintptr_t)cachedPage & 1u) == 0u), 1)) {
+                            uint8_t *p = cachedPage + (capAddr & 0xFFEu);
+#ifdef ENDIAN_BIG
+                            if (((uintptr_t)p & 1u) == 0u) {
+                                const uint16_t raw = __builtin_bswap16(v);
+                                __builtin_memcpy(p, &raw, 2);
+                            } else
+#endif
+                            {
+                                p[0] = (uint8_t)v;
+                                p[1] = (uint8_t)(v >> 8);
+                            }
+                        } else {
+                            core->memory.write<uint16_t>(1, capAddr, v);
+                        }
+                        capAddr += 2u;
+                    }
+                    if (__builtin_expect(capAddr >= capEnd, 0)) {
+                        if (oneShot) {
+                            sndCapCnt[c] &= ~BIT(7);
+                            stopped = true;
+                            break;
+                        } else {
+                            capAddr = capDad;
+                        }
+                    }
+                } while (overflow);
+                if (stopped) break;
+            }
+            sndCapTimers[c] = capTimer;
+            sndCapCurrent[c] = capAddr;
+        }
+    }
+
+    int masterVol = mainSoundCnt & 0x007F;
+    if (masterVol == 127) masterVol = 128;
+    const bool is16Bit = Settings::audio16Bit;
+    const int32_t bias = soundBias;
+    const int32_t bias16 = bias << 6;
+
+    uint32_t packedBuf[NDS_SPU_BATCH_SIZE];
+    if (outSelL == 0 && outSelR == 0) {
+        if (is16Bit) {
+            for (uint32_t s = 0; s < count; ++s) {
+                const int64_t mL = (int64_t)mixL[s] * masterVol;
+                const int64_t mR = (int64_t)mixR[s] * masterVol;
+                int32_t sampleLeft  = (int32_t)((mL + ((mL >> 63) & 127)) >> 15) + bias16;
+                int32_t sampleRight = (int32_t)((mR + ((mR >> 63) & 127)) >> 15) + bias16;
+                if (sampleLeft  < 0) sampleLeft  = 0; else if (sampleLeft  > 0xFFFF) sampleLeft  = 0xFFFF;
+                if (sampleRight < 0) sampleRight = 0; else if (sampleRight > 0xFFFF) sampleRight = 0xFFFF;
+                packedBuf[s] = ((uint32_t)(uint16_t)(int16_t)(sampleRight - 0x8000) << 16) |
+                               ((uint32_t)(uint16_t)(int16_t)(sampleLeft  - 0x8000) & 0xFFFFu);
+            }
+        } else {
+            for (uint32_t s = 0; s < count; ++s) {
+                const int64_t mL = (int64_t)mixL[s] * masterVol;
+                const int64_t mR = (int64_t)mixR[s] * masterVol;
+                int32_t sampleLeft  = ((int32_t)((mL + ((mL >> 63) & 127)) >> 15) >> 6) + bias;
+                int32_t sampleRight = ((int32_t)((mR + ((mR >> 63) & 127)) >> 15) >> 6) + bias;
+                if (sampleLeft  < 0) sampleLeft  = 0; else if (sampleLeft  > 0x3FF) sampleLeft  = 0x3FF;
+                if (sampleRight < 0) sampleRight = 0; else if (sampleRight > 0x3FF) sampleRight = 0x3FF;
+                packedBuf[s] = ((uint32_t)(uint16_t)(int16_t)((sampleRight - 0x200) << 6) << 16) |
+                               ((uint32_t)(uint16_t)(int16_t)((sampleLeft  - 0x200) << 6) & 0xFFFFu);
+            }
+        }
+    } else {
+        for (uint32_t s = 0; s < count; ++s) {
+            int32_t sampleLeft;
+            switch (outSelL) {
+                case 0:  sampleLeft = mixL[s];              break;
+                case 1:  sampleLeft = ch1L[s];              break;
+                case 2:  sampleLeft = ch3L[s];              break;
+                case 3:  sampleLeft = ch1L[s] + ch3L[s];    break;
+                default: sampleLeft = mixL[s];              break;
+            }
+            int32_t sampleRight;
+            switch (outSelR) {
+                case 0:  sampleRight = mixR[s];             break;
+                case 1:  sampleRight = ch1R[s];             break;
+                case 2:  sampleRight = ch3R[s];             break;
+                case 3:  sampleRight = ch1R[s] + ch3R[s];   break;
+                default: sampleRight = mixR[s];             break;
+            }
+
+            const int64_t mL = (int64_t)sampleLeft  * masterVol;
+            const int64_t mR = (int64_t)sampleRight * masterVol;
+            sampleLeft  = (int32_t)((mL + ((mL >> 63) & 127)) >> 15);
+            sampleRight = (int32_t)((mR + ((mR >> 63) & 127)) >> 15);
+
+            if (is16Bit) {
+                sampleLeft  = std::max(0, std::min<int32_t>(0xFFFF, sampleLeft  + bias16)) - 0x8000;
+                sampleRight = std::max(0, std::min<int32_t>(0xFFFF, sampleRight + bias16)) - 0x8000;
+            } else {
+                sampleLeft  = (std::max(0, std::min<int32_t>(0x3FF, (sampleLeft  >> 6) + bias)) - 0x200) << 6;
+                sampleRight = (std::max(0, std::min<int32_t>(0x3FF, (sampleRight >> 6) + bias)) - 0x200) << 6;
+            }
+
+            packedBuf[s] = ((uint32_t)(uint16_t)(int16_t)sampleRight << 16) |
+                           ((uint32_t)(uint16_t)(int16_t)sampleLeft  & 0xFFFFu);
+        }
+    }
+
+    pushSamplesBatch(packedBuf, count);
+}
+
+void Spu::mixNdsSamplesWithCapture(uint32_t count) {
+    // Check whether either active capture unit's write range in this batch can
+    // overlap any active playback channel's read range. When disjoint (the common
+    // reverb/delay-line case), run the fast channel-outer mixer + batched capture.
+    bool canBatch = true;
+    struct Range { uint32_t a0, a1, b0, b1; };
+    Range capRanges[2];
+    int capRangeCount = 0;
+    for (int c = 0; c < 2; ++c) {
+        if (!(sndCapCnt[c] & BIT(7))) continue;
+        const uint32_t capDad = sndCapDad[c];
+        const uint32_t capLenBytes = sndCapLen[c] * 4u;
+        const uint32_t capEnd = capDad + capLenBytes;
+        const uint32_t capCur = sndCapCurrent[c];
+        if (capLenBytes == 0 || capCur < capDad || capCur >= capEnd) {
+            canBatch = false;
+            break;
+        }
+        const uint32_t capStep = 0x10000u - (uint32_t)soundTmr[1 + (c << 1)];
+        const uint32_t capTicks = (uint32_t)sndCapTimers[c] + count * 512u;
+        const uint32_t capWrites = (capTicks < 0x10000u) ? 0u : (1u + (capTicks - 0x10000u) / capStep);
+        const uint32_t capBytes = capWrites << ((sndCapCnt[c] & BIT(3)) ? 0u : 1u);
+        if (capBytes == 0) continue;
+        if (capBytes >= capLenBytes) {
+            canBatch = false;
+            break;
+        }
+        Range r;
+        r.a0 = capCur;
+        if (capCur + capBytes <= capEnd) {
+            r.a1 = capCur + capBytes;
+            r.b0 = r.b1 = 0;
+        } else {
+            r.a1 = capEnd;
+            if (sndCapCnt[c] & BIT(2)) {
+                r.b0 = r.b1 = 0;
+            } else {
+                r.b0 = capDad;
+                r.b1 = capDad + (capCur + capBytes - capEnd);
+            }
+        }
+        capRanges[capRangeCount++] = r;
+    }
+
+    if (canBatch && capRangeCount > 0) {
+        auto overlaps = [](uint32_t x0, uint32_t x1, uint32_t y0, uint32_t y1) -> bool {
+            return (x0 < y1) && (y0 < x1);
+        };
+        for (uint32_t mask = enabled; mask && canBatch; mask &= mask - 1) {
+            const int i = __builtin_ctz(mask);
+            const uint32_t cnt = soundCnt[i];
+            const uint8_t format = (cnt >> 29) & 0x3;
+            if (format == 3) continue;
+            const uint32_t chCur = soundCurrent[i];
+            const uint32_t chLoop = soundSad[i] + soundPnt[i] * 4u;
+            const uint32_t chEnd = chLoop + soundLen[i] * 4u;
+            const uint32_t chStep = 0x10000u - (uint32_t)soundTmr[i];
+            const uint32_t chTicks = (uint32_t)soundTimers[i] + count * 512u;
+            const uint32_t chSteps = (chTicks < 0x10000u) ? 0u : (1u + (chTicks - 0x10000u) / chStep);
+            const uint32_t chBytes = (format == 1) ? (chSteps * 2u + 2u) : (format == 0 ? (chSteps + 1u) : ((chSteps >> 1) + 2u));
+            const uint32_t chA0 = chCur;
+            const uint32_t chA1 = (chCur + chBytes <= chEnd || chEnd <= chCur) ? (chCur + chBytes) : chEnd;
+            const bool chWrap = (((cnt >> 27) & 0x3) == 1) && (chEnd > chCur) && (chCur + chBytes > chEnd);
+            const uint32_t chB0 = chLoop;
+            const uint32_t chB1 = chWrap ? (chLoop + (chCur + chBytes - chEnd)) : chLoop;
+            for (int r = 0; r < capRangeCount; ++r) {
+                const Range &cr = capRanges[r];
+                if (overlaps(chA0, chA1, cr.a0, cr.a1) ||
+                    (cr.b1 > cr.b0 && overlaps(chA0, chA1, cr.b0, cr.b1)) ||
+                    (chWrap && (overlaps(chB0, chB1, cr.a0, cr.a1) ||
+                                (cr.b1 > cr.b0 && overlaps(chB0, chB1, cr.b0, cr.b1))))) {
+                    canBatch = false;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (canBatch) {
+        mixNdsSamplesCore(count, true);
         return;
     }
 
-    spuSilentBatch = 1;
-    core->schedule(NDS_SPU_SAMPLE, 512 * 2);
+    uint32_t packedBuf[NDS_SPU_BATCH_SIZE];
 
-    if (!Settings::emulateAudio)
-        return pushSample(0, 0);
+    for (uint32_t s = 0; s < count; ++s) {
+        int32_t mixerLeft  = 0, mixerRight = 0;
+        int32_t channelsLeft[2]  = {};
+        int32_t channelsRight[2] = {};
 
-    int64_t mixerLeft  = 0, mixerRight = 0;
-    int64_t channelsLeft[2]  = {};
-    int64_t channelsRight[2] = {};
-
-    // ---- Per-channel mixing ----
-    for (int i = 0; enabled >> i; i++) {
-        if (!(enabled & BIT(i))) continue;
-
-        uint8_t format = (soundCnt[i] >> 29) & 0x3;
-        int64_t data   = 0;
-
-        // Read current sample for this channel.
-        switch (format) {
-            case 0:  // 8-bit PCM
-                data = (int8_t)core->memory.read<uint8_t>(1, soundCurrent[i]) << 8;
-                break;
-            case 1:  // 16-bit PCM
-                data = (int16_t)core->memory.read<uint16_t>(1, soundCurrent[i]);
-                break;
-            case 2:  // IMA-ADPCM (current decoded value updated below)
-                data = adpcmValue[i];
-                break;
-            case 3:  // PSG duty / noise (no memory read needed)
-                if (i >= 8 && i <= 13) {
-                    uint8_t duty = 7 - ((soundCnt[i] & 0x07000000) >> 24);
-                    data = (dutyCycles[i - 8] < duty) ? -0x7FFF : 0x7FFF;
-                } else if (i >= 14) {
-                    data = (noiseValues[i - 14] & BIT(15)) ? -0x7FFF : 0x7FFF;
-                }
-                break;
-        }
-
-        // Advance the channel timer; each overflow fetches the next data unit.
-        soundTimers[i] += 512;
-        bool overflow   = (soundTimers[i] < 512);   // wrapped past 0xFFFF
-
-        while (overflow) {
-            soundTimers[i] += soundTmr[i];
-            overflow         = (soundTimers[i] < soundTmr[i]);
+        for (uint32_t mask = enabled; mask; mask &= mask - 1) {
+            const int i = __builtin_ctz(mask);
+            const uint32_t cnt = soundCnt[i];
+            const uint8_t format = (cnt >> 29) & 0x3;
+            int32_t data = 0;
 
             switch (format) {
-                case 0:  // 8-bit: advance by 1 byte
-                    soundCurrent[i] += 1;
-                    break;
-
-                case 1:  // 16-bit: advance by 2 bytes
-                    soundCurrent[i] += 2;
-                    break;
-
-                case 2: {  // ADPCM: decode next nibble
-                    // Save loop-point state at the loop address boundary.
-                    if (soundCurrent[i] == soundSad[i] + soundPnt[i] * 4 &&
-                        !adpcmToggle[i])
-                    {
-                        adpcmLoopValue[i] = adpcmValue[i];
-                        adpcmLoopIndex[i] = adpcmIndex[i];
-                    }
-
-                    uint8_t byte = core->memory.read<uint8_t>(1, soundCurrent[i]);
-                    uint8_t nibble = adpcmToggle[i]
-                                     ? ((byte & 0xF0) >> 4)
-                                     : ( byte & 0x0F);
-
-                    // IMA step.
-                    int32_t step = adpcmTable[adpcmIndex[i]];
-                    int32_t diff = step / 8;
-                    if (nibble & BIT(0)) diff += step / 4;
-                    if (nibble & BIT(1)) diff += step / 2;
-                    if (nibble & BIT(2)) diff += step;
-
-                    if (nibble & BIT(3)) {
-                        adpcmValue[i] -= diff;
-                        if (adpcmValue[i] < -0x7FFF) adpcmValue[i] = -0x7FFF;
-                    } else {
-                        adpcmValue[i] += diff;
-                        if (adpcmValue[i] >  0x7FFF) adpcmValue[i] =  0x7FFF;
-                    }
-
-                    adpcmIndex[i] += indexTable[nibble & 0x7];
-                    if (adpcmIndex[i] <  0) adpcmIndex[i] =  0;
-                    if (adpcmIndex[i] > 88) adpcmIndex[i] = 88;
-
-                    adpcmToggle[i] = !adpcmToggle[i];
-                    if (!adpcmToggle[i]) soundCurrent[i]++;   // consumed both nibbles
-                    break;
-                }
-
-                case 3:  // PSG: step the generator
+                case 0: data = (int8_t)spuRead8(core, soundCurrent[i]) << 8; break;
+                case 1: data = (int16_t)spuRead16(core, soundCurrent[i]); break;
+                case 2: data = adpcmValue[i]; break;
+                case 3:
                     if (i >= 8 && i <= 13) {
-                        dutyCycles[i - 8] = (dutyCycles[i - 8] + 1) % 8;
+                        uint8_t duty = 7 - ((cnt >> 24) & 0x7);
+                        data = (dutyCycles[i - 8] < duty) ? -0x7FFF : 0x7FFF;
                     } else if (i >= 14) {
-                        noiseValues[i - 14] &= ~BIT(15);
-                        if (noiseValues[i - 14] & BIT(0))
-                            noiseValues[i - 14] = (uint16_t)(
-                                BIT(15) | ((noiseValues[i - 14] >> 1) ^ 0x6000));
-                        else
-                            noiseValues[i - 14] >>= 1;
+                        data = (noiseValues[i - 14] & BIT(15)) ? -0x7FFF : 0x7FFF;
                     }
                     break;
             }
 
-            // End-of-data check (not applicable to PSG channels).
-            if (format != 3 &&
-                soundCurrent[i] >= soundSad[i] + (soundPnt[i] + soundLen[i]) * 4)
-            {
-                uint8_t repeat = (soundCnt[i] & 0x18000000) >> 27;
-                if (repeat == 1) {
-                    // Loop: jump back to loop-start address.
-                    soundCurrent[i] = soundSad[i] + soundPnt[i] * 4;
-                    if (format == 2) {
-                        adpcmValue[i]  = adpcmLoopValue[i];
-                        adpcmIndex[i]  = adpcmLoopIndex[i];
-                        adpcmToggle[i] = false;
+            soundTimers[i] += 512;
+            bool overflow = (soundTimers[i] < 512);
+            if (overflow) {
+                const uint16_t tmr = soundTmr[i];
+                const uint32_t loopAddr = soundSad[i] + soundPnt[i] * 4u;
+                const uint32_t endAddr  = loopAddr + soundLen[i] * 4u;
+                do {
+                    soundTimers[i] += tmr;
+                    overflow = (soundTimers[i] < tmr);
+                    switch (format) {
+                        case 0: soundCurrent[i] += 1; break;
+                        case 1: soundCurrent[i] += 2; break;
+                        case 2: {
+                            if (soundCurrent[i] == loopAddr && !adpcmToggle[i]) {
+                                adpcmLoopValue[i] = adpcmValue[i];
+                                adpcmLoopIndex[i] = adpcmIndex[i];
+                            }
+                            uint8_t byte = spuRead8(core, soundCurrent[i]);
+                            uint8_t nibble = adpcmToggle[i] ? (byte >> 4) : (byte & 0x0F);
+                            int32_t step = adpcmTable[adpcmIndex[i]];
+                            int32_t diff = step >> 3;
+                            if (nibble & 1) diff += step >> 2;
+                            if (nibble & 2) diff += step >> 1;
+                            if (nibble & 4) diff += step;
+                            int32_t val = adpcmValue[i];
+                            if (nibble & 8) {
+                                val -= diff;
+                                if (val < -0x7FFF) val = -0x7FFF;
+                            } else {
+                                val += diff;
+                                if (val >  0x7FFF) val =  0x7FFF;
+                            }
+                            adpcmValue[i] = val;
+                            int32_t idx = adpcmIndex[i] + indexTable[nibble & 0x7];
+                            if (idx <  0) idx =  0;
+                            if (idx > 88) idx = 88;
+                            adpcmIndex[i] = (int8_t)idx;
+                            adpcmToggle[i] = !adpcmToggle[i];
+                            if (!adpcmToggle[i]) soundCurrent[i]++;
+                            break;
+                        }
+                        case 3:
+                            if (i >= 8 && i <= 13) {
+                                dutyCycles[i - 8] = (dutyCycles[i - 8] + 1) & 7;
+                            } else if (i >= 14) {
+                                uint16_t nv = noiseValues[i - 14] & ~BIT(15);
+                                if (nv & 1)
+                                    noiseValues[i - 14] = (uint16_t)(BIT(15) | ((nv >> 1) ^ 0x6000));
+                                else
+                                    noiseValues[i - 14] = nv >> 1;
+                            }
+                            break;
                     }
+                    if (format != 3 && soundCurrent[i] >= endAddr) {
+                        if (((cnt >> 27) & 0x3) == 1) {
+                            soundCurrent[i] = loopAddr;
+                            if (format == 2) {
+                                adpcmValue[i]  = adpcmLoopValue[i];
+                                adpcmIndex[i]  = adpcmLoopIndex[i];
+                                adpcmToggle[i] = false;
+                            }
+                        } else {
+                            soundCnt[i] &= ~BIT(31);
+                            enabled     &= ~BIT(i);
+                            break;
+                        }
+                    }
+                } while (overflow);
+            }
+
+            int divShift = (cnt >> 8) & 0x3;
+            if (divShift == 3) divShift = 4;
+            const int k = 4 - divShift;
+            const int32_t roundBias = 127 >> k;
+            const int panShift = 6 + divShift;
+
+            int mulFactor = cnt & 0x7F;
+            if (mulFactor == 127) mulFactor = 128;
+            const int32_t scaled = data * mulFactor;
+
+            int pan = (cnt >> 16) & 0x7F;
+            if (pan == 127) pan = 128;
+            const int32_t prodL = scaled * (128 - pan);
+            const int32_t prodR = scaled * pan;
+            const int32_t dataLeft  = (prodL + ((prodL >> 31) & roundBias)) >> panShift;
+            const int32_t dataRight = (prodR + ((prodR >> 31) & roundBias)) >> panShift;
+
+            if (i == 1 || i == 3) {
+                channelsLeft[i >> 1]  = dataLeft;
+                channelsRight[i >> 1] = dataRight;
+                if (mainSoundCnt & BIT(12 + (i >> 1)))
+                    continue;
+            }
+            mixerLeft  += dataLeft;
+            mixerRight += dataRight;
+        }
+
+        for (int i = 0; i < 2; i++) {
+            if (!(sndCapCnt[i] & BIT(7))) continue;
+            sndCapTimers[i] += 512;
+            bool overflow = (sndCapTimers[i] < 512);
+            while (overflow) {
+                sndCapTimers[i] += soundTmr[1 + (i << 1)];
+                overflow = (sndCapTimers[i] < soundTmr[1 + (i << 1)]);
+                int32_t sample = (i == 0) ? mixerLeft : mixerRight;
+                if (sample >  0x7FFFFF) sample =  0x7FFFFF;
+                if (sample < -0x800000) sample = -0x800000;
+                if (sndCapCnt[i] & BIT(3)) {
+                    core->memory.write<uint8_t>(1, sndCapCurrent[i], (uint8_t)(sample >> 16));
+                    sndCapCurrent[i] += 1;
                 } else {
-                    // One-shot: disable this channel.
-                    soundCnt[i] &= ~BIT(31);
-                    enabled     &= ~BIT(i);
-                    break;
+                    core->memory.write<uint16_t>(1, sndCapCurrent[i], (uint16_t)(sample >> 8));
+                    sndCapCurrent[i] += 2;
+                }
+                if (sndCapCurrent[i] >= sndCapDad[i] + sndCapLen[i] * 4) {
+                    if (sndCapCnt[i] & BIT(2)) {
+                        sndCapCnt[i] &= ~BIT(7);
+                        break;
+                    } else {
+                        sndCapCurrent[i] = sndCapDad[i];
+                    }
                 }
             }
         }
 
-        // Apply volume divider (bits 9-8 of soundCnt).
-        int divShift = (soundCnt[i] & 0x00000300) >> 8;
-        if (divShift == 3) divShift++;          // value 3 → shift by 4
-        data <<= (4 - divShift);
-
-        // Apply per-channel volume multiplier (bits 6-0 of soundCnt).
-        int mulFactor = soundCnt[i] & 0x0000007F;
-        if (mulFactor == 127) mulFactor++;      // 127 → 128 (full volume)
-        data = (data << 7) * mulFactor / 128;
-
-        // Apply panning (bits 22-16 of soundCnt).
-        int pan = (soundCnt[i] & 0x007F0000) >> 16;
-        if (pan == 127) pan++;                  // 127 → 128 (full right)
-        int64_t dataLeft  = (data * (128 - pan) / 128) >> 3;
-        int64_t dataRight = (data *          pan / 128) >> 3;
-
-        // Channels 1 and 3 feed the capture units and can be excluded from
-        // the main mixer if the capture-add bit is clear.
-        if (i == 1 || i == 3) {
-            channelsLeft[i >> 1]  = dataLeft;
-            channelsRight[i >> 1] = dataRight;
-            if (mainSoundCnt & BIT(12 + (i >> 1)))
-                continue;   // capture-add: don't also add to main mixer
+        int32_t sampleLeft;
+        switch ((mainSoundCnt & 0x0300) >> 8) {
+            case 0:  sampleLeft = mixerLeft;                         break;
+            case 1:  sampleLeft = channelsLeft[0];                   break;
+            case 2:  sampleLeft = channelsLeft[1];                   break;
+            case 3:  sampleLeft = channelsLeft[0] + channelsLeft[1]; break;
+            default: sampleLeft = mixerLeft;                         break;
+        }
+        int32_t sampleRight;
+        switch ((mainSoundCnt & 0x0C00) >> 10) {
+            case 0:  sampleRight = mixerRight;                          break;
+            case 1:  sampleRight = channelsRight[0];                    break;
+            case 2:  sampleRight = channelsRight[1];                    break;
+            case 3:  sampleRight = channelsRight[0] + channelsRight[1]; break;
+            default: sampleRight = mixerRight;                          break;
         }
 
-        mixerLeft  += dataLeft;
-        mixerRight += dataRight;
+        int masterVol = mainSoundCnt & 0x007F;
+        if (masterVol == 127) masterVol = 128;
+        const int64_t mL = (int64_t)sampleLeft  * masterVol;
+        const int64_t mR = (int64_t)sampleRight * masterVol;
+        sampleLeft  = (int32_t)((mL + ((mL >> 63) & 127)) >> 15);
+        sampleRight = (int32_t)((mR + ((mR >> 63) & 127)) >> 15);
+
+        if (Settings::audio16Bit) {
+            sampleLeft  = std::max(0, std::min<int32_t>(0xFFFF, sampleLeft  + (soundBias << 6))) - 0x8000;
+            sampleRight = std::max(0, std::min<int32_t>(0xFFFF, sampleRight + (soundBias << 6))) - 0x8000;
+        } else {
+            sampleLeft  = (std::max(0, std::min<int32_t>(0x3FF, (sampleLeft  >> 6) + soundBias)) - 0x200) << 6;
+            sampleRight = (std::max(0, std::min<int32_t>(0x3FF, (sampleRight >> 6) + soundBias)) - 0x200) << 6;
+        }
+
+        packedBuf[s] = ((uint32_t)(uint16_t)(int16_t)sampleRight << 16) |
+                       ((uint32_t)(uint16_t)(int16_t)sampleLeft  & 0xFFFFu);
     }
 
-    // ---- Capture units ----
-    for (int i = 0; i < 2; i++) {
-        if (!(sndCapCnt[i] & BIT(7))) continue;
+    pushSamplesBatch(packedBuf, count);
+}
 
-        sndCapTimers[i] += 512;
-        bool overflow    = (sndCapTimers[i] < 512);
+void Spu::runSample() {
+    const uint32_t toMix = ndsBatchCount;
+    const uint32_t now = core->globalCycles;
 
-        while (overflow) {
-            sndCapTimers[i] += soundTmr[1 + (i << 1)];
-            overflow          = (sndCapTimers[i] < soundTmr[1 + (i << 1)]);
-
-            int64_t sample = (i == 0) ? mixerLeft : mixerRight;
-            if (sample >  0x7FFFFF) sample =  0x7FFFFF;
-            if (sample < -0x800000) sample = -0x800000;
-
-            if (sndCapCnt[i] & BIT(3)) {
-                // 8-bit capture.
-                core->memory.write<uint8_t>(1, sndCapCurrent[i],
-                                            (uint8_t)(sample >> 16));
-                sndCapCurrent[i] += 1;
-            } else {
-                // 16-bit capture.
-                core->memory.write<uint16_t>(1, sndCapCurrent[i],
-                                             (uint16_t)(sample >> 8));
-                sndCapCurrent[i] += 2;
+    if (toMix > 0) {
+        if (!Settings::emulateAudio || (!enabled && !(sndCapCnt[0] & BIT(7)) && !(sndCapCnt[1] & BIT(7)))) {
+            if (Settings::emulateAudio) {
+                int16_t dc = Settings::audio16Bit
+                    ? (int16_t)(std::max(0, std::min<int32_t>(0xFFFF, soundBias << 6)) - 0x8000)
+                    : (int16_t)((std::max(0, std::min<int32_t>(0x3FF, soundBias)) - 0x200) << 6);
+                uint32_t packed = ((uint32_t)(uint16_t)dc << 16) | ((uint32_t)(uint16_t)dc & 0xFFFFu);
+                uint32_t buf[NDS_SPU_BATCH_SIZE];
+                for (uint32_t k = 0; k < toMix; ++k) buf[k] = packed;
+                pushSamplesBatch(buf, toMix);
             }
-
-            if (sndCapCurrent[i] >= sndCapDad[i] + sndCapLen[i] * 4) {
-                if (sndCapCnt[i] & BIT(2)) {
-                    // One-shot: stop.
-                    sndCapCnt[i] &= ~BIT(7);
-                    break;
-                } else {
-                    // Loop: wrap to start.
-                    sndCapCurrent[i] = sndCapDad[i];
-                }
-            }
+        } else if ((sndCapCnt[0] | sndCapCnt[1]) & BIT(7)) {
+            mixNdsSamplesWithCapture(toMix);
+        } else {
+            mixNdsSamples(toMix);
         }
     }
 
-    // ---- Final output selection (mainSoundCnt bits 11-8) ----
-    int64_t sampleLeft;
-    switch ((mainSoundCnt & 0x0300) >> 8) {
-        case 0:  sampleLeft = mixerLeft;                            break;
-        case 1:  sampleLeft = channelsLeft[0];                      break;
-        case 2:  sampleLeft = channelsLeft[1];                      break;
-        case 3:  sampleLeft = channelsLeft[0] + channelsLeft[1];    break;
-        default: sampleLeft = mixerLeft;                            break;
-    }
-
-    int64_t sampleRight;
-    switch ((mainSoundCnt & 0x0C00) >> 10) {
-        case 0:  sampleRight = mixerRight;                           break;
-        case 1:  sampleRight = channelsRight[0];                     break;
-        case 2:  sampleRight = channelsRight[1];                     break;
-        case 3:  sampleRight = channelsRight[0] + channelsRight[1];  break;
-        default: sampleRight = mixerRight;                           break;
-    }
-
-    // ---- Master volume ----
-    int masterVol = mainSoundCnt & 0x007F;
-    if (masterVol == 127) masterVol++;
-    sampleLeft  = (sampleLeft  * masterVol / 128) >> 8;
-    sampleRight = (sampleRight * masterVol / 128) >> 8;
-
-    // ---- Bias and clamp ----
-    if (Settings::audio16Bit) {
-        sampleLeft  = std::max(0, std::min<int32_t>(0xFFFF,
-                        (int32_t)sampleLeft  + (soundBias << 6))) - 0x8000;
-        sampleRight = std::max(0, std::min<int32_t>(0xFFFF,
-                        (int32_t)sampleRight + (soundBias << 6))) - 0x8000;
-    } else {
-        sampleLeft  = (std::max(0, std::min<int32_t>(0x3FF,
-                        (int32_t)(sampleLeft  >> 6) + soundBias)) - 0x200) << 6;
-        sampleRight = (std::max(0, std::min<int32_t>(0x3FF,
-                        (int32_t)(sampleRight >> 6) + soundBias)) - 0x200) << 6;
-    }
-
-    pushSample((int16_t)sampleLeft, (int16_t)sampleRight);
+    const uint32_t nextBatch = NDS_SPU_BATCH_SIZE;
+    ndsBatchStartCycle = now;
+    ndsBatchCount      = nextBatch;
+    core->schedule(NDS_SPU_SAMPLE, nextBatch * 1024u);
 }
 
 // ---------------------------------------------------------------------------
@@ -864,7 +1539,6 @@ void Spu::startChannel(int channel) {
     }
 
     enabled |= BIT(channel);
-    wakeSpuSchedule();
 }
 
 // ---------------------------------------------------------------------------
@@ -1008,6 +1682,7 @@ void Spu::writeGbaFifoB(uint32_t mask, uint32_t value) {
 // NDS register writers
 // ---------------------------------------------------------------------------
 void Spu::writeSoundCnt(int channel, uint32_t mask, uint32_t value) {
+    syncNdsSpu();
     bool enable = !(soundCnt[channel] & BIT(31)) && (value & mask & BIT(31));
 
     mask &= 0xFF7F837F;
@@ -1025,6 +1700,7 @@ void Spu::writeSoundCnt(int channel, uint32_t mask, uint32_t value) {
 }
 
 void Spu::writeSoundSad(int channel, uint32_t mask, uint32_t value) {
+    syncNdsSpu();
     mask &= 0x07FFFFFC;
     soundSad[channel] = (soundSad[channel] & ~mask) | (value & mask);
 
@@ -1042,19 +1718,23 @@ void Spu::writeSoundSad(int channel, uint32_t mask, uint32_t value) {
 }
 
 void Spu::writeSoundTmr(int channel, uint16_t mask, uint16_t value) {
+    syncNdsSpu();
     soundTmr[channel] = (soundTmr[channel] & ~mask) | (value & mask);
 }
 
 void Spu::writeSoundPnt(int channel, uint16_t mask, uint16_t value) {
+    syncNdsSpu();
     soundPnt[channel] = (soundPnt[channel] & ~mask) | (value & mask);
 }
 
 void Spu::writeSoundLen(int channel, uint32_t mask, uint32_t value) {
+    syncNdsSpu();
     mask &= 0x003FFFFF;
     soundLen[channel] = (soundLen[channel] & ~mask) | (value & mask);
 }
 
 void Spu::writeMainSoundCnt(uint16_t mask, uint16_t value) {
+    syncNdsSpu();
     bool enable = !(mainSoundCnt & BIT(15)) && (value & BIT(15));
     mask &= 0xBF7F;
     mainSoundCnt = (mainSoundCnt & ~mask) | (value & mask);
@@ -1075,23 +1755,25 @@ void Spu::writeMainSoundCnt(uint16_t mask, uint16_t value) {
 }
 
 void Spu::writeSoundBias(uint16_t mask, uint16_t value) {
+    syncNdsSpu();
     mask &= 0x03FF;
     soundBias = (soundBias & ~mask) | (value & mask);
 }
 
 void Spu::writeSndCapCnt(int channel, uint8_t value) {
+    syncNdsSpu();
     if (!(sndCapCnt[channel] & BIT(7)) && (value & BIT(7))) {
         // Starting capture: reset the capture address and timer.
         sndCapCurrent[channel] = sndCapDad[channel];
         sndCapTimers[channel]  = soundTmr[1 + (channel << 1)];
         sndCapCnt[channel] = value & 0x8F;
-        wakeSpuSchedule();
         return;
     }
     sndCapCnt[channel] = value & 0x8F;
 }
 
 void Spu::writeSndCapDad(int channel, uint32_t mask, uint32_t value) {
+    syncNdsSpu();
     mask &= 0x07FFFFFC;
     sndCapDad[channel] = (sndCapDad[channel] & ~mask) | (value & mask);
     // Reset current pointer whenever the base address changes.
@@ -1100,6 +1782,7 @@ void Spu::writeSndCapDad(int channel, uint32_t mask, uint32_t value) {
 }
 
 void Spu::writeSndCapLen(int channel, uint16_t mask, uint16_t value) {
+    syncNdsSpu();
     sndCapLen[channel] = (sndCapLen[channel] & ~mask) | (value & mask);
 }
 

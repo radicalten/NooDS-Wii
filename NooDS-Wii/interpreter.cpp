@@ -80,7 +80,7 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
         instrPC = r15 - 2u;
         step = 2u;
         wantFlags = (currentEpoch << 2) | 3u;
-        bIdx = ((instrPC >> 1) ^ (instrPC >> 11)) & (BLOCK_TABLE_SIZE - 1);
+        bIdx = ((instrPC >> 1) ^ (instrPC >> 17)) & (BLOCK_TABLE_SIZE - 1);
     } else {
         if (__builtin_expect(((r15 + 4u) & 0xFFCu) == 0u, 0)) { DISPATCH_STAT(++g_fdWhy[arm7?1:0][FD_WRAP]); return 0; }
         const uint8_t cond = Interpreter::condition[((op0 >> 24) & 0xF0u) | (cpsr >> 28)];
@@ -97,6 +97,8 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
                         if (page != core->cp15.execOkPage) {
                             if (!(core->cp15.getPagePerm(page) & 0x04)) return 0;
                             core->cp15.execOkPage = page;
+                            core->cp15.execOkPriv = 1u;
+                            core->cp15.execOkPrivPage = page;
                         }
                     } else {
                         // False condition: no data access or other guest state
@@ -119,17 +121,23 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
         instrPC = r15 - 4u;
         step = 4u;
         wantFlags = (currentEpoch << 2) | 1u;
-        bIdx = ((instrPC >> 2) ^ (instrPC >> 11)) & (BLOCK_TABLE_SIZE - 1);
+        bIdx = ((instrPC >> 2) ^ (instrPC >> 17)) & (BLOCK_TABLE_SIZE - 1);
     }
     if (__builtin_expect(pd == nullptr, 0)) return 0;
 
-    const BlockEntry *ep = &(arm7 ? blockTable[1] : arm9Table)[bIdx];
-    if (__builtin_expect(ep->pc != instrPC || ep->opcode0 != op0 || ep->opcode1 != cpu->pipeline[1] ||
-                         ep->epochAndFlags != wantFlags, 0)) {
-        // v1.113: a block whose slot was taken lives in the alternate slot.
-        ep += (ptrdiff_t)(bIdx ^ BLOCK_ALT_XOR) - (ptrdiff_t)bIdx;
-        if (ep->pc != instrPC || ep->opcode0 != op0 || ep->opcode1 != cpu->pipeline[1] ||
-            ep->epochAndFlags != wantFlags) {
+    const BlockEntry *const table = arm7 ? blockTable[1] : arm9Table;
+    const auto isBlock = [&](const BlockEntry *e) {
+        return e->pc == instrPC && e->opcode0 == op0 && e->opcode1 == cpu->pipeline[1] &&
+               e->epochAndFlags == wantFlags;
+    };
+    const BlockEntry *ep = &table[bIdx];
+    if (__builtin_expect(!isBlock(ep), 0)) {
+        // v1.113: a block whose slot was taken lives in one of the alternate slots.
+        const size_t ways = spillFlag(table, bIdx) ? BLOCK_WAYS : 2;
+        size_t way = 1;
+        do ep = &table[bIdx ^ BLOCK_WAY_XOR[way]];
+        while (!isBlock(ep) && ++way < ways);
+        if (way == ways) {
 #if NOODS_JIT_DISPATCH_STATS
             { const unsigned ci = arm7?1:0;
               ++g_fdWhy[ci][FD_MISS];
@@ -175,6 +183,7 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
                 }
                 core->cp15.execOkPage = page;
                 core->cp15.execOkPriv = priv ? 1u : 0u;
+                core->cp15.execOkPrivPage = (priv && core->cp15.mpuFastPriv) ? page : 0xFFFFFFFFu;
             }
         }
 #elif NOODS_MPU_PURE_JIT
@@ -191,8 +200,16 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
                 !(pagePerm & (priv ? 0x04u : 0x20u))) {
                 MPU_PATH_STAT(++g_mpuPureJitStats[3]); return 0;
             }
-        } else
-#endif
+        } else {
+            if ((cpsr & 0x1Fu) == 0x10u) return 0;
+            const uint32_t page = instrPC >> 12;
+            if (__builtin_expect(page != core->cp15.execOkPage, 0)) {
+                if (!core->cp15.mpuFastPriv || !(core->cp15.getPagePerm(page) & 0x04))
+                    return 0;
+                core->cp15.execOkPage = page;
+            }
+        }
+#else
         {
             if ((cpsr & 0x1Fu) == 0x10u) return 0;
             const uint32_t page = instrPC >> 12;
@@ -202,21 +219,27 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
                 core->cp15.execOkPage = page;
             }
         }
+#endif
     }
 
-    // Same budget rule as tryExecuteBlock: the whole block must end before the next event.
+    // Same budget rule as tryExecuteBlock and linked blocks: stop at linkLimit (sliceEnd) when active.
     const uint32_t pref = e.prefixCycles;
-    if (__builtin_expect(core->globalCycles + ((pref & 0xFFu) << shift) >= core->events.frontCycles, 0)) {
+    const uint32_t basePref = pref & 0xFFu;
+    const uint32_t limit = (!core->gbaMode && linkLimit) ? linkLimit : core->events.frontCycles;
+    if (__builtin_expect(core->globalCycles + (basePref << shift) >= limit, 0)) {
 #if NOODS_STEP_BLOCK
-        // v1.117: the block does not fit before the next event, so the slow path would look
+        // v1.117: the block does not fit before the next event/slice, so the slow path would look
         // the block up again, reject it for the same reason and interpret this one
         // instruction. Do that directly (Thumb on the ARM9 only).
         // v1.118: also for the ARM7 of a DS game (not in GBA mode, which has its own timing).
         if ((cpsr & 0x20u) && (!arm7 || !core->gbaMode)) {
             cpu->registersUsr[15] = r15 + 2u;
             cpu->pcData = pd + 2;
-            noFitNext[arm7 ? 1 : 0] = instrPC + 2u; // v1.123
-            noFitEv[arm7 ? 1 : 0] = core->events.frontCycles;
+            const uint32_t cnt = e.instrCount & 0xFFu;
+            noFitNext[arm7 ? 1 : 0] = instrPC + 2u;
+            noFitEv[arm7 ? 1 : 0] = limit;
+            noFitStart[arm7 ? 1 : 0] = instrPC + 2u;
+            noFitLen[arm7 ? 1 : 0] = (cnt > 1u ? (cnt - 1u) : 1u) * 2u;
             DISPATCH_STAT(++g_fdWhy[arm7?1:0][FD_STEP]);
             return stepThumb(cpu, op0);
         }
@@ -224,14 +247,17 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
 #if NOODS_ARM_NOFIT_STEP
         // The ARM condition, mapped fetch and privileged MPU gate above have
         // already succeeded. The slow path would reject this same block at
-        // the same event budget and run exactly one interpreter instruction.
+        // the same event/slice budget and run exactly one interpreter instruction.
         // Preserve that pipeline transition and no-fit chain bookkeeping here.
         // GBA/DSi keep their original timing paths.
         if (!(cpsr & 0x20u) && !core->gbaMode && !core->dsiMode) {
             cpu->registersUsr[15] = r15 + 4u;
             cpu->pcData = pd + 4;
+            const uint32_t cnt = e.instrCount & 0xFFu;
             noFitNext[arm7 ? 1 : 0] = instrPC + 4u;
-            noFitEv[arm7 ? 1 : 0] = core->events.frontCycles;
+            noFitEv[arm7 ? 1 : 0] = limit;
+            noFitStart[arm7 ? 1 : 0] = instrPC + 4u;
+            noFitLen[arm7 ? 1 : 0] = (cnt > 1u ? (cnt - 1u) : 1u) * 4u;
 #if NOODS_JIT_POLL_SKIP
             ++pollEpoch;
 #endif
@@ -253,11 +279,10 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
             useIndep = ((baseAddr - 0x04000000u) < 0x140u);
         }
         const uint32_t rem = remFn(useIndep);
-        if (rem > 1u) {
-            // v1.117: (rem - 1) / loopCyc + 1, capped at 4096, without the divide (this runs
-            // for every entry into a loop block). Past the cap no quotient is needed; below
-            // it rem - 1 < 4096 * 255, where a 32-bit reciprocal gives the exact quotient.
-            const uint32_t n = rem - 1u;
+        if (rem > basePref + 1u) {
+            // Subtract basePref before dividing by loopCyc so self-loops never overshoot
+            // the event/slice boundary relative to the interpreter.
+            const uint32_t n = rem - basePref - 1u;
             if (__builtin_expect(loopCyc < 2u, 0)) {
                 maxIters = n / loopCyc + 1u;
                 if (maxIters > 4096u) maxIters = 4096u;
@@ -270,12 +295,15 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
 
     cpu->registersUsr[15] = r15 + step;
     cpu->pcData = pd + step;
+#if NOODS_JIT_POLL_SKIP
+    ++pollEpoch;
+#endif
     DISPATCH_STAT(++g_fdWhy[arm7?1:0][FD_ENTER]);
 #if NOODS_MPU_PURE_JIT && NOODS_MPU_PATH_STATS
     if (!arm7 && core->cp15.mpuRestricted &&
         (!core->cp15.mpuFastPriv || ((cpsr & 0x1Fu) == 0x10u))) MPU_PATH_STAT(++g_mpuPureJitStats[1]);
 #endif
-    return jit_enter(e.code, cpu, maxIters);
+    return jit_enter(e.code, cpu, maxIters, core->memory.ram);
 }
 
 #endif
@@ -487,6 +515,32 @@ template<class Registers> __attribute__((always_inline)) inline void execute(Reg
 static uint64_t singleCpuTicks[3]; // NDS ARM9 only, NDS ARM7 only, GBA
 static uint64_t singleTaskTicks[3][MAX_TASKS];
 static uint32_t singleTaskCalls[3][MAX_TASKS];
+#endif
+
+#if NOODS_MODEL_COUNTERS
+static_assert(MAX_TASKS <= 64, "model buckets hold 64 tasks per mode");
+static constexpr uint32_t modelSingleTask(unsigned mode, unsigned task) { return ModelCounters::SINGLE_TASK + mode * 64u + task; }
+
+void Interpreter::dumpModelCounters(FILE *f) {
+    char label[48];
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        snprintf(label, sizeof(label), "MODEL_SINGLE_CPU mode=%u c=", mode);
+        ModelCounters::print(f, label, ModelCounters::totals(ModelCounters::SINGLE_CPU + mode));
+        for (unsigned task = 0; task < MAX_TASKS; ++task) {
+            const ModelCounters::Totals totals = ModelCounters::totals(modelSingleTask(mode, task));
+            if (!totals.value[0]) continue;
+            snprintf(label, sizeof(label), "MODEL_SINGLE_TASK mode=%u id=%u c=", mode, task);
+            ModelCounters::print(f, label, totals);
+        }
+    }
+    ModelCounters::print(f, "MODEL_NDS_CPU c=", ModelCounters::totals(ModelCounters::NDS_CPU));
+    for (unsigned task = 0; task < MAX_TASKS; ++task) {
+        const ModelCounters::Totals totals = ModelCounters::totals(ModelCounters::NDS_TASK + task);
+        if (!totals.value[0]) continue;
+        snprintf(label, sizeof(label), "MODEL_NDS_TASK id=%u c=", task);
+        ModelCounters::print(f, label, totals);
+    }
+}
 #endif
 
 // v1p190: number of guest instructions that reached the interpreter (per CPU).
@@ -2121,10 +2175,14 @@ template <bool _arm7, int shift> void Interpreter::runCoreSingle(Core &core) {
         const unsigned profileMode = core.gbaMode ? 2u : (_arm7 ? 1u : 0u);
         const uint64_t singleCpuStart = PPCGetTickCount();
 #endif
+#if NOODS_MODEL_COUNTERS
+        const unsigned modelMode = core.gbaMode ? 2u : (_arm7 ? 1u : 0u);
+        ModelCounters::attribute(ModelCounters::OUTSIDE);
+#endif
         // Run a CPU until the next scheduled task
         core.globalCycles = std::max(core.globalCycles, arm.cycles);
 #if NOODS_JIT && NOODS_JIT_BLOCKS
-        ArmPpcJit::linkMode = 0u; // v1.120: set again by the loop that supports block links
+        ArmPpcJit::linkMode = 0u; ArmPpcJit::linkLimit = 0u;
 #endif
 #if NOODS_JIT && NOODS_JIT_BLOCKS
         if (__builtin_expect(Settings::gbaFastTiming && _arm7 && core.gbaMode && shift == 0, 0))
@@ -2186,6 +2244,7 @@ template <bool _arm7, int shift> void Interpreter::runCoreSingle(Core &core) {
             const bool jitOn = Settings::armJit != 0;
             ArmPpcJit::linkMode = _arm7 ? 3u : 1u; // v1.120
             while (core.events.frontCycles > arm.cycles) {
+                ArmPpcJit::linkLimit = core.events.frontCycles;
                 int c = 0;
                 if (__builtin_expect(jitOn, 1))
                     c = ArmPpcJit::fastDispatch(&arm, &core, _arm7, (uint32_t)shift, [&](bool) {
@@ -2208,6 +2267,9 @@ template <bool _arm7, int shift> void Interpreter::runCoreSingle(Core &core) {
 #if NOODS_NDS_TASK_PROFILE
         singleCpuTicks[profileMode] += PPCGetTickCount() - singleCpuStart;
 #endif
+#if NOODS_MODEL_COUNTERS
+        ModelCounters::attribute(ModelCounters::SINGLE_CPU + modelMode);
+#endif
         // Run all tasks scheduled up to the current timestamp, keeping mid-instruction GBA DMAs for runGbaOpcode Step 2!
         uint32_t initialTarget = core.events[0].cycles;
         uint32_t limit = std::max(initialTarget, arm.halted ? initialTarget : arm.cycles);
@@ -2229,6 +2291,9 @@ template <bool _arm7, int shift> void Interpreter::runCoreSingle(Core &core) {
             ++singleTaskCalls[profileMode][ev.task];
 #else
             core.tasks[ev.task]();
+#endif
+#if NOODS_MODEL_COUNTERS
+            ModelCounters::attribute(modelSingleTask(modelMode, ev.task));
 #endif
             if (ev.task == RESET_CYCLES) {
                 initialTarget = 0;
@@ -2288,9 +2353,63 @@ void Interpreter::runCoreNds(Core &core) {
 #if NOODS_NDS_TASK_PROFILE
         uint64_t cpuStart = PPCGetTickCount();
 #endif
+#if NOODS_MODEL_COUNTERS
+        ModelCounters::attribute(ModelCounters::OUTSIDE);
+#endif
 #if NOODS_JIT && NOODS_JIT_BLOCKS
         const bool jitOn = Settings::armJit != 0;
 #endif
+#ifndef NOODS_NDS_DUAL_SLICE
+#define NOODS_NDS_DUAL_SLICE 128u
+#endif
+#if NOODS_JIT && NOODS_JIT_BLOCKS && NOODS_NDS_DUAL_SLICE > 0
+        ArmPpcJit::linkMode = 5u;
+        while (core.events.frontCycles > core.globalCycles) {
+            const uint32_t evTarget = core.events.frontCycles;
+            const uint32_t sliceEnd = std::min<uint32_t>(evTarget, core.globalCycles + (uint32_t)NOODS_NDS_DUAL_SLICE);
+            const uint32_t baseCycles = core.globalCycles;
+            if (!arm9.halted && arm9.cycles < sliceEnd) {
+                core.globalCycles = std::max<uint32_t>(baseCycles, arm9.cycles);
+                ArmPpcJit::linkEvTarget = sliceEnd;
+                ArmPpcJit::linkLimit = sliceEnd;
+                while (core.globalCycles < sliceEnd && !arm9.halted && core.events.frontCycles == evTarget) {
+                    const uint32_t rem9 = sliceEnd - core.globalCycles;
+                    int c9 = 0;
+                    if (__builtin_expect(jitOn, 1))
+                        c9 = ArmPpcJit::fastDispatch(&arm9, &core, false, 0u, [&](bool) { return rem9; });
+                    if (__builtin_expect(c9 == 0, 0))
+                        c9 = arm9.runOpcode(rem9, rem9);
+                    if (!arm9.halted) {
+                        arm9.cycles = core.globalCycles + c9;
+                        core.globalCycles = arm9.cycles;
+                    }
+                }
+            }
+            const uint32_t evNow = core.events.frontCycles;
+            const uint32_t sliceEnd7 = std::min<uint32_t>(evNow, sliceEnd);
+            if (!arm7.halted && arm7.cycles < sliceEnd7) {
+                core.globalCycles = std::max<uint32_t>(baseCycles, arm7.cycles);
+                ArmPpcJit::linkEvTarget = sliceEnd7;
+                ArmPpcJit::linkLimit = sliceEnd7;
+                while (core.globalCycles < sliceEnd7 && !arm7.halted && core.events.frontCycles == evNow) {
+                    const uint32_t rem7 = (sliceEnd7 - core.globalCycles + 1u) >> 1;
+                    int c7 = 0;
+                    if (__builtin_expect(jitOn, 1))
+                        c7 = ArmPpcJit::fastDispatch(&arm7, &core, true, 1u, [&](bool) { return rem7; });
+                    if (__builtin_expect(c7 == 0, 0))
+                        c7 = arm7.runOpcode(rem7, rem7);
+                    if (!arm7.halted) {
+                        arm7.cycles = core.globalCycles + (c7 << 1);
+                        core.globalCycles = arm7.cycles;
+                    }
+                }
+            }
+            uint32_t nextCycles = std::min<uint32_t>(arm9.cycles, arm7.cycles);
+            if (nextCycles == 0xFFFFFFFFu || nextCycles > core.events.frontCycles)
+                nextCycles = core.events.frontCycles;
+            core.globalCycles = std::max<uint32_t>(baseCycles, nextCycles);
+        }
+#else
 #if NOODS_JIT && NOODS_JIT_BLOCKS
         ArmPpcJit::linkMode = 2u; // v1.120
 #endif
@@ -2301,8 +2420,6 @@ void Interpreter::runCoreNds(Core &core) {
 #endif
             if (core.globalCycles >= arm9.cycles) {
 #if NOODS_JIT && NOODS_JIT_BLOCKS
-                // v1.101: the remaining-cycle bounds are only needed by loop blocks and by the
-                // slow path, so they are computed lazily.
                 auto remIndep9 = [&]() -> uint32_t { return evTarget - core.globalCycles; };
                 auto remShared9 = [&]() -> uint32_t {
                     uint32_t safeEnd9 = arm7.halted ? evTarget : std::min<uint32_t>(evTarget, std::max<uint32_t>(core.globalCycles + 1u, arm7.cycles));
@@ -2345,9 +2462,13 @@ void Interpreter::runCoreNds(Core &core) {
             }
             core.globalCycles = std::min<uint32_t>(arm9.cycles, arm7.cycles);
         }
+#endif
 
 #if NOODS_NDS_TASK_PROFILE
         ndsCpuTicks += PPCGetTickCount() - cpuStart;
+#endif
+#if NOODS_MODEL_COUNTERS
+        ModelCounters::attribute(ModelCounters::NDS_CPU);
 #endif
         // Jump to the next task and run all that are scheduled now
         uint32_t target = core.events[0].cycles;
@@ -2365,6 +2486,9 @@ void Interpreter::runCoreNds(Core &core) {
             ndsTaskCalls[ev.task]++;
 #else
             core.tasks[ev.task]();
+#endif
+#if NOODS_MODEL_COUNTERS
+            ModelCounters::attribute(ModelCounters::NDS_TASK + ev.task);
 #endif
             if (ev.task == RESET_CYCLES)
                 target = 0;
@@ -2388,7 +2512,7 @@ void Interpreter::runCoreDsi(Core &core) {
 
         // Run both CPUs until the next scheduled task
 #if NOODS_JIT && NOODS_JIT_BLOCKS
-        ArmPpcJit::linkMode = 0u; // v1.120: no block links in DSi mode
+        ArmPpcJit::linkMode = 0u; ArmPpcJit::linkLimit = 0u;
 #endif
         while (core.events[0].cycles > core.globalCycles) {
             // Run the ARM9 twice as fast as usual
@@ -2488,7 +2612,7 @@ FORCE_INLINE int Interpreter::runOpcode(uint32_t remIndep, uint32_t remShared) {
                 // keep those on the original checked path as well.
                 const bool isWrite = !(strictOp & BIT(20));
                 const uint32_t page = address >> 12;
-                uint8_t *const dataPage = isWrite ? core->memory.writeMap9A[page] : core->memory.readMap9A[page];
+                uint8_t *const dataPage = isWrite ? (uint8_t *)((uintptr_t)core->memory.writeMap9A[page] & ~(uintptr_t)1u) : core->memory.readMap9A[page];
                 if (dataPage && core->cp15.checkAccessPage(address, isWrite, true, priv)) {
                     // A mapped, word-sized read has no MMIO effects. When the
                     // next opcode is also a direct pointer fetch, no mapping
@@ -3108,6 +3232,11 @@ void Interpreter::writeIrf(uint32_t mask, uint32_t value) {
     // Write to the IF register
     // Setting a bit actually clears it to acknowledge an interrupt
     irf &= ~(value & mask);
+
+    // On NDS hardware, the ARM9 GXFIFO IRQ (bit 21) is level-triggered and
+    // immediately re-asserts if the configured FIFO condition still holds.
+    if (!arm7 && !core->gbaMode && (value & mask & BIT(21)))
+        core->gpu3D.checkGxFifoIrq();
 }
 
 void Interpreter::writePostFlg(uint8_t value) {

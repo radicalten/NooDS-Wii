@@ -89,10 +89,33 @@ void Rtc::updateRtc(bool cs, bool sck, bool sio) {
     sioCur = sio;
 }
 
+#if (defined(NOODS_G2_SCRIPTED_INPUT) && NOODS_G2_SCRIPTED_INPUT) || (defined(NOODS_BENCH_HW) && NOODS_BENCH_HW)
+static Core *s_rtcPinCore = nullptr;
+static uint32_t s_rtcPinLastCyc = 0;
+static uint64_t s_rtcPinTotalCyc = 0;
+#endif
+
 void Rtc::updateDateTime() {
+#if (defined(NOODS_G2_SCRIPTED_INPUT) && NOODS_G2_SCRIPTED_INPUT) || (defined(NOODS_BENCH_HW) && NOODS_BENCH_HW)
+    // Pin RTC in harness/bench builds to 2026-01-01 12:00:00 UTC + emulated seconds
+    // so wall-clock jitter never alters RTC reads across runs or pool sizes.
+    static constexpr std::time_t kPinnedEpoch = 1767268800; // 2026-01-01 12:00:00 UTC
+    const uint32_t curCyc = core->globalCycles;
+    if (core != s_rtcPinCore) {
+        s_rtcPinCore = core;
+        s_rtcPinLastCyc = curCyc;
+        s_rtcPinTotalCyc = curCyc;
+    } else {
+        s_rtcPinTotalCyc += (uint32_t)(curCyc - s_rtcPinLastCyc);
+        s_rtcPinLastCyc = curCyc;
+    }
+    std::time_t t = kPinnedEpoch + (std::time_t)(s_rtcPinTotalCyc / 33513982ULL);
+    std::tm *time = std::gmtime(&t);
+#else
     // Get the local time
     std::time_t t = std::time(nullptr);
     std::tm *time = std::localtime(&t);
+#endif
     time->tm_year %= 100; // The DS only counts years 2000-2099
     time->tm_mon++; // The DS starts month values at 1, not 0
 
@@ -115,6 +138,11 @@ void Rtc::updateDateTime() {
 }
 
 void Rtc::reset() {
+#if (defined(NOODS_G2_SCRIPTED_INPUT) && NOODS_G2_SCRIPTED_INPUT) || (defined(NOODS_BENCH_HW) && NOODS_BENCH_HW)
+    s_rtcPinCore = nullptr;
+    s_rtcPinLastCyc = 0;
+    s_rtcPinTotalCyc = 0;
+#endif
     // Reset the RTC registers
     updateRtc(0, 0, 0);
     control = 0;

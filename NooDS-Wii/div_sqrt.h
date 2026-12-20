@@ -26,20 +26,21 @@
 class Core;
 
 class DivSqrt {
+    friend class ArmPpcJit;
 public:
     DivSqrt(Core *core): core(core) {}
     void saveState(FILE *file);
     void loadState(FILE *file);
 
-    uint16_t readDivCnt() { return divCnt; }
+    uint16_t readDivCnt() { flushDiv(); return divCnt; }
     uint32_t readDivNumerL() { return divNumer; }
     uint32_t readDivNumerH() { return divNumer >> 32; }
     uint32_t readDivDenomL() { return divDenom; }
     uint32_t readDivDenomH() { return divDenom >> 32; }
-    uint32_t readDivResultL() { return divResult; }
-    uint32_t readDivResultH() { return divResult >> 32; }
-    uint32_t readDivRemResultL() { return divRemResult; }
-    uint32_t readDivRemResultH() { return divRemResult >> 32; }
+    uint32_t readDivResultL() { flushDiv(); return divResult; }
+    uint32_t readDivResultH() { flushDiv(); return divResult >> 32; }
+    uint32_t readDivRemResultL() { flushDiv(); return divRemResult; }
+    uint32_t readDivRemResultH() { flushDiv(); return divRemResult >> 32; }
     uint16_t readSqrtCnt();
     uint32_t readSqrtResult();
     uint32_t readSqrtParamL() { return sqrtParam; }
@@ -54,6 +55,23 @@ public:
     void writeSqrtParamL(uint32_t mask, uint32_t value);
     void writeSqrtParamH(uint32_t mask, uint32_t value);
     void resetCycles(uint32_t elapsedCycles);
+    void readDivInputs(uint32_t &nL, uint32_t &nH, uint32_t &dL, uint32_t &dH) const {
+        nL = (uint32_t)divNumer; nH = (uint32_t)(divNumer >> 32);
+        dL = (uint32_t)divDenom; dH = (uint32_t)(divDenom >> 32);
+    }
+    void writeDivInputs(uint32_t nL, uint32_t nH, uint32_t dL, uint32_t dH) {
+        divNumer = (int64_t)((uint64_t)nL | ((uint64_t)nH << 32));
+        divDenom = (int64_t)((uint64_t)dL | ((uint64_t)dH << 32));
+        divDirty = true;
+    }
+    void readSqrtInputs(uint32_t &pL, uint32_t &pH) const {
+        pL = (uint32_t)sqrtParam; pH = (uint32_t)(sqrtParam >> 32);
+    }
+    void writeSqrtInputs(uint32_t pL, uint32_t pH) {
+        updateSquareRoot();
+        sqrtParam = (uint64_t)pL | ((uint64_t)pH << 32);
+        scheduleSquareRoot();
+    }
 
 private:
     Core *core;
@@ -68,7 +86,10 @@ private:
     uint32_t sqrtResult = 0;
     uint64_t sqrtParam = 0;
     uint32_t sqrtReadyCycle = 0;
+    bool divDirty = false;
+    bool sqrtDirty = false;
 
+    inline void flushDiv() { if (divDirty) divide(); }
     void divide();
     void squareRoot();
     void updateSquareRoot();

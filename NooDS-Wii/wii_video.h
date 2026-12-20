@@ -74,6 +74,24 @@ void Wii_VideoFlushAsync();
 bool Wii_Is240p();
 // v1.112: the next Wii_VideoRender source pointers are ready-made RGB565 textures
 void Wii_VideoSetPreTiled(bool on);
+void Wii_VideoSetDirect3D(const void* tex3d, uint32_t texGen, int screenIdx, uint32_t backdropRgb6, bool opaque3d, const void* behindTex = nullptr, uint32_t behindGen = 0);
+struct WiiDirectM5Layer {
+    const void* tex;
+    uint32_t texGen;
+    uint16_t width;
+    uint16_t height;
+    int32_t startX;
+    int32_t startY;
+    int16_t pa, pb, pc, pd;
+    uint8_t prio;
+    bool wrap;
+};
+struct WiiDirectM5Info {
+    WiiDirectM5Layer layers[2];
+    int screenIdx;
+    uint32_t backdropRgb6;
+};
+void Wii_VideoSetDirectM5(const WiiDirectM5Info* info);
 // v1.108: GX is shared between the display loop and the emulator thread (hardware 3D)
 uint32_t Wii_VideoRetraceCount();
 void Wii_VideoDumpTiming(FILE *f);

@@ -115,8 +115,13 @@ void Cartridge::loadRomSection(size_t offset, size_t size) {
 #else
     rom = new uint8_t[size];
 #endif
-    fseek(romFile, offset, SEEK_SET);
-    fread(rom, sizeof(uint8_t), size, romFile);
+    size_t got = 0;
+    if (offset < (size_t)romSize) {
+        fseek(romFile, offset, SEEK_SET);
+        got = fread(rom, sizeof(uint8_t), size, romFile);
+    }
+    if (got < size)
+        memset(rom + got, 0xFF, size - got);
     core->dldi.patchRom(rom, offset, size);
 }
 
@@ -464,6 +469,15 @@ void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value) {
         auxSpiData[cpu] = 0;
     }
     else {
+        if (auxCommand[cpu] == 0x08 && (romCode & 0xFF) == 'I') {
+            auxSpiData[cpu] = 0xAA;
+            if (auxSpiCnt[cpu] & BIT(6))
+                auxWriteCount[cpu]++;
+            else
+                auxWriteCount[cpu] = 0;
+            return;
+        }
+
         if (saveSize == -1) {
             switch (auxCommand[cpu]) {
             case 0x0B:

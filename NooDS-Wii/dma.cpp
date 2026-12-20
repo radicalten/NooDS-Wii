@@ -19,6 +19,8 @@
 */
 
 
+#include <algorithm>
+#include <cstring>
 #include "core.h"
 #ifndef NOODS_DMA_GXFIFO_VERIFY
 #define NOODS_DMA_GXFIFO_VERIFY 0
@@ -224,7 +226,7 @@ void Dma::transfer(int channel) {
     }
 #endif
 #if NOODS_DMA_GXFIFO_FAST
-    if (!cpu && mode == 7 && (dmaCnt[channel] & BIT(26)) && dstAddrCnt == 2 &&
+    if (!cpu && (mode == 7 || mode == 0) && (dmaCnt[channel] & BIT(26)) && dstAddrCnt == 2 &&
         ((dstAddrs[channel] & ~3u) - 0x04000400u) < 0x40u &&
         !core->memory.writeMap9B[dstAddrs[channel] >> 12] &&
         !core->memory.mpuDataCheckActive) {
@@ -232,36 +234,49 @@ void Dma::transfer(int channel) {
         ++g_dmaGxStats[2];
 #endif
 #if NOODS_DMA_GXFIFO_MAP
-        // Direct main-RAM reads for mapped 4-KiB pages with suitably aligned backing.
-        // Accesses remain ordered one at a time, interleaved with each exact FIFO write.
-        const uint32_t amount = wordCounts[channel] < 112u ? wordCounts[channel] : 112u;
+        // Bulk-ingest page-mapped GXFIFO DMA bursts (both mode 7 and mode 0
+        // MI_SendGXCommandAsync bursts) directly into Gpu3D::fifo.
+        const uint32_t amount = (mode == 7)
+            ? (wordCounts[channel] < 112u ? wordCounts[channel] : 112u)
+            : wordCounts[channel];
         const uint32_t src = srcAddrs[channel];
-        if (amount && srcAddrCnt == 0 && !core->dsiMode && (src >> 24) == 2 && (src & 3u) == 0u) {
+        if (amount && srcAddrCnt == 0 && !core->dsiMode && (src & 3u) == 0u) {
             uint32_t curSrc = src;
             uint32_t remaining = amount;
-            bool fastOk = true;
             while (remaining > 0) {
                 uint8_t *const mapped = core->memory.readMap9B[curSrc >> 12];
-                if (!mapped || (((uintptr_t)mapped & 3u) != 0u)) {
-                    fastOk = false;
+                if (!mapped || (((uintptr_t)mapped & 3u) != 0u))
                     break;
-                }
                 const uint32_t pageOff = curSrc & 0xFFCu;
                 const uint32_t pageAvailWords = (0x1000u - pageOff) >> 2;
                 const uint32_t chunk = (remaining < pageAvailWords) ? remaining : pageAvailWords;
-                uint32_t off = pageOff;
-                for (uint32_t i = 0; i < chunk; ++i, off += 4) {
-                    const uint32_t value = U8TO32(mapped, off);
-                    core->gpu3D.writeGxFifo(0xFFFFFFFFu, value);
-                }
+                core->gpu3D.writeGxFifoBulk(mapped + pageOff, chunk);
                 curSrc += chunk * 4u;
                 remaining -= chunk;
             }
-            if (fastOk) {
+            if (remaining == 0) {
                 srcAddrs[channel] = curSrc;
-                gxFifoCount = amount;
+                if (mode == 7) gxFifoCount = amount;
                 goto ndsDmaTransferred;
             }
+            // Partial fallback if a page boundary hit unmapped memory
+            srcAddrs[channel] = curSrc;
+            if (mode == 7) {
+                gxFifoCount = amount - remaining;
+                for (uint32_t i = 0; i < remaining; ++i) {
+                    const uint32_t value = core->memory.read<uint32_t>(false, srcAddrs[channel], false);
+                    core->gpu3D.writeGxFifo(0xFFFFFFFFu, value);
+                    srcAddrs[channel] += 4;
+                    gxFifoCount++;
+                }
+            } else {
+                for (uint32_t i = 0; i < remaining; ++i) {
+                    const uint32_t value = core->memory.read<uint32_t>(false, srcAddrs[channel], false);
+                    core->gpu3D.writeGxFifo(0xFFFFFFFFu, value);
+                    srcAddrs[channel] += 4;
+                }
+            }
+            goto ndsDmaTransferred;
         }
 #endif
         for (unsigned int i = 0; i < wordCounts[channel]; ++i) {
@@ -272,11 +287,171 @@ void Dma::transfer(int channel) {
 #if NOODS_DMA_GXFIFO_STATS
             ++g_dmaGxStats[3];
 #endif
-            if (++gxFifoCount == 112) break;
+            if (mode == 7 && ++gxFifoCount == 112) break;
         }
         goto ndsDmaTransferred;
     }
 #endif
+
+    // Page-mapped bulk copy/fill fast path for NDS RAM/WRAM DMA transfers.
+    // Preserves exact alignment, overlap propagation, unmapped fallback (VRAM/IO), and JIT SMC invalidation.
+    if (!core->gbaMode && mode != 7 && !core->memory.mpuDataCheckActive &&
+        wordCounts[channel] > 0 &&
+        (srcAddrCnt == 0 || srcAddrCnt == 2) &&
+        (dstAddrCnt == 0 || dstAddrCnt == 3)) {
+        const bool isWord = (dmaCnt[channel] & BIT(26)) != 0;
+        const uint32_t step = isWord ? 4u : 2u;
+        uint32_t curSrc = srcAddrs[channel];
+        uint32_t curDst = dstAddrs[channel];
+        if (((curSrc | curDst) & (step - 1u)) == 0u) {
+            uint8_t **const readMap  = cpu ? core->memory.readMap7  : core->memory.readMap9B;
+            uint8_t **const writeMap = cpu ? core->memory.writeMap7 : core->memory.writeMap9B;
+            uint32_t remBytes = wordCounts[channel] * step;
+
+            if (srcAddrCnt == 2 && !readMap[curSrc >> 12]) {
+                // Unmapped fixed source (e.g. ROM/IPC FIFO): fall through to scalar loop
+            } else if (srcAddrCnt == 2) { // Fixed source fill
+                if (isWord) {
+                    const uint32_t val = core->memory.read<uint32_t>(cpu, curSrc, false);
+#ifdef ENDIAN_BIG
+                    const uint32_t raw = __builtin_bswap32(val);
+#else
+                    const uint32_t raw = val;
+#endif
+                    while (remBytes > 0) {
+                        uint8_t *const dpBase = (uint8_t *)((uintptr_t)writeMap[curDst >> 12] & ~(uintptr_t)1u);
+                        const uint32_t dOff = curDst & 0xFFFu;
+                        if (dpBase && (((uintptr_t)dpBase & 3u) == 0u)) {
+                            const uint32_t chunk = std::min<uint32_t>(remBytes, 0x1000u - dOff);
+                            uint32_t *dp = (uint32_t *)(dpBase + dOff);
+                            if (!cpu && (curDst & 0xFF800000u) == 0x06000000u) {
+                                bool changed = false;
+                                for (uint32_t n = chunk >> 2; n > 0; --n) {
+                                    if (*dp != raw) { *dp = raw; changed = true; }
+                                    dp++;
+                                }
+                                if (changed) {
+                                    if (curDst & 0x400000u) core->memory.vramObjGen[(curDst >> 21) & 1u]++;
+                                    else { if (curDst & 0x200000u) core->memory.vramBgGen[1]++; else core->memory.markEngABgDirty(curDst, chunk); }
+                                }
+                            } else {
+                                for (uint32_t n = chunk >> 2; n > 0; --n)
+                                    *dp++ = raw;
+                            }
+#if NOODS_JIT
+                            if ((curDst >> 27) == 0u)
+                                ArmPpcJit::invalidateRange(cpu, curDst, curDst + chunk - 1u);
+#endif
+                            curDst += chunk;
+                            remBytes -= chunk;
+                        } else {
+                            core->memory.write<uint32_t>(cpu, curDst, val, false);
+                            curDst += 4u;
+                            remBytes -= 4u;
+                        }
+                    }
+                } else {
+                    const uint16_t val = core->memory.read<uint16_t>(cpu, curSrc, false);
+#ifdef ENDIAN_BIG
+                    const uint16_t raw = __builtin_bswap16(val);
+#else
+                    const uint16_t raw = val;
+#endif
+                    while (remBytes > 0) {
+                        uint8_t *const dpBase = (uint8_t *)((uintptr_t)writeMap[curDst >> 12] & ~(uintptr_t)1u);
+                        const uint32_t dOff = curDst & 0xFFFu;
+                        if (dpBase && (((uintptr_t)dpBase & 1u) == 0u)) {
+                            const uint32_t chunk = std::min<uint32_t>(remBytes, 0x1000u - dOff);
+                            uint16_t *dp = (uint16_t *)(dpBase + dOff);
+                            if (!cpu && (curDst & 0xFF800000u) == 0x06000000u) {
+                                bool changed = false;
+                                for (uint32_t n = chunk >> 1; n > 0; --n) {
+                                    if (*dp != raw) { *dp = raw; changed = true; }
+                                    dp++;
+                                }
+                                if (changed) {
+                                    if (curDst & 0x400000u) core->memory.vramObjGen[(curDst >> 21) & 1u]++;
+                                    else { if (curDst & 0x200000u) core->memory.vramBgGen[1]++; else core->memory.markEngABgDirty(curDst, chunk); }
+                                }
+                            } else {
+                                for (uint32_t n = chunk >> 1; n > 0; --n)
+                                    *dp++ = raw;
+                            }
+#if NOODS_JIT
+                            if ((curDst >> 27) == 0u)
+                                ArmPpcJit::invalidateRange(cpu, curDst, curDst + chunk - 1u);
+#endif
+                            curDst += chunk;
+                            remBytes -= chunk;
+                        } else {
+                            core->memory.write<uint16_t>(cpu, curDst, val, false);
+                            curDst += 2u;
+                            remBytes -= 2u;
+                        }
+                    }
+                }
+            } else { // Incrementing source copy
+                while (remBytes > 0) {
+                    uint8_t *const spBase = readMap[curSrc >> 12];
+                    uint8_t *const dpBase = (uint8_t *)((uintptr_t)writeMap[curDst >> 12] & ~(uintptr_t)1u);
+                    if (spBase && dpBase) {
+                        const uint32_t sOff = curSrc & 0xFFFu;
+                        const uint32_t dOff = curDst & 0xFFFu;
+                        const uint32_t chunk = std::min<uint32_t>(remBytes, std::min<uint32_t>(0x1000u - sOff, 0x1000u - dOff));
+                        uint8_t *sp = spBase + sOff;
+                        uint8_t *dp = dpBase + dOff;
+                        if (dp > sp && dp < sp + chunk) {
+                            if (isWord) {
+                                for (uint32_t k = 0; k < chunk; k += 4u)
+                                    std::memcpy(dp + k, sp + k, 4u);
+                            } else {
+                                for (uint32_t k = 0; k < chunk; k += 2u)
+                                    std::memcpy(dp + k, sp + k, 2u);
+                            }
+                        } else if (!cpu && (curDst & 0xFF800000u) == 0x06000000u) {
+                            if (std::memcmp(dp, sp, chunk) != 0) {
+                                std::memmove(dp, sp, chunk);
+                                if (curDst & 0x400000u) core->memory.vramObjGen[(curDst >> 21) & 1u]++;
+                                else { if (curDst & 0x200000u) core->memory.vramBgGen[1]++; else core->memory.markEngABgDirty(curDst, chunk); }
+                            }
+                        } else {
+                            std::memmove(dp, sp, chunk);
+                        }
+#if NOODS_JIT
+                        if ((curDst >> 27) == 0u)
+                            ArmPpcJit::invalidateRange(cpu, curDst, curDst + chunk - 1u);
+#endif
+                        curSrc += chunk;
+                        curDst += chunk;
+                        remBytes -= chunk;
+                    } else if (isWord) {
+                        const uint32_t value = core->memory.read<uint32_t>(cpu, curSrc, false);
+                        core->memory.write<uint32_t>(cpu, curDst, value, false);
+                        curSrc += 4u;
+                        curDst += 4u;
+                        remBytes -= 4u;
+                    } else {
+                        const uint16_t value = core->memory.read<uint16_t>(cpu, curSrc, false);
+                        core->memory.write<uint16_t>(cpu, curDst, value, false);
+                        curSrc += 2u;
+                        curDst += 2u;
+                        remBytes -= 2u;
+                    }
+                }
+            }
+            if (remBytes == 0) {
+                srcAddrs[channel] = curSrc;
+                dstAddrs[channel] = curDst;
+                goto ndsDmaTransferred;
+            }
+        }
+    }
+
+    if (!core->gbaMode && !cpu && mode != 7 && wordCounts[channel] > 0 &&
+        (dstAddrs[channel] & 0xFF000000u) == 0x06000000u) {
+        core->memory.vramBgGen[0]++; core->memory.vramBgOtherGen[0]++; core->memory.vramBgGen[1]++;
+        core->memory.vramObjGen[0]++; core->memory.vramObjGen[1]++;
+    }
     // Perform the transfer
     if (core->gbaMode && mode == 6 && (channel == 1 || channel == 2)) { // GBA sound DMA
         LOG_INFO("ARM%d DMA channel %d transferring 4 words from 0x%X to 0x%X in mode %d\n",
@@ -345,9 +520,7 @@ void Dma::transfer(int channel) {
         }
     }
 
-#if NOODS_DMA_GXFIFO_FAST
 ndsDmaTransferred:
-#endif
     if (mode == 7) {
         // Don't end a GXFIFO transfer if there are still words left
         wordCounts[channel] -= gxFifoCount;
