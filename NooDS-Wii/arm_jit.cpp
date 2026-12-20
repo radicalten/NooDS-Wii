@@ -1996,6 +1996,8 @@ void ArmPpcJit::flushCodeRange(void *start, size_t byteCount) {
 static uint32_t *s_dynStub = nullptr; // v1.119: shared dynamic-link routine of the current pool
 static uint32_t *s_dynStub7 = nullptr;
 static uint32_t *s_linkStub[8];
+// Shared tests of a direct link, set together with s_linkStub: [0] plain, [1] with prefix cycles in R9.
+static uint32_t *s_linkCheck[8][2];
 static uint32_t *s_slowTramp = nullptr; // v1.121
 static uint32_t *s_jitExit = nullptr;
 static Core *s_activeCore = nullptr;
@@ -4812,10 +4814,48 @@ void ArmPpcJit::emitLinkStub(Interpreter *cpu, bool thumb) {
     *p++ = stw(R4, R31, offPcDat);
     emitExitReturn(p, true);
     (void)gba;
+    uint32_t *check[2] = { nullptr, nullptr };
+#if NOODS_LINK_SHARED_CHECK
+    if (directEligible) {
+        // What a trampoline does before it enters its target (patchDirectLink): called with
+        // "bl", returns when the link may be taken, else leaves through the routine above.
+        uint32_t *slow[3]; int ns = 0;
+        const auto timeTest = [&] {
+            *p++ = lis(R6, hi(&core->globalCycles));
+            *p++ = lwz(R12, R6, lo(&core->globalCycles));
+            *p++ = add(R12, R12, R11);
+            *p++ = lis(R5, hi(&ArmPpcJit::linkLimit));
+            *p++ = lwz(R5, R5, lo(&ArmPpcJit::linkLimit));
+            *p++ = cmplw(0, R12, R5);
+            slow[ns++] = p++;
+        };
+        check[1] = p;
+        timeTest();
+        *p++ = add(R9, R12, R9);
+        *p++ = cmplw(0, R9, R5);
+        slow[ns++] = p++;
+        uint32_t *const toCommon = p++;
+        check[0] = p;
+        timeTest();
+        *toCommon = b((int32_t)((p - toCommon) * 4));
+        *p++ = stw(R12, R6, lo(&core->globalCycles));
+        *p++ = stw(R12, R31, (int16_t)offsetof(Interpreter, cycles));
+        *p++ = addi(R9, R10, (int16_t)(2u * step));
+        *p++ = stw(R9, R31, offR15);
+        *p++ = addi(R4, R4, (int16_t)step);
+        *p++ = stw(R4, R31, offPcDat);
+        *p++ = li(R30, 1);
+        *p++ = blr();
+        for (int i = 0; i < ns; i++) *slow[i] = bge((int16_t)((p - slow[i]) * 4));
+        *p = b((int32_t)((normalEntry - p) * 4)); p++;
+    }
+#endif
     const size_t words = (size_t)(p - start);
     poolWordsUsed += words;
     flushCodeRange(start, words * sizeof(uint32_t));
     s_linkStub[kind * 2 + (thumb ? 1 : 0)] = normalEntry;
+    s_linkCheck[kind * 2 + (thumb ? 1 : 0)][0] = check[0];
+    s_linkCheck[kind * 2 + (thumb ? 1 : 0)][1] = check[1];
 #if NOODS_DIRECT_CHAIN
     s_linkStubPatch[kind * 2 + (thumb ? 1 : 0)] = patchEntry;
 #endif
@@ -4863,62 +4903,72 @@ void *ArmPpcJit::patchDirectLink(uint32_t *patchSitePlus4, BlockEntry *targetEnt
 
         tramp = codePool + poolWordsUsed;
         uint32_t *p = tramp;
-        uint32_t *slowBranches[4];
-        int slowKinds[4]; // 0 = bge, 1 = bne
-        int nSlow = 0;
+        uint32_t *const *const check = s_linkCheck[kind * 2 + (thumb ? 1 : 0)];
+        // A target that starts with a conditional instruction has a test of its own between
+        // the time tests and the bookkeeping, so it keeps the inline form.
+        if (check[0] && (thumb || (targetEntry->opcode0 >> 28) == 0xEu)) {
+            if (targetPref > 0) *p++ = li(R9, (int16_t)targetPref);
+            uint32_t *const routine = check[targetPref > 0 ? 1 : 0];
+            *p = bl((int32_t)((routine - p) * 4)); p++;
+            *p = b((int32_t)((static_cast<uint32_t *>(code) - p) * 4)); p++;
+        } else {
+            uint32_t *slowBranches[4];
+            int slowKinds[4]; // 0 = bge, 1 = bne
+            int nSlow = 0;
 
-        *p++ = lis(R6, hi(&core->globalCycles));
-        *p++ = lwz(R12, R6, lo(&core->globalCycles));
-        *p++ = add(R12, R12, R11);
-        *p++ = lis(R5, hi(&ArmPpcJit::linkLimit));
-        *p++ = lwz(R5, R5, lo(&ArmPpcJit::linkLimit));
-        *p++ = cmplw(0, R12, R5);
-        slowKinds[nSlow] = 0; slowBranches[nSlow++] = p++;
-        if (targetPref > 0) {
-            *p++ = addi(R9, R12, (int16_t)targetPref);
-            *p++ = cmplw(0, R9, R5);
+            *p++ = lis(R6, hi(&core->globalCycles));
+            *p++ = lwz(R12, R6, lo(&core->globalCycles));
+            *p++ = add(R12, R12, R11);
+            *p++ = lis(R5, hi(&ArmPpcJit::linkLimit));
+            *p++ = lwz(R5, R5, lo(&ArmPpcJit::linkLimit));
+            *p++ = cmplw(0, R12, R5);
             slowKinds[nSlow] = 0; slowBranches[nSlow++] = p++;
-        }
-        if (!thumb && (targetEntry->opcode0 >> 28) != 0xEu) {
-            const uint32_t cond = targetEntry->opcode0 >> 28;
-            *p++ = li(R9, (int16_t)(cond << 4));
+            if (targetPref > 0) {
+                *p++ = addi(R9, R12, (int16_t)targetPref);
+                *p++ = cmplw(0, R9, R5);
+                slowKinds[nSlow] = 0; slowBranches[nSlow++] = p++;
+            }
+            if (!thumb && (targetEntry->opcode0 >> 28) != 0xEu) {
+                const uint32_t cond = targetEntry->opcode0 >> 28;
+                *p++ = li(R9, (int16_t)(cond << 4));
 #if NOODS_JIT_PINNED
-            *p++ = rlwimi(R9, PINNED_CPSR_PPC, 4, 28, 31);
+                *p++ = rlwimi(R9, PINNED_CPSR_PPC, 4, 28, 31);
 #else
-            *p++ = lwz(R0, R31, (int16_t)offsetof(Interpreter, cpsr));
-            *p++ = rlwimi(R9, R0, 4, 28, 31);
+                *p++ = lwz(R0, R31, (int16_t)offsetof(Interpreter, cpsr));
+                *p++ = rlwimi(R9, R0, 4, 28, 31);
 #endif
-            *p++ = addis(R9, R9, hi(&Interpreter::condition[0]));
-            *p++ = lbz(R9, R9, lo(&Interpreter::condition[0]));
-            *p++ = cmpwi(0, R9, 1);
-            slowKinds[nSlow] = 1; slowBranches[nSlow++] = p++;
-        }
-        *p++ = stw(R12, R6, lo(&core->globalCycles));
-        *p++ = stw(R12, R31, (int16_t)offsetof(Interpreter, cycles));
-        *p++ = addi(R9, R10, (int16_t)(2u * step));
-        *p++ = stw(R9, R31, offR15);
-        *p++ = addi(R4, R4, (int16_t)step);
-        *p++ = stw(R4, R31, offPcDat);
+                *p++ = addis(R9, R9, hi(&Interpreter::condition[0]));
+                *p++ = lbz(R9, R9, lo(&Interpreter::condition[0]));
+                *p++ = cmpwi(0, R9, 1);
+                slowKinds[nSlow] = 1; slowBranches[nSlow++] = p++;
+            }
+            *p++ = stw(R12, R6, lo(&core->globalCycles));
+            *p++ = stw(R12, R31, (int16_t)offsetof(Interpreter, cycles));
+            *p++ = addi(R9, R10, (int16_t)(2u * step));
+            *p++ = stw(R9, R31, offR15);
+            *p++ = addi(R4, R4, (int16_t)step);
+            *p++ = stw(R4, R31, offPcDat);
 #if !NOODS_JIT_PINNED
-        *p++ = lwz(R0, R1, JIT_LR_SAVE_OFF);
-        *p++ = mtlr(R0);
+            *p++ = lwz(R0, R1, JIT_LR_SAVE_OFF);
+            *p++ = mtlr(R0);
 #endif
 #if NOODS_JIT_LINK_STATS
-        *p++ = lis(R5, hi(&g_directChainHits[tblIdx]));
-        *p++ = lwz(R9, R5, lo(&g_directChainHits[tblIdx]));
-        *p++ = addi(R9, R9, 1);
-        *p++ = stw(R9, R5, lo(&g_directChainHits[tblIdx]));
+            *p++ = lis(R5, hi(&g_directChainHits[tblIdx]));
+            *p++ = lwz(R9, R5, lo(&g_directChainHits[tblIdx]));
+            *p++ = addi(R9, R9, 1);
+            *p++ = stw(R9, R5, lo(&g_directChainHits[tblIdx]));
 #endif
-        *p++ = li(R30, 1);
-        uint32_t *const targetCode = static_cast<uint32_t *>(code);
-        *p = b((int32_t)((targetCode - p) * 4)); p++;
+            *p++ = li(R30, 1);
+            uint32_t *const targetCode = static_cast<uint32_t *>(code);
+            *p = b((int32_t)((targetCode - p) * 4)); p++;
 
-        uint32_t *const slowLabel = p;
-        for (int i = 0; i < nSlow; i++) {
-            const int16_t disp = (int16_t)((slowLabel - slowBranches[i]) * 4);
-            *slowBranches[i] = (slowKinds[i] == 0) ? bge(disp) : bne(disp);
+            uint32_t *const slowLabel = p;
+            for (int i = 0; i < nSlow; i++) {
+                const int16_t disp = (int16_t)((slowLabel - slowBranches[i]) * 4);
+                *slowBranches[i] = (slowKinds[i] == 0) ? bge(disp) : bne(disp);
+            }
+            *p = b((int32_t)((stub - p) * 4)); p++;
         }
-        *p = b((int32_t)((stub - p) * 4)); p++;
 
         const size_t words = (size_t)(p - tramp);
         poolWordsUsed += words;

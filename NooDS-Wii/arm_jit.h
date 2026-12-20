@@ -160,6 +160,11 @@ class Interpreter;
 #ifndef NOODS_JIT_LINK_STATS
 #define NOODS_JIT_LINK_STATS 0 // Instrument s_linkStub / direct-chain / s_dynStub transition counts
 #endif
+// A direct link's trampoline calls one shared copy of its tests. Inline, each trampoline was
+// 15 to 19 instructions in cache lines of its own, a fifth of the generated code a frame touches.
+#ifndef NOODS_LINK_SHARED_CHECK
+#define NOODS_LINK_SHARED_CHECK (NOODS_DIRECT_CHAIN && NOODS_JIT_PINNED && !NOODS_JIT_LINK_STATS)
+#endif
 extern "C" int jit_enter(void *code, Interpreter *cpu, uint32_t maxIters = 1, uint8_t *ramBase = nullptr);
 extern "C" void jit_exit(void);
 extern "C" int jit_fallback_arm(Interpreter *cpu, uint32_t opcode);
