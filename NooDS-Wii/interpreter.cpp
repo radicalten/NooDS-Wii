@@ -518,27 +518,27 @@ static uint32_t singleTaskCalls[3][MAX_TASKS];
 #endif
 
 #if NOODS_MODEL_COUNTERS
-static ModelCounters::Totals modelSingleCpu[3];
-static ModelCounters::Totals modelSingleTask[3][MAX_TASKS];
-static ModelCounters::Totals modelNdsCpu;
-static ModelCounters::Totals modelNdsTask[MAX_TASKS];
+static_assert(MAX_TASKS <= 64, "model buckets hold 64 tasks per mode");
+static constexpr uint32_t modelSingleTask(unsigned mode, unsigned task) { return ModelCounters::SINGLE_TASK + mode * 64u + task; }
 
 void Interpreter::dumpModelCounters(FILE *f) {
     char label[48];
     for (unsigned mode = 0; mode < 3; ++mode) {
         snprintf(label, sizeof(label), "MODEL_SINGLE_CPU mode=%u c=", mode);
-        ModelCounters::print(f, label, modelSingleCpu[mode]);
+        ModelCounters::print(f, label, ModelCounters::totals(ModelCounters::SINGLE_CPU + mode));
         for (unsigned task = 0; task < MAX_TASKS; ++task) {
-            if (!modelSingleTask[mode][task].value[0]) continue;
+            const ModelCounters::Totals totals = ModelCounters::totals(modelSingleTask(mode, task));
+            if (!totals.value[0]) continue;
             snprintf(label, sizeof(label), "MODEL_SINGLE_TASK mode=%u id=%u c=", mode, task);
-            ModelCounters::print(f, label, modelSingleTask[mode][task]);
+            ModelCounters::print(f, label, totals);
         }
     }
-    ModelCounters::print(f, "MODEL_NDS_CPU c=", modelNdsCpu);
+    ModelCounters::print(f, "MODEL_NDS_CPU c=", ModelCounters::totals(ModelCounters::NDS_CPU));
     for (unsigned task = 0; task < MAX_TASKS; ++task) {
-        if (!modelNdsTask[task].value[0]) continue;
+        const ModelCounters::Totals totals = ModelCounters::totals(ModelCounters::NDS_TASK + task);
+        if (!totals.value[0]) continue;
         snprintf(label, sizeof(label), "MODEL_NDS_TASK id=%u c=", task);
-        ModelCounters::print(f, label, modelNdsTask[task]);
+        ModelCounters::print(f, label, totals);
     }
 }
 #endif
@@ -2177,8 +2177,7 @@ template <bool _arm7, int shift> void Interpreter::runCoreSingle(Core &core) {
 #endif
 #if NOODS_MODEL_COUNTERS
         const unsigned modelMode = core.gbaMode ? 2u : (_arm7 ? 1u : 0u);
-        ModelCounters::Snapshot modelLast;
-        ModelCounters::read(modelLast);
+        ModelCounters::attribute(ModelCounters::OUTSIDE);
 #endif
         // Run a CPU until the next scheduled task
         core.globalCycles = std::max(core.globalCycles, arm.cycles);
@@ -2269,7 +2268,7 @@ template <bool _arm7, int shift> void Interpreter::runCoreSingle(Core &core) {
         singleCpuTicks[profileMode] += PPCGetTickCount() - singleCpuStart;
 #endif
 #if NOODS_MODEL_COUNTERS
-        ModelCounters::mark(modelSingleCpu[modelMode], modelLast);
+        ModelCounters::attribute(ModelCounters::SINGLE_CPU + modelMode);
 #endif
         // Run all tasks scheduled up to the current timestamp, keeping mid-instruction GBA DMAs for runGbaOpcode Step 2!
         uint32_t initialTarget = core.events[0].cycles;
@@ -2294,7 +2293,7 @@ template <bool _arm7, int shift> void Interpreter::runCoreSingle(Core &core) {
             core.tasks[ev.task]();
 #endif
 #if NOODS_MODEL_COUNTERS
-            ModelCounters::mark(modelSingleTask[modelMode][ev.task], modelLast);
+            ModelCounters::attribute(modelSingleTask(modelMode, ev.task));
 #endif
             if (ev.task == RESET_CYCLES) {
                 initialTarget = 0;
@@ -2355,8 +2354,7 @@ void Interpreter::runCoreNds(Core &core) {
         uint64_t cpuStart = PPCGetTickCount();
 #endif
 #if NOODS_MODEL_COUNTERS
-        ModelCounters::Snapshot modelLast;
-        ModelCounters::read(modelLast);
+        ModelCounters::attribute(ModelCounters::OUTSIDE);
 #endif
 #if NOODS_JIT && NOODS_JIT_BLOCKS
         const bool jitOn = Settings::armJit != 0;
@@ -2470,7 +2468,7 @@ void Interpreter::runCoreNds(Core &core) {
         ndsCpuTicks += PPCGetTickCount() - cpuStart;
 #endif
 #if NOODS_MODEL_COUNTERS
-        ModelCounters::mark(modelNdsCpu, modelLast);
+        ModelCounters::attribute(ModelCounters::NDS_CPU);
 #endif
         // Jump to the next task and run all that are scheduled now
         uint32_t target = core.events[0].cycles;
@@ -2490,7 +2488,7 @@ void Interpreter::runCoreNds(Core &core) {
             core.tasks[ev.task]();
 #endif
 #if NOODS_MODEL_COUNTERS
-            ModelCounters::mark(modelNdsTask[ev.task], modelLast);
+            ModelCounters::attribute(ModelCounters::NDS_TASK + ev.task);
 #endif
             if (ev.task == RESET_CYCLES)
                 target = 0;

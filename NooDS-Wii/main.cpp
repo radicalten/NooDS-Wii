@@ -1187,6 +1187,7 @@ struct NoodsTestHarness {
 #if NOODS_MODEL_COUNTERS
             ModelCounters::print(f, "MODEL_CORE c=", modelCore);
             Interpreter::dumpModelCounters(f);
+            ModelCounters::dumpHistogram(currentFrame);
 #endif
 #ifdef NOODS_V180_PROFILE
             fprintf(f, "PROFILE us 2d=%llu gba2d=%llu 3d=%llu scan1=%llu finish=%llu polygon=%llu edge=%llu clear=%llu calls poly=%llu linear=%llu dda=%llu fallback=%llu 2d=%llu gba=%llu 3d=%llu\n",
