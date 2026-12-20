@@ -248,3 +248,17 @@ math on the captured matrix: X/Y exact, depth within 1.5e-5. The DS framebuffer 
 so this is not pixel-verified. Result: HW T&L frames 7 -> 2868 of 3300, scene 27.8 -> 23.5 ms/frame; MKDS hashes and
 timing unchanged. Remaining cost there (per frame): ARM execution ~17 ms (a long tail, no single hot spot; ARM9 fallbacks
 are only ~800/frame), GPU3D command processing ~3.3 ms (NORMAL 1.8 of it: the multi-light path is `normalCmdSlow`).
+
+### Calibration caveat: the default harness is optimistic about a real Wii
+
+All "ms/frame" and "% speed" figures above were measured with Dolphin at its default emulated-CPU speed. A real Wii runs this
+code slower (cache and memory latency are not modelled). Setting `OverclockEnable = True` and `Overclock = 0.61` under `[Core]`
+in the harness `Dolphin.ini` (the value from cmyksoda's calibration against real-Wii timing) re-measured the same builds:
+
+| scene (limiter off) | default | Overclock 0.61 |
+|---|---|---|
+| MKDS race f1400-2150 | 15.8 ms | 26.0 ms |
+| Nintendogs puppy select f3000-3300 | 23.5 ms | 38.6 ms |
+
+So on calibrated timing MKDS is about 64% and the Nintendogs puppy-select scene about 43% of full speed. Earlier statements
+of ~100% referred to the uncalibrated harness. Use the 0.61 setting for any claim about real hardware.
