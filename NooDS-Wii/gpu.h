@@ -36,10 +36,9 @@ class Gpu {
 
   public:
     // Auto frameskip: leave the next frame unrendered (the host is behind real time).
-    void skipNextRender()
-    {
-        frames = 1;
-    }
+    // Armed now: vertex transform is skipped for the frame being submitted and rendering is skipped for the
+    // frame after it (geometry submitted in frame N is rendered in N+1, so both are dropped together).
+    void skipNextRender();
     Gpu(Core *core);
     ~Gpu();
 

@@ -29,6 +29,11 @@
 #endif
 #include "core.h"
 
+void Gpu::skipNextRender()
+{
+    core->gpu3D.skipGeometry = true;
+}
+
 Gpu::Gpu(Core *core) : core(core)
 {
     ready = false;
@@ -581,6 +586,8 @@ void Gpu::gbaScanline308()
         }
 
         if (frames++ >= Settings::frameskip) frames = 0;
+        if (core->gpu3D.skipGeometry) frames = 1; // the frame this geometry feeds is not rendered
+        core->gpu3D.skipGeometry = false;         // endFrame() re-arms it if still behind
 
         core->endFrame();
         break;
@@ -883,6 +890,8 @@ void Gpu::scanline355()
         }
 
         if (frames++ >= Settings::frameskip) frames = 0;
+        if (core->gpu3D.skipGeometry) frames = 1;
+        core->gpu3D.skipGeometry = false;
 
         core->actionReplay.applyCheats();
         core->endFrame();

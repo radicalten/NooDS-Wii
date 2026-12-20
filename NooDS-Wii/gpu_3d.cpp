@@ -2204,6 +2204,7 @@ void Gpu3D::addVertex()
         return;
     }
 #endif
+    if (__builtin_expect(skipGeometry, 0)) return;
     // Set the new vertex
     if (vertexCountIn >= 6144) return;
     Vertex &v = verticesIn[vertexCountIn];
