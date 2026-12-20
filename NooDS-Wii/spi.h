@@ -23,23 +23,16 @@
 #include <cstdint>
 #include <cstdio>
 
-enum Language {
-    LG_JAPANESE = 0,
-    LG_ENGLISH,
-    LG_FRENCH,
-    LG_GERMAN,
-    LG_ITALIAN,
-    LG_SPANISH
-};
+enum Language { LG_JAPANESE = 0, LG_ENGLISH, LG_FRENCH, LG_GERMAN, LG_ITALIAN, LG_SPANISH };
 
 class Core;
 
 class Spi {
-public:
+  public:
     uint16_t touchX = 0x000;
     uint16_t touchY = 0xFFF;
 
-    Spi(Core *core): core(core) {}
+    Spi(Core *core) : core(core) {}
     ~Spi();
 
     void saveState(FILE *file);
@@ -51,16 +44,25 @@ public:
     void setTouch(int x, int y);
     void clearTouch();
 
-    static void setLanguage(Language lang) { language = lang; }
-    void sendMicData(const int16_t* samples, size_t count, size_t rate);
+    static void setLanguage(Language lang)
+    {
+        language = lang;
+    }
+    void sendMicData(const int16_t *samples, size_t count, size_t rate);
 
-    uint16_t readSpiCnt() { return spiCnt; }
-    uint8_t readSpiData() { return spiData; }
+    uint16_t readSpiCnt()
+    {
+        return spiCnt;
+    }
+    uint8_t readSpiData()
+    {
+        return spiData;
+    }
 
     void writeSpiCnt(uint16_t mask, uint16_t value);
     void writeSpiData(uint8_t value);
 
-private:
+  private:
     Core *core;
 
     static Language language;

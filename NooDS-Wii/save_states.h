@@ -25,16 +25,11 @@
 
 class Core;
 
-enum StateResult {
-    STATE_SUCCESS,
-    STATE_FILE_FAIL,
-    STATE_FORMAT_FAIL,
-    STATE_VERSION_FAIL
-};
+enum StateResult { STATE_SUCCESS, STATE_FILE_FAIL, STATE_FORMAT_FAIL, STATE_VERSION_FAIL };
 
 class SaveStates {
-public:
-    SaveStates(Core *core): core(core) {}
+  public:
+    SaveStates(Core *core) : core(core) {}
     void setPath(std::string path, bool gba);
     void setFd(int fd, bool gba);
 
@@ -42,7 +37,7 @@ public:
     bool saveState();
     bool loadState();
 
-private:
+  private:
     Core *core;
     std::string ndsPath, gbaPath;
     int ndsFd = -1, gbaFd = -1;

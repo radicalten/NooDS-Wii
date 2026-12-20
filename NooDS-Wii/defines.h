@@ -56,7 +56,7 @@
 
 // Compatibility toggle for systems that don't have fdopen
 #ifdef NO_FDOPEN
-#define fdopen(...) (0)
+#define fdopen(...)    (0)
 #define ftruncate(...) (0)
 #else
 #include <unistd.h>
@@ -80,26 +80,27 @@
 #define BIT(i) (1 << (i))
 
 // Macro to swap two values
-#define SWAP(a, b) { \
-    auto c = a; \
-    a = b; \
-    b = c; \
-}
+#define SWAP(a, b)                                                                                                     \
+    {                                                                                                                  \
+        auto c = a;                                                                                                    \
+        a = b;                                                                                                         \
+        b = c;                                                                                                         \
+    }
 
 // Macros that read a value larger than 8 bits from an 8-bit array
 #ifdef ENDIAN_BIG
-#define U8TO16(data, index) __builtin_bswap16(*(uint16_t*)&(data)[index])
-#define U8TO32(data, index) __builtin_bswap32(*(uint32_t*)&(data)[index])
-#define U8TO64(data, index) __builtin_bswap64(*(uint64_t*)&(data)[index])
+#define U8TO16(data, index) __builtin_bswap16(*(uint16_t *)&(data)[index])
+#define U8TO32(data, index) __builtin_bswap32(*(uint32_t *)&(data)[index])
+#define U8TO64(data, index) __builtin_bswap64(*(uint64_t *)&(data)[index])
 #else
-#define U8TO16(data, index) (*(uint16_t*)&(data)[index])
-#define U8TO32(data, index) (*(uint32_t*)&(data)[index])
-#define U8TO64(data, index) (*(uint64_t*)&(data)[index])
+#define U8TO16(data, index) (*(uint16_t *)&(data)[index])
+#define U8TO32(data, index) (*(uint32_t *)&(data)[index])
+#define U8TO64(data, index) (*(uint64_t *)&(data)[index])
 #endif
 
 // Macro that stores a 32-bit value to an 8-bit array
 #ifdef ENDIAN_BIG
-#define U32TO8(data, index, value) (*(uint32_t*)&(data)[index] = __builtin_bswap32(value))
+#define U32TO8(data, index, value) (*(uint32_t *)&(data)[index] = __builtin_bswap32(value))
 #else
-#define U32TO8(data, index, value) (*(uint32_t*)&(data)[index] = (value))
+#define U32TO8(data, index, value) (*(uint32_t *)&(data)[index] = (value))
 #endif

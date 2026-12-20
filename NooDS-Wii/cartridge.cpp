@@ -29,7 +29,8 @@ static bool s_testDirectBoot = false;
 #include <sys/stat.h>
 #include "core.h"
 
-static std::string JoinBaseSubdir(const std::string &base, const char *subdir, const std::string &leafWithSlash) {
+static std::string JoinBaseSubdir(const std::string &base, const char *subdir, const std::string &leafWithSlash)
+{
     std::string cleanBase = base;
     while (!cleanBase.empty() && (cleanBase.back() == '/' || cleanBase.back() == '\\'))
         cleanBase.pop_back();
@@ -38,7 +39,8 @@ static std::string JoinBaseSubdir(const std::string &base, const char *subdir, c
     return dirPath + leafWithSlash;
 }
 
-Cartridge::~Cartridge() {
+Cartridge::~Cartridge()
+{
     writeSave();
     if (romFile) fclose(romFile);
     if (rom) delete[] rom;
@@ -46,12 +48,13 @@ Cartridge::~Cartridge() {
     delete[] romCache;
 }
 
-bool Cartridge::setRom(std::string romPath, int romFd, int saveFd, int stateFd, int cheatFd) {
+bool Cartridge::setRom(std::string romPath, int romFd, int saveFd, int stateFd, int cheatFd)
+{
     size_t dotPos = romPath.rfind('.');
     size_t slashPos = romPath.find_last_of("/\\");
     std::string basePath = (dotPos != std::string::npos && (slashPos == std::string::npos || dotPos > slashPos))
-        ? romPath.substr(0, dotPos)
-        : romPath;
+                               ? romPath.substr(0, dotPos)
+                               : romPath;
     std::string savePath = basePath + (core->id ? (".sv" + std::to_string(core->id + 1)) : ".sav");
     std::string statePath = basePath + (core->id ? (".no" + std::to_string(core->id + 1)) : ".noo");
     std::string cheatPath = basePath + ".cht";
@@ -64,14 +67,21 @@ bool Cartridge::setRom(std::string romPath, int romFd, int saveFd, int stateFd, 
         cheatPath = JoinBaseSubdir(Settings::basePath, "cheats", cheatPath.substr(cheatPath.find_last_of("/\\")));
 
     bool gba = (this == &core->cartridgeGba);
-    if (romFd == -1) this->romPath = romPath; else this->romFd = romFd;
-    if (saveFd == -1) this->savePath = savePath; else this->saveFd = saveFd;
+    if (romFd == -1)
+        this->romPath = romPath;
+    else
+        this->romFd = romFd;
+    if (saveFd == -1)
+        this->savePath = savePath;
+    else
+        this->saveFd = saveFd;
     (stateFd == -1) ? core->saveStates.setPath(statePath, gba) : core->saveStates.setFd(stateFd, gba);
     if (!gba) (cheatFd == -1) ? core->actionReplay.setPath(cheatPath) : core->actionReplay.setFd(cheatFd);
     return loadRom();
 }
 
-bool Cartridge::loadRom() {
+bool Cartridge::loadRom()
+{
     romFile = (romFd == -1) ? fopen(romPath.c_str(), "rb") : fdopen(dup(romFd), "rb");
     if (!romFile) return false;
     fseek(romFile, 0, SEEK_END);
@@ -99,17 +109,21 @@ bool Cartridge::loadRom() {
     return true;
 }
 
-void Cartridge::loadRomSection(size_t offset, size_t size) {
+void Cartridge::loadRomSection(size_t offset, size_t size)
+{
     // Allocation may throw: leave a null pointer after releasing the old
     // section so constructor unwinding cannot delete it a second time.
     delete[] rom;
     // The store must survive optimization even if the allocation unwinds.
-    *static_cast<uint8_t * volatile *>(&rom) = nullptr;
+    *static_cast<uint8_t *volatile *>(&rom) = nullptr;
 #if NOODS_TEST_MEM_DIAG
-    if (s_testDirectBoot) SYS_Report("[NOODS] TEST_ROM_ALLOC_BEGIN offset=%u bytes=%u\n", (unsigned)offset, (unsigned)size);
-    try { rom = new uint8_t[size]; }
-    catch (const std::bad_alloc&) {
-        if (s_testDirectBoot) SYS_Report("[NOODS] TEST_ROM_ALLOC_FAILED offset=%u bytes=%u\n", (unsigned)offset, (unsigned)size);
+    if (s_testDirectBoot)
+        SYS_Report("[NOODS] TEST_ROM_ALLOC_BEGIN offset=%u bytes=%u\n", (unsigned)offset, (unsigned)size);
+    try {
+        rom = new uint8_t[size];
+    } catch (const std::bad_alloc &) {
+        if (s_testDirectBoot)
+            SYS_Report("[NOODS] TEST_ROM_ALLOC_FAILED offset=%u bytes=%u\n", (unsigned)offset, (unsigned)size);
         throw;
     }
     if (s_testDirectBoot) SYS_Report("[NOODS] TEST_ROM_ALLOC_DONE ptr=%p bytes=%u\n", rom, (unsigned)size);
@@ -134,12 +148,12 @@ void Cartridge::loadRomSection(size_t offset, size_t size) {
         fseek(romFile, offset, SEEK_SET);
         got = fread(rom, sizeof(uint8_t), size, romFile);
     }
-    if (got < size)
-        memset(rom + got, 0xFF, size - got);
+    if (got < size) memset(rom + got, 0xFF, size - got);
     core->dldi.patchRom(rom, offset, size);
 }
 
-void Cartridge::writeSave() {
+void Cartridge::writeSave()
+{
     PPCIrqState st = PPCIrqLockByMsr();
     if (saveDirty) {
         if (FILE *saveFile = (saveFd == -1) ? fopen(savePath.c_str(), "wb") : fdopen(dup(saveFd), "wb")) {
@@ -157,11 +171,11 @@ void Cartridge::writeSave() {
     PPCIrqUnlockByMsr(st);
 }
 
-void Cartridge::trimRom() {
+void Cartridge::trimRom()
+{
     int newSize;
     for (newSize = romSize & ~3; newSize > 0; newSize -= 4) {
-        if (U8TO32(rom, newSize - 4) != 0xFFFFFFFF)
-            break;
+        if (U8TO32(rom, newSize - 4) != 0xFFFFFFFF) break;
     }
 
     if (newSize < romSize) {
@@ -173,14 +187,14 @@ void Cartridge::trimRom() {
 
         FILE *romFile = (romFd == -1) ? fopen(romPath.c_str(), "wb") : fdopen(dup(romFd), "wb");
         if (romFile) {
-            if (newSize > 0)
-                fwrite(rom, sizeof(uint8_t), newSize, romFile);
+            if (newSize > 0) fwrite(rom, sizeof(uint8_t), newSize, romFile);
             fclose(romFile);
         }
     }
 }
 
-void Cartridge::resizeSave(int newSize, bool dirty) {
+void Cartridge::resizeSave(int newSize, bool dirty)
+{
     PPCIrqState st = PPCIrqLockByMsr();
     uint8_t *newSave = new uint8_t[newSize];
 
@@ -188,8 +202,7 @@ void Cartridge::resizeSave(int newSize, bool dirty) {
         if (saveSize < 0) saveSize = 0;
         memcpy(newSave, save, saveSize * sizeof(uint8_t));
         memset(&newSave[saveSize], 0xFF, (newSize - saveSize) * sizeof(uint8_t));
-    }
-    else {
+    } else {
         memcpy(newSave, save, newSize * sizeof(uint8_t));
     }
 
@@ -200,7 +213,8 @@ void Cartridge::resizeSave(int newSize, bool dirty) {
     PPCIrqUnlockByMsr(st);
 }
 
-void CartridgeNds::saveState(FILE *file) {
+void CartridgeNds::saveState(FILE *file)
+{
     fwrite(&saveSize, sizeof(saveSize), 1, file);
     if (saveSize > 0) fwrite(save, 1, saveSize, file);
     fwrite(&cmdMode, sizeof(cmdMode), 1, file);
@@ -221,7 +235,8 @@ void CartridgeNds::saveState(FILE *file) {
     fwrite(romCmdOut, 8, sizeof(romCmdOut) / 8, file);
 }
 
-void CartridgeNds::loadState(FILE *file) {
+void CartridgeNds::loadState(FILE *file)
+{
     lazyPending[0] = lazyPending[1] = false;
     fread(&saveSize, sizeof(saveSize), 1, file);
     if (saveSize > 0) fread(save, 1, saveSize, file);
@@ -245,7 +260,8 @@ void CartridgeNds::loadState(FILE *file) {
     saveDirty = false;
 }
 
-bool CartridgeNds::loadRom() {
+bool CartridgeNds::loadRom()
+{
     if (saveSizes.empty()) {
         saveSizes.push_back(0x000000);
         saveSizes.push_back(0x000200);
@@ -261,24 +277,22 @@ bool CartridgeNds::loadRom() {
 
     if (!Cartridge::loadRom()) {
         return false;
-    }
-    else if (Settings::romInRam) {
+    } else if (Settings::romInRam) {
         try {
             loadRomSection(0, romSize);
             fclose(romFile);
             romFile = nullptr;
-        }
-        catch (std::bad_alloc &ba) {
+        } catch (std::bad_alloc &ba) {
             loadRomSection(0, 0x5000);
         }
-    }
-    else {
+    } else {
         loadRomSection(0, 0x5000);
     }
 
     core->memory.copyBiosLogo(&rom[0xC0]);
 
-    for (romMask = 1; romMask < romSize; romMask <<= 1);
+    for (romMask = 1; romMask < romSize; romMask <<= 1)
+        ;
     romMask -= 1;
 
     romCode = U8TO32(rom, 0x0C);
@@ -298,12 +312,12 @@ bool CartridgeNds::loadRom() {
     return true;
 }
 
-void CartridgeNds::directBoot() {
+void CartridgeNds::directBoot()
+{
 #if NOODS_TEST_MEM_DIAG
     s_testDirectBoot = true;
 #endif
-    if (romFile)
-        loadRomSection(0, 0x170);
+    if (romFile) loadRomSection(0, 0x170);
 
     uint32_t offset9 = U8TO32(rom, 0x20);
     core->interpreter[0].entryAddr = U8TO32(rom, 0x24);
@@ -330,8 +344,7 @@ void CartridgeNds::directBoot() {
     if (romFile) {
         loadRomSection(offset9, size9);
         offset = 0;
-    }
-    else {
+    } else {
         offset = offset9;
     }
 
@@ -339,14 +352,12 @@ void CartridgeNds::directBoot() {
         if (romEncrypted && offset9 + i >= 0x4000 && offset9 + i < 0x4800) {
             if (offset9 + i < 0x4008) {
                 core->memory.write<uint32_t>(0, ramAddr9 + i, 0xE7FFDEFF);
-            }
-            else {
+            } else {
                 initKeycode(3);
                 uint64_t data = decrypt64(U8TO64(rom, (offset + i) & ~7));
                 core->memory.write<uint32_t>(0, ramAddr9 + i, data >> (((offset + i) & 4) ? 32 : 0));
             }
-        }
-        else {
+        } else {
             core->memory.write<uint32_t>(0, ramAddr9 + i, U8TO32(rom, offset + i));
         }
     }
@@ -354,8 +365,7 @@ void CartridgeNds::directBoot() {
     if (romFile) {
         loadRomSection(offset7, size7);
         offset = 0;
-    }
-    else {
+    } else {
         offset = offset7;
     }
 
@@ -363,14 +373,12 @@ void CartridgeNds::directBoot() {
         if (romEncrypted && offset7 + i >= 0x4000 && offset7 + i < 0x4800) {
             if (offset7 + i < 0x4008) {
                 core->memory.write<uint32_t>(1, ramAddr7 + i, 0xE7FFDEFF);
-            }
-            else {
+            } else {
                 initKeycode(3);
                 uint64_t data = decrypt64(U8TO64(rom, (offset + i) & ~7));
                 core->memory.write<uint32_t>(1, ramAddr7 + i, data >> (((offset + i) & 4) ? 32 : 0));
             }
-        }
-        else {
+        } else {
             core->memory.write<uint32_t>(1, ramAddr7 + i, U8TO32(rom, offset + i));
         }
     }
@@ -379,7 +387,8 @@ void CartridgeNds::directBoot() {
 #endif
 }
 
-uint64_t CartridgeNds::encrypt64(uint64_t value) {
+uint64_t CartridgeNds::encrypt64(uint64_t value)
+{
     uint32_t y = value;
     uint32_t x = value >> 32;
 
@@ -396,7 +405,8 @@ uint64_t CartridgeNds::encrypt64(uint64_t value) {
     return ((uint64_t)(y ^ encTable[0x11]) << 32) | (x ^ encTable[0x10]);
 }
 
-uint64_t CartridgeNds::decrypt64(uint64_t value) {
+uint64_t CartridgeNds::decrypt64(uint64_t value)
+{
     uint32_t y = value;
     uint32_t x = value >> 32;
 
@@ -413,7 +423,8 @@ uint64_t CartridgeNds::decrypt64(uint64_t value) {
     return ((uint64_t)(y ^ encTable[0x00]) << 32) | (x ^ encTable[0x01]);
 }
 
-void CartridgeNds::initKeycode(int level) {
+void CartridgeNds::initKeycode(int level)
+{
     for (int i = 0; i < 0x412; i++)
         encTable[i] = core->memory.read<uint32_t>(1, 0x30 + i * 4);
 
@@ -430,7 +441,8 @@ void CartridgeNds::initKeycode(int level) {
     if (level >= 3) applyKeycode();
 }
 
-void CartridgeNds::applyKeycode() {
+void CartridgeNds::applyKeycode()
+{
     uint64_t enc1 = encrypt64(((uint64_t)encCode[2] << 32) | encCode[1]);
     encCode[1] = enc1;
     encCode[2] = enc1 >> 32;
@@ -456,7 +468,8 @@ void CartridgeNds::applyKeycode() {
     }
 }
 
-void CartridgeNds::wordReady(bool cpu) {
+void CartridgeNds::wordReady(bool cpu)
+{
     romCtrl[cpu] |= BIT(23);
     core->dma[cpu].trigger((cpu == 0) ? 5 : 2);
 }
@@ -464,7 +477,8 @@ void CartridgeNds::wordReady(bool cpu) {
 #ifndef NOODS_LAZY_CART
 #define NOODS_LAZY_CART 1
 #endif
-void CartridgeNds::armWordReady(bool cpu) {
+void CartridgeNds::armWordReady(bool cpu)
+{
     lazyPending[cpu] = false;
 #if NOODS_LAZY_CART
     if (!core->dma[cpu].cartDmaArmed()) {
@@ -476,40 +490,49 @@ void CartridgeNds::armWordReady(bool cpu) {
     core->schedule(SchedTask(CART9_WORD_READY + cpu), wordCycles[cpu]);
 }
 
-void CartridgeNds::syncWordReady(bool cpu) {
+void CartridgeNds::syncWordReady(bool cpu)
+{
     if (lazyPending[cpu] && (int32_t)(core->globalCycles - lazyAt[cpu]) >= 0) {
         lazyPending[cpu] = false;
         romCtrl[cpu] |= BIT(23);
     }
 }
 
-void CartridgeNds::materializeWordReady(bool cpu) {
+void CartridgeNds::materializeWordReady(bool cpu)
+{
     if (!lazyPending[cpu]) return;
     lazyPending[cpu] = false;
     const int32_t rem = (int32_t)(lazyAt[cpu] - core->globalCycles);
-    if (rem <= 0) romCtrl[cpu] |= BIT(23);
-    else core->schedule(SchedTask(CART9_WORD_READY + cpu), (uint32_t)rem);
+    if (rem <= 0)
+        romCtrl[cpu] |= BIT(23);
+    else
+        core->schedule(SchedTask(CART9_WORD_READY + cpu), (uint32_t)rem);
 }
 
-void CartridgeNds::resetCycles(uint32_t base) {
+void CartridgeNds::resetCycles(uint32_t base)
+{
     for (int c = 0; c < 2; c++)
         if (lazyPending[c]) lazyAt[c] = (lazyAt[c] > base) ? (lazyAt[c] - base) : 0;
 }
 
-void CartridgeNds::writeAuxSpiCnt(bool cpu, uint16_t mask, uint16_t value) {
+void CartridgeNds::writeAuxSpiCnt(bool cpu, uint16_t mask, uint16_t value)
+{
     mask &= 0xE043;
     auxSpiCnt[cpu] = (auxSpiCnt[cpu] & ~mask) | (value & mask);
 }
 
-void CartridgeNds::writeRomCmdOutL(bool cpu, uint32_t mask, uint32_t value) {
+void CartridgeNds::writeRomCmdOutL(bool cpu, uint32_t mask, uint32_t value)
+{
     romCmdOut[cpu] = (romCmdOut[cpu] & ~((uint64_t)mask)) | (value & mask);
 }
 
-void CartridgeNds::writeRomCmdOutH(bool cpu, uint32_t mask, uint32_t value) {
+void CartridgeNds::writeRomCmdOutH(bool cpu, uint32_t mask, uint32_t value)
+{
     romCmdOut[cpu] = (romCmdOut[cpu] & ~((uint64_t)mask << 32)) | ((uint64_t)(value & mask) << 32);
 }
 
-void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value) {
+void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value)
+{
     if (saveSize == 0) return;
 
     if (auxWriteCount[cpu] == 0) {
@@ -517,8 +540,7 @@ void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value) {
         auxCommand[cpu] = value;
         auxAddress[cpu] = 0;
         auxSpiData[cpu] = 0;
-    }
-    else {
+    } else {
         if (auxCommand[cpu] == 0x08 && (romCode & 0xFF) == 'I') {
             auxSpiData[cpu] = 0xAA;
             if (auxSpiCnt[cpu] & BIT(6))
@@ -546,8 +568,7 @@ void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value) {
                 break;
 
             default:
-                if (!(auxSpiCnt[cpu] & BIT(6)))
-                    auxWriteCount[cpu] = 0;
+                if (!(auxSpiCnt[cpu] & BIT(6))) auxWriteCount[cpu] = 0;
                 return;
             }
         }
@@ -559,8 +580,7 @@ void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value) {
                 if (auxWriteCount[cpu] < 2) {
                     auxAddress[cpu] = value;
                     auxSpiData[cpu] = 0;
-                }
-                else {
+                } else {
                     auxSpiData[cpu] = (auxAddress[cpu] < 0x200) ? save[auxAddress[cpu]] : 0;
                     auxAddress[cpu]++;
                 }
@@ -570,8 +590,7 @@ void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value) {
                 if (auxWriteCount[cpu] < 2) {
                     auxAddress[cpu] = 0x100 + value;
                     auxSpiData[cpu] = 0;
-                }
-                else {
+                } else {
                     auxSpiData[cpu] = (auxAddress[cpu] < 0x200) ? save[auxAddress[cpu]] : 0;
                     auxAddress[cpu]++;
                 }
@@ -581,8 +600,7 @@ void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value) {
                 if (auxWriteCount[cpu] < 2) {
                     auxAddress[cpu] = value;
                     auxSpiData[cpu] = 0;
-                }
-                else {
+                } else {
                     if (auxAddress[cpu] < 0x200) {
                         PPCIrqState st = PPCIrqLockByMsr();
                         save[auxAddress[cpu]] = value;
@@ -599,8 +617,7 @@ void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value) {
                 if (auxWriteCount[cpu] < 2) {
                     auxAddress[cpu] = 0x100 + value;
                     auxSpiData[cpu] = 0;
-                }
-                else {
+                } else {
                     if (auxAddress[cpu] < 0x200) {
                         PPCIrqState st = PPCIrqLockByMsr();
                         save[auxAddress[cpu]] = value;
@@ -620,14 +637,16 @@ void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value) {
             }
             break;
 
-        case 0x2000: case 0x8000: case 0x10000: case 0x20000:
+        case 0x2000:
+        case 0x8000:
+        case 0x10000:
+        case 0x20000:
             switch (auxCommand[cpu]) {
             case 0x03:
                 if (auxWriteCount[cpu] < ((saveSize == 0x20000) ? 4 : 3)) {
                     auxAddress[cpu] |= value << ((((saveSize == 0x20000) ? 3 : 2) - auxWriteCount[cpu]) * 8);
                     auxSpiData[cpu] = 0;
-                }
-                else {
+                } else {
                     auxSpiData[cpu] = (auxAddress[cpu] < saveSize) ? save[auxAddress[cpu]] : 0;
                     auxAddress[cpu]++;
                 }
@@ -637,8 +656,7 @@ void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value) {
                 if (auxWriteCount[cpu] < ((saveSize == 0x20000) ? 4 : 3)) {
                     auxAddress[cpu] |= value << ((((saveSize == 0x20000) ? 3 : 2) - auxWriteCount[cpu]) * 8);
                     auxSpiData[cpu] = 0;
-                }
-                else {
+                } else {
                     if (auxAddress[cpu] < saveSize) {
                         PPCIrqState st = PPCIrqLockByMsr();
                         save[auxAddress[cpu]] = value;
@@ -658,14 +676,16 @@ void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value) {
             }
             break;
 
-        case 0x40000: case 0x80000: case 0x100000: case 0x800000:
+        case 0x40000:
+        case 0x80000:
+        case 0x100000:
+        case 0x800000:
             switch (auxCommand[cpu]) {
             case 0x03:
                 if (auxWriteCount[cpu] < 4) {
                     auxAddress[cpu] |= value << ((3 - auxWriteCount[cpu]) * 8);
                     auxSpiData[cpu] = 0;
-                }
-                else {
+                } else {
                     auxSpiData[cpu] = (auxAddress[cpu] < saveSize) ? save[auxAddress[cpu]] : 0;
                     auxAddress[cpu]++;
                 }
@@ -675,8 +695,7 @@ void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value) {
                 if (auxWriteCount[cpu] < 4) {
                     auxAddress[cpu] |= value << ((3 - auxWriteCount[cpu]) * 8);
                     auxSpiData[cpu] = 0;
-                }
-                else {
+                } else {
                     if (auxAddress[cpu] < saveSize) {
                         PPCIrqState st = PPCIrqLockByMsr();
                         save[auxAddress[cpu]] = value;
@@ -712,14 +731,14 @@ void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value) {
         auxWriteCount[cpu] = 0;
 }
 
-void CartridgeNds::writeRomCtrl(bool cpu, uint32_t mask, uint32_t value) {
+void CartridgeNds::writeRomCtrl(bool cpu, uint32_t mask, uint32_t value)
+{
     syncWordReady(cpu);
     bool transfer = false;
 
     romCtrl[cpu] |= (value & BIT(29));
 
-    if (!(romCtrl[cpu] & BIT(31)) && (value & BIT(31)))
-        transfer = true;
+    if (!(romCtrl[cpu] & BIT(31)) && (value & BIT(31))) transfer = true;
 
     mask &= 0xDF7F7FFF;
     romCtrl[cpu] = (romCtrl[cpu] & ~mask) | (value & mask);
@@ -730,9 +749,15 @@ void CartridgeNds::writeRomCtrl(bool cpu, uint32_t mask, uint32_t value) {
 
     uint8_t size = (romCtrl[cpu] & 0x07000000) >> 24;
     switch (size) {
-        case 0: blockSize[cpu] = 0; break;
-        case 7: blockSize[cpu] = 4; break;
-        default: blockSize[cpu] = 0x100 << size; break;
+    case 0:
+        blockSize[cpu] = 0;
+        break;
+    case 7:
+        blockSize[cpu] = 4;
+        break;
+    default:
+        blockSize[cpu] = 0x100 << size;
+        break;
     }
 
     uint64_t command = 0;
@@ -749,31 +774,24 @@ void CartridgeNds::writeRomCtrl(bool cpu, uint32_t mask, uint32_t value) {
     if (rom) {
         if (command == 0x0000000000000000) {
             cmdMode = CMD_HEADER;
-            if (romFile)
-                loadRomSection(0, blockSize[cpu]);
-        }
-        else if (command == 0x9000000000000000 || (command >> 60) == 0x1 || command == 0xB800000000000000) {
+            if (romFile) loadRomSection(0, blockSize[cpu]);
+        } else if (command == 0x9000000000000000 || (command >> 60) == 0x1 || command == 0xB800000000000000) {
             cmdMode = CMD_CHIP;
-        }
-        else if ((command >> 56) == 0x3C) {
+        } else if ((command >> 56) == 0x3C) {
             encrypted[cpu] = true;
-        }
-        else if ((command >> 60) == 0x2) {
+        } else if ((command >> 60) == 0x2) {
             cmdMode = CMD_SECURE;
             romAddrReal[cpu] = ((command & 0x0FFFF00000000000) >> 44) * 0x1000;
 
             if (romFile) {
                 loadRomSection(romAddrReal[cpu], blockSize[cpu]);
                 romAddrVirt[cpu] = 0;
-            }
-            else {
+            } else {
                 romAddrVirt[cpu] = romAddrReal[cpu];
             }
-        }
-        else if ((command >> 60) == 0xA) {
+        } else if ((command >> 60) == 0xA) {
             encrypted[cpu] = false;
-        }
-        else if ((command >> 56) == 0xB7) {
+        } else if ((command >> 56) == 0xB7) {
             cmdMode = CMD_DATA;
             romAddrReal[cpu] = (command >> 24) & romMask;
 
@@ -781,17 +799,14 @@ void CartridgeNds::writeRomCtrl(bool cpu, uint32_t mask, uint32_t value) {
                 if (romAddrReal[cpu] < 0x8000) {
                     loadRomSection(0, 0x8200 + blockSize[cpu]);
                     romAddrVirt[cpu] = romAddrReal[cpu];
-                }
-                else {
+                } else {
                     loadRomSection(romAddrReal[cpu], blockSize[cpu]);
                     romAddrVirt[cpu] = 0;
                 }
-            }
-            else {
+            } else {
                 romAddrVirt[cpu] = romAddrReal[cpu];
             }
-        }
-        else if (command != 0x9F00000000000000) {
+        } else if (command != 0x9F00000000000000) {
             LOG_CRIT("ROM transfer with unknown command: 0x%llX\n", command);
         }
     }
@@ -801,29 +816,25 @@ void CartridgeNds::writeRomCtrl(bool cpu, uint32_t mask, uint32_t value) {
         romCtrl[cpu] &= ~BIT(23);
         romCtrl[cpu] &= ~BIT(31);
 
-        if (auxSpiCnt[cpu] & BIT(14))
-            core->interpreter[cpu].sendInterrupt(19);
-    }
-    else {
+        if (auxSpiCnt[cpu] & BIT(14)) core->interpreter[cpu].sendInterrupt(19);
+    } else {
         armWordReady(cpu);
         readCount[cpu] = 0;
     }
 }
 
-uint32_t CartridgeNds::readRomDataIn(bool cpu) {
+uint32_t CartridgeNds::readRomDataIn(bool cpu)
+{
     syncWordReady(cpu);
-    if (!(romCtrl[cpu] & BIT(23)))
-        return 0;
+    if (!(romCtrl[cpu] & BIT(23))) return 0;
 
     romCtrl[cpu] &= ~BIT(23);
 
     if ((readCount[cpu] += 4) == blockSize[cpu]) {
         romCtrl[cpu] &= ~BIT(31);
 
-        if (auxSpiCnt[cpu] & BIT(14))
-            core->interpreter[cpu].sendInterrupt(19);
-    }
-    else {
+        if (auxSpiCnt[cpu] & BIT(14)) core->interpreter[cpu].sendInterrupt(19);
+    } else {
         armWordReady(cpu);
     }
 
@@ -836,8 +847,8 @@ uint32_t CartridgeNds::readRomDataIn(bool cpu) {
 
     case CMD_SECURE:
         if (!romEncrypted && romAddrReal[cpu] == 0x4000 && readCount[cpu] <= 0x800) {
-            uint64_t data = (readCount[cpu] <= 8) ? 0x6A624F7972636E65 :
-                U8TO64(rom, (romAddrVirt[cpu] + readCount[cpu] - 4) & ~7);
+            uint64_t data =
+                (readCount[cpu] <= 8) ? 0x6A624F7972636E65 : U8TO64(rom, (romAddrVirt[cpu] + readCount[cpu] - 4) & ~7);
 
             initKeycode(3);
             data = encrypt64(data);
@@ -861,7 +872,8 @@ uint32_t CartridgeNds::readRomDataIn(bool cpu) {
     return 0xFFFFFFFF;
 }
 
-void CartridgeGba::saveState(FILE *file) {
+void CartridgeGba::saveState(FILE *file)
+{
     fwrite(&saveSize, sizeof(saveSize), 1, file);
     if (saveSize > 0) fwrite(save, 1, saveSize, file);
     fwrite(&eepromCount, sizeof(eepromCount), 1, file);
@@ -873,7 +885,8 @@ void CartridgeGba::saveState(FILE *file) {
     fwrite(&flashErase, sizeof(flashErase), 1, file);
 }
 
-void CartridgeGba::loadState(FILE *file) {
+void CartridgeGba::loadState(FILE *file)
+{
     fread(&saveSize, sizeof(saveSize), 1, file);
     if (saveSize > 0) fread(save, 1, saveSize, file);
     fread(&eepromCount, sizeof(eepromCount), 1, file);
@@ -889,14 +902,15 @@ void CartridgeGba::loadState(FILE *file) {
 
 #ifdef GEKKO
 #include <gccore.h>
-static uint8_t *s_gbaArena1Base  = nullptr;
-static size_t   s_gbaArena1Bytes = 0;
-static size_t   s_gbaArena1Used  = 0;
-static size_t   s_jitArena1Bytes = 0;
+static uint8_t *s_gbaArena1Base = nullptr;
+static size_t s_gbaArena1Bytes = 0;
+static size_t s_gbaArena1Used = 0;
+static size_t s_jitArena1Bytes = 0;
 
 // Reserve the available arena once, then share it between the active NDS JIT
 // and GBA ROM banks. Only reconfigure between cores, after old code is dead.
-static void InitSharedArena1() {
+static void InitSharedArena1()
+{
     if (!s_gbaArena1Base) {
         PPCIrqState st = PPCIrqLockByMsr();
         uintptr_t lo = ((uintptr_t)SYS_GetArena1Lo() + 31u) & ~(uintptr_t)31u;
@@ -904,19 +918,20 @@ static void InitSharedArena1() {
         const size_t reserve = 512u * 1024u;
         if (hi > lo + reserve + CartridgeGba::GBA_BANK_SIZE) {
             size_t avail = (hi - lo - reserve) & ~((size_t)CartridgeGba::GBA_BANK_SIZE - 1u);
-            s_gbaArena1Base  = (uint8_t*)lo;
+            s_gbaArena1Base = (uint8_t *)lo;
             s_gbaArena1Bytes = avail;
-            SYS_SetArena1Lo((void*)(lo + avail));
+            SYS_SetArena1Lo((void *)(lo + avail));
         }
         PPCIrqUnlockByMsr(st);
     }
 }
 
-void *Wii_ConfigureJitArena(bool standaloneGba, size_t *bytes) {
+void *Wii_ConfigureJitArena(bool standaloneGba, size_t *bytes)
+{
     InitSharedArena1();
     // v1p191 allocates the shared arena to the NDS JIT; standalone GBA
     // uses it for ROM banks. The effect of the larger allocation is unproven.
-//
+    //
     s_jitArena1Bytes = standaloneGba ? 0 : s_gbaArena1Bytes;
     if (s_jitArena1Bytes < 1024u * 1024u) s_jitArena1Bytes = 0;
     s_gbaArena1Used = s_jitArena1Bytes;
@@ -924,7 +939,8 @@ void *Wii_ConfigureJitArena(bool standaloneGba, size_t *bytes) {
     return s_jitArena1Bytes ? s_gbaArena1Base : nullptr;
 }
 
-static uint8_t *AllocGbaArena1Bank(size_t allocBytes) {
+static uint8_t *AllocGbaArena1Bank(size_t allocBytes)
+{
     InitSharedArena1();
     if (s_gbaArena1Base && s_gbaArena1Used + allocBytes <= s_gbaArena1Bytes) {
         uint8_t *p = s_gbaArena1Base + s_gbaArena1Used;
@@ -934,24 +950,24 @@ static uint8_t *AllocGbaArena1Bank(size_t allocBytes) {
     return nullptr;
 }
 
-static bool IsGbaArena1Bank(const uint8_t *p) {
-    return s_gbaArena1Base &&
-           p >= s_gbaArena1Base &&
-           p <  s_gbaArena1Base + s_gbaArena1Bytes;
+static bool IsGbaArena1Bank(const uint8_t *p)
+{
+    return s_gbaArena1Base && p >= s_gbaArena1Base && p < s_gbaArena1Base + s_gbaArena1Bytes;
 }
 #endif
 
-CartridgeGba::~CartridgeGba() {
+CartridgeGba::~CartridgeGba()
+{
     writeSave();
     freeGbaBanks();
 }
 
-void CartridgeGba::freeGbaBanks() {
+void CartridgeGba::freeGbaBanks()
+{
     for (size_t b = 0; b < GBA_MAX_BANKS; b++) {
         if (gbaBanks[b]) {
 #ifdef GEKKO
-            if (!IsGbaArena1Bank(gbaBanks[b]))
-                free(gbaBanks[b]);
+            if (!IsGbaArena1Bank(gbaBanks[b])) free(gbaBanks[b]);
 #else
             free(gbaBanks[b]);
 #endif
@@ -963,13 +979,15 @@ void CartridgeGba::freeGbaBanks() {
 #endif
 }
 
-uint8_t CartridgeGba::readRomByte(size_t offset) const {
+uint8_t CartridgeGba::readRomByte(size_t offset) const
+{
     if (offset >= (size_t)romSize) return 0xFF;
     uint8_t *bank = gbaBanks[offset >> GBA_BANK_SHIFT];
     return bank ? bank[offset & GBA_BANK_MASK] : 0xFF;
 }
 
-bool CartridgeGba::findString(std::string string) {
+bool CartridgeGba::findString(std::string string)
+{
     const size_t len = string.length();
     if (len == 0 || (size_t)romSize < len) return false;
     const uint8_t c0 = (uint8_t)string[0];
@@ -982,8 +1000,7 @@ bool CartridgeGba::findString(std::string string) {
         if (!bank) break;
         const uint8_t *p = &bank[i & GBA_BANK_MASK];
         if (len >= 4) {
-            if (p[0] != c0 || p[1] != c1 || p[2] != c2 || p[3] != c3)
-                continue;
+            if (p[0] != c0 || p[1] != c1 || p[2] != c2 || p[3] != c3) continue;
         } else if (p[0] != c0) {
             continue;
         }
@@ -995,14 +1012,14 @@ bool CartridgeGba::findString(std::string string) {
                 break;
             }
         }
-        if (found)
-            return true;
+        if (found) return true;
     }
 
     return false;
 }
 
-bool CartridgeGba::loadRom() {
+bool CartridgeGba::loadRom()
+{
     if (saveSizes.empty()) {
         saveSizes.push_back(0x00000);
         saveSizes.push_back(0x00200);
@@ -1016,8 +1033,7 @@ bool CartridgeGba::loadRom() {
     if (!Cartridge::loadRom()) return false;
 
     const size_t maxBusBytes = (size_t)GBA_MAX_BANKS * GBA_BANK_SIZE; // 32 MiB
-    if ((size_t)romSize > maxBusBytes)
-        romSize = (int)maxBusBytes;
+    if ((size_t)romSize > maxBusBytes) romSize = (int)maxBusBytes;
 
     size_t loadedBytes = 0;
     for (size_t b = 0; b < GBA_MAX_BANKS && loadedBytes < (size_t)romSize; b++) {
@@ -1028,12 +1044,15 @@ bool CartridgeGba::loadRom() {
 #ifdef GEKKO
         buf = AllocGbaArena1Bank(allocBytes);
 #endif
-        if (!buf)
-            buf = (uint8_t*)memalign(32, allocBytes);
+        if (!buf) buf = (uint8_t *)memalign(32, allocBytes);
         if (!buf) {
 #ifdef GEKKO
             if (FILE *diag = fopen("sd:/gba_alloc_debug.txt", "w")) {
-                fprintf(diag, "bank=%zu loaded=%zu requested=%zu arena1bytes=%zu arena1used=%zu arena1lo=%p arena1hi=%p arena2lo=%p arena2hi=%p\n", b, loadedBytes, allocBytes, s_gbaArena1Bytes, s_gbaArena1Used, SYS_GetArena1Lo(), SYS_GetArena1Hi(), SYS_GetArena2Lo(), SYS_GetArena2Hi());
+                fprintf(
+                    diag,
+                    "bank=%zu loaded=%zu requested=%zu arena1bytes=%zu arena1used=%zu arena1lo=%p arena1hi=%p arena2lo=%p arena2hi=%p\n",
+                    b, loadedBytes, allocBytes, s_gbaArena1Bytes, s_gbaArena1Used, SYS_GetArena1Lo(), SYS_GetArena1Hi(),
+                    SYS_GetArena2Lo(), SYS_GetArena2Hi());
                 fclose(diag);
             }
 #endif
@@ -1042,11 +1061,9 @@ bool CartridgeGba::loadRom() {
             freeGbaBanks();
             return false;
         }
-        if (allocBytes > wantBytes)
-            std::memset(buf + wantBytes, 0xFF, allocBytes - wantBytes);
+        if (allocBytes > wantBytes) std::memset(buf + wantBytes, 0xFF, allocBytes - wantBytes);
         size_t got = fread(buf, 1, wantBytes, romFile);
-        if (got < wantBytes)
-            std::memset(buf + got, 0xFF, wantBytes - got);
+        if (got < wantBytes) std::memset(buf + got, 0xFF, wantBytes - got);
         gbaBanks[b] = buf;
         loadedBytes += wantBytes;
     }
@@ -1055,25 +1072,23 @@ bool CartridgeGba::loadRom() {
     romFile = nullptr;
 
     if (romSize > 0xAC && readRomByte(0xAC) == 'F') {
-        for (romMask = 1; romMask < (uint32_t)romSize; romMask <<= 1);
+        for (romMask = 1; romMask < (uint32_t)romSize; romMask <<= 1)
+            ;
         romMask--;
-    }
-    else {
+    } else {
         romMask = 0x1FFFFFF;
     }
 
-    if (findString("SIIRTC_V"))
-        core->rtc.enableGpRtc();
+    if (findString("SIIRTC_V")) core->rtc.enableGpRtc();
 
     core->memory.updateMap9(0x08000000, 0x0A000000);
     core->memory.updateMap7(0x08000000, 0x0D000000);
 
     if (saveSize == -1) {
-        const std::string saveStrs[] = { "EEPROM_V", "SRAM_V", "FLASH_V", "FLASH512_V", "FLASH1M_V" };
+        const std::string saveStrs[] = {"EEPROM_V", "SRAM_V", "FLASH_V", "FLASH512_V", "FLASH1M_V"};
 
         for (int i = 0; i < 5; i++) {
-            if (!findString(saveStrs[i]))
-                continue;
+            if (!findString(saveStrs[i])) continue;
 
             switch (i) {
             case 0:
@@ -1084,7 +1099,8 @@ bool CartridgeGba::loadRom() {
                 resizeSave(0x8000, false);
                 return true;
 
-            case 2: case 3:
+            case 2:
+            case 3:
                 LOG_INFO("Detected FLASH 64KB save type\n");
                 resizeSave(0x10000, false);
                 return true;
@@ -1099,13 +1115,13 @@ bool CartridgeGba::loadRom() {
     return true;
 }
 
-uint8_t CartridgeGba::eepromRead() {
+uint8_t CartridgeGba::eepromRead()
+{
     if (saveSize == -1) {
         if (eepromCount == 9) {
             LOG_INFO("Detected EEPROM 0.5KB save type\n");
             resizeSave(0x200, false);
-        }
-        else {
+        } else {
             LOG_INFO("Detected EEPROM 8KB save type\n");
             resizeSave(0x2000, false);
         }
@@ -1127,29 +1143,25 @@ uint8_t CartridgeGba::eepromRead() {
 
             return value;
         }
-    }
-    else if (eepromDone) {
+    } else if (eepromDone) {
         return 1;
     }
 
     return 0;
 }
 
-void CartridgeGba::eepromWrite(uint8_t value) {
+void CartridgeGba::eepromWrite(uint8_t value)
+{
     eepromDone = false;
 
     uint8_t length = (saveSize == 0x200) ? 8 : 16;
 
     if (eepromCount < length) {
         eepromCmd |= (value & BIT(0)) << (16 - ++eepromCount);
-    }
-    else if (((eepromCmd & 0xC000) >> 14) == 0x3) {
-        if (eepromCount < length + 1)
-            eepromCount++;
-    }
-    else if (((eepromCmd & 0xC000) >> 14) == 0x2) {
-        if (++eepromCount <= length + 64)
-            eepromData |= (uint64_t)(value & BIT(0)) << (length + 64 - eepromCount);
+    } else if (((eepromCmd & 0xC000) >> 14) == 0x3) {
+        if (eepromCount < length + 1) eepromCount++;
+    } else if (((eepromCmd & 0xC000) >> 14) == 0x2) {
+        if (++eepromCount <= length + 64) eepromData |= (uint64_t)(value & BIT(0)) << (length + 64 - eepromCount);
 
         if (eepromCount >= length + 65) {
             if (saveSize == -1) {
@@ -1172,19 +1184,17 @@ void CartridgeGba::eepromWrite(uint8_t value) {
     }
 }
 
-uint8_t CartridgeGba::sramRead(uint32_t address) {
+uint8_t CartridgeGba::sramRead(uint32_t address)
+{
     if (saveSize == 0x8000) {
         return save[address & 0x7FFF];
-    }
-    else if (saveSize == 0x10000 || saveSize == 0x20000) {
+    } else if (saveSize == 0x10000 || saveSize == 0x20000) {
         address = 0xE000000 | (address & 0xFFFF);
         if (flashCmd == 0x90 && address == 0xE000000) {
             return 0xC2;
-        }
-        else if (flashCmd == 0x90 && address == 0xE000001) {
+        } else if (flashCmd == 0x90 && address == 0xE000001) {
             return (saveSize == 0x10000) ? 0x1C : 0x09;
-        }
-        else {
+        } else {
             if (bankSwap) address += 0x10000;
             return save[address - 0xE000000];
         }
@@ -1193,14 +1203,14 @@ uint8_t CartridgeGba::sramRead(uint32_t address) {
     return 0xFF;
 }
 
-void CartridgeGba::sramWrite(uint32_t address, uint8_t value) {
+void CartridgeGba::sramWrite(uint32_t address, uint8_t value)
+{
     if (saveSize == 0x8000) {
         PPCIrqState st = PPCIrqLockByMsr();
         save[address & 0x7FFF] = value;
         saveDirty = true;
         PPCIrqUnlockByMsr(st);
-    }
-    else if (saveSize == 0x10000 || saveSize == 0x20000) {
+    } else if (saveSize == 0x10000 || saveSize == 0x20000) {
         address = 0xE000000 | (address & 0xFFFF);
         if (flashCmd == 0xA0) {
             if (bankSwap) address += 0x10000;
@@ -1209,29 +1219,24 @@ void CartridgeGba::sramWrite(uint32_t address, uint8_t value) {
             saveDirty = true;
             PPCIrqUnlockByMsr(st);
             flashCmd = 0xF0;
-        }
-        else if (flashErase && (address & ~0x000F000) == 0xE000000 && (value & 0xFF) == 0x30) {
+        } else if (flashErase && (address & ~0x000F000) == 0xE000000 && (value & 0xFF) == 0x30) {
             if (bankSwap) address += 0x10000;
             PPCIrqState st = PPCIrqLockByMsr();
             memset(&save[address - 0xE000000], 0xFF, 0x1000 * sizeof(uint8_t));
             saveDirty = true;
             PPCIrqUnlockByMsr(st);
             flashErase = false;
-        }
-        else if (saveSize == 0x20000 && flashCmd == 0xB0 && address == 0xE000000) {
+        } else if (saveSize == 0x20000 && flashCmd == 0xB0 && address == 0xE000000) {
             bankSwap = value;
             flashCmd = 0xF0;
-        }
-        else if (address == 0xE005555) {
+        } else if (address == 0xE005555) {
             flashCmd = value;
 
             if (flashCmd == 0x80) {
                 flashErase = true;
-            }
-            else if (flashCmd != 0xAA) {
+            } else if (flashCmd != 0xAA) {
                 flashErase = false;
-            }
-            else if (flashErase && flashCmd == 0x10) {
+            } else if (flashErase && flashCmd == 0x10) {
                 PPCIrqState st = PPCIrqLockByMsr();
                 memset(save, 0xFF, saveSize * sizeof(uint8_t));
                 saveDirty = true;

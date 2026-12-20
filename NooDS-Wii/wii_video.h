@@ -33,35 +33,35 @@
 #define GBA_SCREEN_HEIGHT 160
 
 struct WiiVideoSystem {
-    void*    xfbList[2];
-    int      currentXfb;
-    u8*      texDataTop;
-    u8*      texDataBottom;
+    void *xfbList[2];
+    int currentXfb;
+    u8 *texDataTop;
+    u8 *texDataBottom;
     GXTexObj texObjTop;
     GXTexObj texObjBottom;
-    bool     lastGbaMode;
+    bool lastGbaMode;
 };
 
 #define DEBUG_OVERLAY_WIDTH  256
-#define DEBUG_OVERLAY_HEIGHT  64
+#define DEBUG_OVERLAY_HEIGHT 64
 
 struct WiiDebugOverlay {
-    u8*      texData;
+    u8 *texData;
     GXTexObj texObj;
-    bool     enabled;
+    bool enabled;
 };
 
 void Wii_VideoInit();
-void Wii_VideoRender(const uint32_t* srcTop, const uint32_t* srcBottom,
-                     bool gbaMode = false, bool uploadTextures = true);
-bool Wii_GetTouchScreenRect(float* outLeft, float* outTop,
-                            float* outRight, float* outBottom);
+void Wii_VideoRender(const uint32_t *srcTop, const uint32_t *srcBottom, bool gbaMode = false,
+                     bool uploadTextures = true);
+bool Wii_GetTouchScreenRect(float *outLeft, float *outTop, float *outRight, float *outBottom);
 void Wii_VideoFlushAsync();
 // v1.112: the next Wii_VideoRender source pointers are ready-made RGB565 textures
 void Wii_VideoSetPreTiled(bool on);
-void Wii_VideoSetDirect3D(const void* tex3d, uint32_t texGen, int screenIdx, uint32_t backdropRgb6, bool opaque3d, const void* behindTex = nullptr, uint32_t behindGen = 0);
+void Wii_VideoSetDirect3D(const void *tex3d, uint32_t texGen, int screenIdx, uint32_t backdropRgb6, bool opaque3d,
+                          const void *behindTex = nullptr, uint32_t behindGen = 0);
 struct WiiDirectM5Layer {
-    const void* tex;
+    const void *tex;
     uint32_t texGen;
     uint16_t width;
     uint16_t height;
@@ -76,7 +76,7 @@ struct WiiDirectM5Info {
     int screenIdx;
     uint32_t backdropRgb6;
 };
-void Wii_VideoSetDirectM5(const WiiDirectM5Info* info);
+void Wii_VideoSetDirectM5(const WiiDirectM5Info *info);
 // v1.108: GX is shared between the display loop and the emulator thread (hardware 3D)
 uint32_t Wii_VideoRetraceCount();
 void Wii_VideoDumpTiming(FILE *f);
@@ -86,7 +86,7 @@ void Wii_GxCopyFilter(bool display);
 void Wii_GxRestoreDisplayState();
 void Wii_DrawCursor(float x, float y);
 void Wii_DebugOverlayInit();
-void Wii_DebugOverlayPrint(int line, const char* fmt, ...);
+void Wii_DebugOverlayPrint(int line, const char *fmt, ...);
 void Wii_DebugOverlaySetEnabled(bool enabled);
 bool Wii_DebugOverlayHasDirty();
 

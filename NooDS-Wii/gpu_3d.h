@@ -28,18 +28,14 @@
 
 class Core;
 
-enum GXState {
-    GX_IDLE = 0,
-    GX_RUNNING,
-    GX_HALTED
-};
+enum GXState { GX_IDLE = 0, GX_RUNNING, GX_HALTED };
 
 struct Entry {
     uint8_t command;
     uint32_t param;
 
-    Entry(): command(0), param(0) {}
-    Entry(uint8_t command, uint32_t param): command(command), param(param) {}
+    Entry() : command(0), param(0) {}
+    Entry(uint8_t command, uint32_t param) : command(command), param(param) {}
 };
 
 struct G3dNoInit {};
@@ -47,11 +43,24 @@ struct G3dNoInit {};
 struct Matrix {
     int32_t data[4 * 4];
 
-    Matrix() {
-        data[0] = 1 << 12; data[1] = 0; data[2] = 0; data[3] = 0;
-        data[4] = 0; data[5] = 1 << 12; data[6] = 0; data[7] = 0;
-        data[8] = 0; data[9] = 0; data[10] = 1 << 12; data[11] = 0;
-        data[12] = 0; data[13] = 0; data[14] = 0; data[15] = 1 << 12;
+    Matrix()
+    {
+        data[0] = 1 << 12;
+        data[1] = 0;
+        data[2] = 0;
+        data[3] = 0;
+        data[4] = 0;
+        data[5] = 1 << 12;
+        data[6] = 0;
+        data[7] = 0;
+        data[8] = 0;
+        data[9] = 0;
+        data[10] = 1 << 12;
+        data[11] = 0;
+        data[12] = 0;
+        data[13] = 0;
+        data[14] = 0;
+        data[15] = 1 << 12;
     }
     explicit Matrix(G3dNoInit) {}
 
@@ -61,20 +70,20 @@ struct Matrix {
 struct Vector {
     int32_t x, y, z;
 
-    Vector(): x(0), y(0), z(0) {}
+    Vector() : x(0), y(0), z(0) {}
     explicit Vector(G3dNoInit) {}
 
     int32_t operator*(Vector &vtr);
     Vector operator*(Matrix &mtx);
 };
 
-struct Vertex: Vector {
+struct Vertex : Vector {
     int32_t w;
     int16_t s, t;
     uint32_t color;
 
-    Vertex(): Vector(), w(0), s(0), t(0), color(0) {}
-    explicit Vertex(G3dNoInit): Vector(G3dNoInit{}) {}
+    Vertex() : Vector(), w(0), s(0), t(0), color(0) {}
+    explicit Vertex(G3dNoInit) : Vector(G3dNoInit{}) {}
 
     Vertex operator*(Matrix &mtx);
 };
@@ -107,10 +116,10 @@ struct _Polygon {
 #endif
 
 #if NOODS_GX_HW_TNL
-static constexpr uint32_t HW_MAX_VERTS     = 9216;
-static constexpr uint32_t HW_MAX_BATCHES   = 2048;
-static constexpr uint32_t HW_MAX_POS_MTX   = 2048;
-static constexpr uint32_t HW_MAX_PROJ_MTX  = 64;
+static constexpr uint32_t HW_MAX_VERTS = 9216;
+static constexpr uint32_t HW_MAX_BATCHES = 2048;
+static constexpr uint32_t HW_MAX_POS_MTX = 2048;
+static constexpr uint32_t HW_MAX_PROJ_MTX = 64;
 static constexpr uint32_t HW_MAX_VIEWPORTS = 32;
 
 static constexpr uint8_t HW_FLAG_SKINNED = 1u << 0;
@@ -128,9 +137,9 @@ struct HwPosMtx {
 
 struct HwProjMtx {
     float m[4][4];
-    uint8_t type;       // 0 = GX_PERSPECTIVE, 1 = GX_ORTHOGRAPHIC
-    uint8_t flipZ;      // 1 if DS p[11] > 0
-    uint8_t foldIntoPos;// 1 if general affine projection in m[0..2][0..3]
+    uint8_t type;        // 0 = GX_PERSPECTIVE, 1 = GX_ORTHOGRAPHIC
+    uint8_t flipZ;       // 1 if DS p[11] > 0
+    uint8_t foldIntoPos; // 1 if general affine projection in m[0..2][0..3]
     uint8_t pad;
 };
 
@@ -144,20 +153,21 @@ struct HwBatch {
     uint16_t firstVert, vertCount;
     uint16_t posMtxIdx;
     uint8_t projMtxIdx, vpIdx;
-    uint8_t primType;   // 0=tris, 1=quads, 2=tristrip, 3=quadstrip
-    uint8_t cullMode;   // 0=none, 1=front(keep CCW), 2=back(keep CW), 3=all(skip)
+    uint8_t primType; // 0=tris, 1=quads, 2=tristrip, 3=quadstrip
+    uint8_t cullMode; // 0=none, 1=front(keep CCW), 2=back(keep CW), 3=all(skip)
     uint8_t textureFmt;
-    uint8_t mode;       // 0=modulate, 1=decal, 2=toon, 3=shadow
-    uint8_t alpha;      // 0..63
-    uint8_t id;         // 0..63
-    uint8_t flags;      // HW_FLAG_SKINNED
-    uint8_t bits;       // b0:repS b1:repT b2:flipS b3:flipT b4:trans0 b5:transNewDepth b6:depthTestEqual b7:fog
+    uint8_t mode;  // 0=modulate, 1=decal, 2=toon, 3=shadow
+    uint8_t alpha; // 0..63
+    uint8_t id;    // 0..63
+    uint8_t flags; // HW_FLAG_SKINNED
+    uint8_t bits;  // b0:repS b1:repT b2:flipS b3:flipT b4:trans0 b5:transNewDepth b6:depthTestEqual b7:fog
 };
 #endif
 
 class Gpu3D {
     friend class ArmPpcJit;
-public:
+
+  public:
     _Polygon *polygonsOut = polygons2;
     Vertex *verticesOut = vertices2;
     uint16_t polygonCountOut = 0;
@@ -177,17 +187,29 @@ public:
     bool hwWBufferOut = false;
 #endif
 
-    Gpu3D(Core *core): core(core) {}
+    Gpu3D(Core *core) : core(core) {}
     void saveState(FILE *file);
     void loadState(FILE *file);
 
     void runCommands();
     void swapBuffers();
-    bool shouldSwap() { return state == GX_HALTED; }
+    bool shouldSwap()
+    {
+        return state == GX_HALTED;
+    }
 
-    uint32_t readGxStat() { return gxStat; }
-    uint32_t readPosResult(int index) { return posResult[index]; }
-    uint32_t readVecResult(int index) { return vecResult[index]; }
+    uint32_t readGxStat()
+    {
+        return gxStat;
+    }
+    uint32_t readPosResult(int index)
+    {
+        return posResult[index];
+    }
+    uint32_t readVecResult(int index)
+    {
+        return vecResult[index];
+    }
     uint32_t readRamCount();
     uint32_t readClipMtxResult(int index);
     uint32_t readVecMtxResult(int index);
@@ -235,17 +257,21 @@ public:
     void writeGxStat(uint32_t mask, uint32_t value);
 
     // v1.115: whole-word write to a geometry command port
-    void writeCommandPort(uint32_t cmd, uint32_t value) { addEntry(Entry(cmd, value)); }
+    void writeCommandPort(uint32_t cmd, uint32_t value)
+    {
+        addEntry(Entry(cmd, value));
+    }
     // v1.117: is this (word-aligned) address a geometry command port, and for which command
-    static inline bool commandPort(uint32_t address, uint32_t &cmd) {
+    static inline bool commandPort(uint32_t address, uint32_t &cmd)
+    {
         const uint32_t off = address - 0x4000440;
         if (off >= 0x18C || (off & 3)) return false;
         cmd = (off >> 2) + 0x10;
-        static const uint32_t valid[4] = { 0x1FFF0000u, 0x001F0FFFu, 0x00010003u, 0x00070001u };
+        static const uint32_t valid[4] = {0x1FFF0000u, 0x001F0FFFu, 0x00010003u, 0x00070001u};
         return (valid[cmd >> 5] & (1u << (cmd & 31))) != 0;
     }
 
-private:
+  private:
     Core *core;
 
     GXState state = GX_IDLE;
@@ -255,28 +281,61 @@ private:
     struct EntryFifo {
         Entry *buf = nullptr;
         uint32_t cap = 0, head = 0, count = 0;
-        ~EntryFifo() { delete[] buf; }
-        size_t size() const { return count; }
-        bool empty() const { return count == 0; }
-        Entry &front() { return buf[head]; }
-        Entry &operator[](size_t i) { return buf[(head + i) & (cap - 1)]; }
-        void clear() { head = count = 0; }
-        void pop_front() { head = (head + 1) & (cap - 1); count--; }
-        void pop_front_n(uint32_t n) { head = (head + n) & (cap - 1); count -= n; }
-        void ensureExtra(uint32_t extra) {
-            while (count + extra > cap) grow();
+        ~EntryFifo()
+        {
+            delete[] buf;
         }
-        void push_back(const Entry &e) {
+        size_t size() const
+        {
+            return count;
+        }
+        bool empty() const
+        {
+            return count == 0;
+        }
+        Entry &front()
+        {
+            return buf[head];
+        }
+        Entry &operator[](size_t i)
+        {
+            return buf[(head + i) & (cap - 1)];
+        }
+        void clear()
+        {
+            head = count = 0;
+        }
+        void pop_front()
+        {
+            head = (head + 1) & (cap - 1);
+            count--;
+        }
+        void pop_front_n(uint32_t n)
+        {
+            head = (head + n) & (cap - 1);
+            count -= n;
+        }
+        void ensureExtra(uint32_t extra)
+        {
+            while (count + extra > cap)
+                grow();
+        }
+        void push_back(const Entry &e)
+        {
             if (count == cap) grow();
             buf[(head + count) & (cap - 1)] = e;
             count++;
         }
-        void grow() {
+        void grow()
+        {
             const uint32_t ncap = cap ? cap * 2 : 1024;
             Entry *nb = new Entry[ncap];
-            for (uint32_t i = 0; i < count; i++) nb[i] = buf[(head + i) & (cap - 1)];
+            for (uint32_t i = 0; i < count; i++)
+                nb[i] = buf[(head + i) & (cap - 1)];
             delete[] buf;
-            buf = nb; cap = ncap; head = 0;
+            buf = nb;
+            cap = ncap;
+            head = 0;
         }
     };
     EntryFifo fifo;
@@ -285,12 +344,20 @@ private:
         uint32_t cap = 0, head = 0, wordCount = 0;
         uint32_t entryCount = 0;
         uint32_t decCmds = 0;
-        ~RawFifo() { delete[] buf; }
-        void clear() { head = wordCount = entryCount = decCmds = 0; }
-        void ensureExtra(uint32_t extra) {
+        ~RawFifo()
+        {
+            delete[] buf;
+        }
+        void clear()
+        {
+            head = wordCount = entryCount = decCmds = 0;
+        }
+        void ensureExtra(uint32_t extra)
+        {
             if (wordCount + extra <= cap) return;
             uint32_t ncap = cap ? cap * 2u : 4096u;
-            while (wordCount + extra > ncap) ncap *= 2u;
+            while (wordCount + extra > ncap)
+                ncap *= 2u;
             uint32_t *nb = new uint32_t[ncap];
             const uint32_t mask = cap ? (cap - 1u) : 0u;
             for (uint32_t i = 0; i < wordCount; ++i)
@@ -331,7 +398,8 @@ private:
     static constexpr uint32_t kNormalCacheSize = 1u << NOODS_NORMAL_CACHE_BITS;
     NormalCacheEntry normalCache[kNormalCacheSize] = {};
     uint32_t normalCacheEpoch = 1;
-    inline void invalidateNormalCache() {
+    inline void invalidateNormalCache()
+    {
         if (++normalCacheEpoch == 0u) {
             normalCacheEpoch = 1u;
             memset(normalCache, 0, sizeof(normalCache));
@@ -386,8 +454,8 @@ private:
     void rebuildLightCache();
     __attribute__((noinline)) void normalCmdSlow(uint32_t param);
 
-    uint16_t viewport[4] = { 0, 0, 256, 192 };
-    uint16_t viewportNext[4] = { 0, 0, 256, 192 };
+    uint16_t viewport[4] = {0, 0, 256, 192};
+    uint16_t viewportNext[4] = {0, 0, 256, 192};
 
     uint32_t gxFifo = 0x00000000;
     uint32_t gxStat = 0x04000000;

@@ -28,12 +28,11 @@ struct Setting {
     void *value;
     bool isString;
 
-    Setting(std::string name, void *value, bool isString):
-        name(name), value(value), isString(isString) {}
+    Setting(std::string name, void *value, bool isString) : name(name), value(value), isString(isString) {}
 };
 
 class Settings {
-public:
+  public:
     static int directBoot;
     static int romInRam;
     static int fpsLimiter;
@@ -41,22 +40,22 @@ public:
     static int autoFrameskip;
     static int threaded2D;
     static int threaded3D;
-    static int gx3D;            // v1.108: 1 = DS 3D drawn by the Wii GPU, 0 = software rasteriser
+    static int gx3D; // v1.108: 1 = DS 3D drawn by the Wii GPU, 0 = software rasteriser
     static int highRes3D;
     static int screenGhost;
     static int emulateAudio;
     static int audio16Bit;
-    static int monoAudio;       // 0 = stereo, 1 = mono
+    static int monoAudio; // 0 = stereo, 1 = mono
     static int savesFolder;
     static int statesFolder;
     static int cheatsFolder;
     static int screenFilter;
-    static int screenLayout;    // 0=Vertical, 1=Side-Side, 2=HybridTop, 3=HybridBot, 4=Scr1Only, 5=Scr2Only
-    static int screen1Size;     // 0=Auto, 1=0.50x..8=2.50x, 9=Off
-    static int screen2Size;     // 0=Auto, 1=0.50x..8=2.50x, 9=Off
-    static int screenSwap;      // 0=Off, 1=On
-    static int wiiScreenGap;    // 0=0px, 1=2px, 2=8px, 3=16px, 4=32px
-    static int armJit;          // 0=Off (Interpreter), 1=On (PPC JIT Recompiler)
+    static int screenLayout; // 0=Vertical, 1=Side-Side, 2=HybridTop, 3=HybridBot, 4=Scr1Only, 5=Scr2Only
+    static int screen1Size;  // 0=Auto, 1=0.50x..8=2.50x, 9=Off
+    static int screen2Size;  // 0=Auto, 1=0.50x..8=2.50x, 9=Off
+    static int screenSwap;   // 0=Off, 1=On
+    static int wiiScreenGap; // 0=0px, 1=2px, 2=8px, 3=16px, 4=32px
+    static int armJit;       // 0=Off (Interpreter), 1=On (PPC JIT Recompiler)
     // v1p171: 0 = cycle-exact GBA bus model (default, matches v1p170).
     //         1 = relaxed GBA timing: skips the cartridge prefetch/waitstate
     //         model for roughly 3x speed, but changes cycle counts and fails
@@ -67,8 +66,8 @@ public:
     static int stylusEdgeClamp; // 0=Off (release outside), 1=On (clamp to nearest edge)
 
     static constexpr int FRAMESKIP_COUNT = 14;
-    static const int     FRAMESKIP_VALUES[FRAMESKIP_COUNT];
-    static int  frameskipToIndex(int fs);
+    static const int FRAMESKIP_VALUES[FRAMESKIP_COUNT];
+    static int frameskipToIndex(int fs);
     static void stepFrameskip(int dir);
 
     static std::string bios9Path;
@@ -82,7 +81,7 @@ public:
     static bool load(std::string path = ".");
     static bool save();
 
-private:
+  private:
     static std::vector<Setting> settings;
     Settings() {}
 };

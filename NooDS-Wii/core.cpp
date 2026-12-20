@@ -26,69 +26,64 @@
 #endif
 
 extern "C" {
-    #include <tuxedo/thread.h>
-    #include <tuxedo/ppc/intrinsics.h>
-    #include <tuxedo/ppc/clock.h>
+#include <tuxedo/thread.h>
+#include <tuxedo/ppc/intrinsics.h>
+#include <tuxedo/ppc/clock.h>
 }
 
 #include "core.h"
 
-extern void* Noods_MEM2_Alloc(size_t size);
-extern void  Noods_MEM2_Free(void* ptr);
+extern void *Noods_MEM2_Alloc(size_t size);
+extern void Noods_MEM2_Free(void *ptr);
 
 // ---------------------------------------------------------------------------
 // Custom allocators — route to MEM2
 // ---------------------------------------------------------------------------
-void* Core::operator new(size_t size) {
-    void* p = Noods_MEM2_Alloc(size);
+void *Core::operator new(size_t size)
+{
+    void *p = Noods_MEM2_Alloc(size);
     if (!p) throw std::bad_alloc();
     return p;
 }
-void Core::operator delete(void* p) noexcept { Noods_MEM2_Free(p); }
+void Core::operator delete(void *p) noexcept
+{
+    Noods_MEM2_Free(p);
+}
 
-void* Core::operator new[](size_t size) {
-    void* p = Noods_MEM2_Alloc(size);
+void *Core::operator new[](size_t size)
+{
+    void *p = Noods_MEM2_Alloc(size);
     if (!p) throw std::bad_alloc();
     return p;
 }
-void Core::operator delete[](void* p) noexcept { Noods_MEM2_Free(p); }
-
-static void shim_gbaSioTransfer(void* obj, int /*arg*/) {
-    static_cast<Memory*>(obj)->completeGbaSioTransfer();
+void Core::operator delete[](void *p) noexcept
+{
+    Noods_MEM2_Free(p);
 }
 
-static void shim_gpuGbaHblankDma(void* obj, int /*arg*/) {
-    static_cast<Gpu*>(obj)->gbaHblankDma();
+static void shim_gbaSioTransfer(void *obj, int /*arg*/)
+{
+    static_cast<Memory *>(obj)->completeGbaSioTransfer();
+}
+
+static void shim_gpuGbaHblankDma(void *obj, int /*arg*/)
+{
+    static_cast<Gpu *>(obj)->gbaHblankDma();
 }
 
 // ---------------------------------------------------------------------------
 // Constructor
 // ---------------------------------------------------------------------------
-Core::Core(std::string ndsRom, std::string gbaRom, int id,
-           int ndsRomFd,  int gbaRomFd,
-           int ndsSaveFd, int gbaSaveFd,
+Core::Core(std::string ndsRom, std::string gbaRom, int id, int ndsRomFd, int gbaRomFd, int ndsSaveFd, int gbaSaveFd,
            int ndsStateFd, int gbaStateFd, int ndsCheatFd)
-    : id(id),
-      actionReplay(this), cartridgeGba(this), cartridgeNds(this),
-      cp15(this), divSqrt(this), dldi(this),
-      dma { Dma(this, 0), Dma(this, 1) },
-      gpu(this),
-      gpu2D { Gpu2D(this, 0), Gpu2D(this, 1) },
-      gpu3D(this), gpu3DRenderer(this),
-      hleArm7(this),
-      hleBios { HleBios(this, 0, HleBios::swiTable9),
-                HleBios(this, 1, HleBios::swiTable7),
-                HleBios(this, 1, HleBios::swiTableGba) },
-      input(this),
-      interpreter { Interpreter(this, 0), Interpreter(this, 1) },
-      ipc(this),
-      memory(this, (gbaRom != "" || gbaRomFd != -1) && ndsRom == "" && ndsRomFd == -1),
-      rtc(this), saveStates(this),
-      spi(this), spu(this),
-      timers { Timers(this, 0), Timers(this, 1) },
-      wifi(this),
-      running(0),
-      lastFpsTimeTicks(0),
+    : id(id), actionReplay(this), cartridgeGba(this), cartridgeNds(this), cp15(this), divSqrt(this), dldi(this),
+      dma{Dma(this, 0), Dma(this, 1)}, gpu(this), gpu2D{Gpu2D(this, 0), Gpu2D(this, 1)}, gpu3D(this),
+      gpu3DRenderer(this), hleArm7(this),
+      hleBios{HleBios(this, 0, HleBios::swiTable9), HleBios(this, 1, HleBios::swiTable7),
+              HleBios(this, 1, HleBios::swiTableGba)},
+      input(this), interpreter{Interpreter(this, 0), Interpreter(this, 1)}, ipc(this),
+      memory(this, (gbaRom != "" || gbaRomFd != -1) && ndsRom == "" && ndsRomFd == -1), rtc(this), saveStates(this),
+      spi(this), spu(this), timers{Timers(this, 0), Timers(this, 1)}, wifi(this), running(0), lastFpsTimeTicks(0),
       fpsCount(0)
 {
     // ------------------------------------------------------------------
@@ -100,42 +95,42 @@ Core::Core(std::string ndsRom, std::string gbaRom, int id,
     // ------------------------------------------------------------------
 
     // Core self-tasks
-    tasks[UPDATE_RUN]       = SchedCallback(shim_updateRun,   this);
-    tasks[RESET_CYCLES]     = SchedCallback(shim_resetCycles, this);
+    tasks[UPDATE_RUN] = SchedCallback(shim_updateRun, this);
+    tasks[RESET_CYCLES] = SchedCallback(shim_resetCycles, this);
 
     // Cartridge — arg selects ARM9 (0) or ARM7 (1)
     tasks[CART9_WORD_READY] = SchedCallback(shim_cartWordReady, &cartridgeNds, 0);
     tasks[CART7_WORD_READY] = SchedCallback(shim_cartWordReady, &cartridgeNds, 1);
 
     // DMA — ARM9 channels 0-3
-    tasks[DMA9_TRANSFER0]   = SchedCallback(shim_dmaTransfer, &dma[0], 0);
-    tasks[DMA9_TRANSFER1]   = SchedCallback(shim_dmaTransfer, &dma[0], 1);
-    tasks[DMA9_TRANSFER2]   = SchedCallback(shim_dmaTransfer, &dma[0], 2);
-    tasks[DMA9_TRANSFER3]   = SchedCallback(shim_dmaTransfer, &dma[0], 3);
+    tasks[DMA9_TRANSFER0] = SchedCallback(shim_dmaTransfer, &dma[0], 0);
+    tasks[DMA9_TRANSFER1] = SchedCallback(shim_dmaTransfer, &dma[0], 1);
+    tasks[DMA9_TRANSFER2] = SchedCallback(shim_dmaTransfer, &dma[0], 2);
+    tasks[DMA9_TRANSFER3] = SchedCallback(shim_dmaTransfer, &dma[0], 3);
 
     // DMA — ARM7 channels 0-3
-    tasks[DMA7_TRANSFER0]   = SchedCallback(shim_dmaTransfer, &dma[1], 0);
-    tasks[DMA7_TRANSFER1]   = SchedCallback(shim_dmaTransfer, &dma[1], 1);
-    tasks[DMA7_TRANSFER2]   = SchedCallback(shim_dmaTransfer, &dma[1], 2);
-    tasks[DMA7_TRANSFER3]   = SchedCallback(shim_dmaTransfer, &dma[1], 3);
+    tasks[DMA7_TRANSFER0] = SchedCallback(shim_dmaTransfer, &dma[1], 0);
+    tasks[DMA7_TRANSFER1] = SchedCallback(shim_dmaTransfer, &dma[1], 1);
+    tasks[DMA7_TRANSFER2] = SchedCallback(shim_dmaTransfer, &dma[1], 2);
+    tasks[DMA7_TRANSFER3] = SchedCallback(shim_dmaTransfer, &dma[1], 3);
 
     // GPU scanlines
-    tasks[NDS_SCANLINE256]  = SchedCallback(shim_gpuScanline256,   &gpu);
-    tasks[NDS_SCANLINE355]  = SchedCallback(shim_gpuScanline355,   &gpu);
-    tasks[GBA_SCANLINE240]  = SchedCallback(shim_gpuGbaScanline240, &gpu);
-    tasks[GBA_SCANLINE308]  = SchedCallback(shim_gpuGbaScanline308, &gpu);
-    tasks[GBA_HBLANK_DMA]   = SchedCallback(shim_gpuGbaHblankDma,   &gpu);
+    tasks[NDS_SCANLINE256] = SchedCallback(shim_gpuScanline256, &gpu);
+    tasks[NDS_SCANLINE355] = SchedCallback(shim_gpuScanline355, &gpu);
+    tasks[GBA_SCANLINE240] = SchedCallback(shim_gpuGbaScanline240, &gpu);
+    tasks[GBA_SCANLINE308] = SchedCallback(shim_gpuGbaScanline308, &gpu);
+    tasks[GBA_HBLANK_DMA] = SchedCallback(shim_gpuGbaHblankDma, &gpu);
 
     // GPU 3D command FIFO
-    tasks[GPU3D_COMMANDS]   = SchedCallback(shim_gpu3dCommands, &gpu3D);
+    tasks[GPU3D_COMMANDS] = SchedCallback(shim_gpu3dCommands, &gpu3D);
 
     // CPU interrupts
-    tasks[ARM9_INTERRUPT]   = SchedCallback(shim_interpreterInterrupt, &interpreter[0]);
-    tasks[ARM7_INTERRUPT]   = SchedCallback(shim_interpreterInterrupt, &interpreter[1]);
+    tasks[ARM9_INTERRUPT] = SchedCallback(shim_interpreterInterrupt, &interpreter[0]);
+    tasks[ARM7_INTERRUPT] = SchedCallback(shim_interpreterInterrupt, &interpreter[1]);
 
     // SPU
-    tasks[NDS_SPU_SAMPLE]   = SchedCallback(shim_spuSample,    &spu);
-    tasks[GBA_SPU_SAMPLE]   = SchedCallback(shim_spuGbaSample, &spu);
+    tasks[NDS_SPU_SAMPLE] = SchedCallback(shim_spuSample, &spu);
+    tasks[GBA_SPU_SAMPLE] = SchedCallback(shim_spuGbaSample, &spu);
 
     // Timers — ARM9 channels 0-3
     tasks[TIMER9_OVERFLOW0] = SchedCallback(shim_timersOverflow, &timers[0], 0);
@@ -150,9 +145,9 @@ Core::Core(std::string ndsRom, std::string gbaRom, int id,
     tasks[TIMER7_OVERFLOW3] = SchedCallback(shim_timersOverflow, &timers[1], 3);
 
     // WiFi — CMD_REPLY / CMD_ACK are integer constants from wifi.h
-    tasks[WIFI_COUNT_MS]    = SchedCallback(shim_wifiCountMs, &wifi);
+    tasks[WIFI_COUNT_MS] = SchedCallback(shim_wifiCountMs, &wifi);
     tasks[WIFI_TRANS_REPLY] = SchedCallback(shim_wifiTransmit, &wifi, CMD_REPLY);
-    tasks[WIFI_TRANS_ACK]   = SchedCallback(shim_wifiTransmit, &wifi, CMD_ACK);
+    tasks[WIFI_TRANS_ACK] = SchedCallback(shim_wifiTransmit, &wifi, CMD_ACK);
     tasks[GBA_SIO_TRANSFER] = SchedCallback(shim_gbaSioTransfer, &memory);
 
 #if NOODS_JIT
@@ -165,7 +160,8 @@ Core::Core(std::string ndsRom, std::string gbaRom, int id,
     void *jitMemory = Wii_ConfigureJitArena(jitGbaOnly, &jitBytes);
 #if NOODS_TEST_MEM_DIAG
     struct mallinfo mi = mallinfo();
-    SYS_Report("[NOODS] TEST_ARENA pool=%p bytes=%u heap=%u free=%u used=%u\n", jitMemory, (unsigned)jitBytes, (unsigned)mi.arena, (unsigned)mi.fordblks, (unsigned)mi.uordblks);
+    SYS_Report("[NOODS] TEST_ARENA pool=%p bytes=%u heap=%u free=%u used=%u\n", jitMemory, (unsigned)jitBytes,
+               (unsigned)mi.arena, (unsigned)mi.fordblks, (unsigned)mi.uordblks);
 #endif
 #if NOODS_TEST_RESERVE_MIB
     static void *reserved = nullptr;
@@ -181,22 +177,21 @@ Core::Core(std::string ndsRom, std::string gbaRom, int id,
     // BIOS / firmware loading
     // ------------------------------------------------------------------
     bool standaloneGba = (gbaRom != "" || gbaRomFd != -1) && ndsRom == "" && ndsRomFd == -1;
-    bool required = (!standaloneGba && !Settings::directBoot) ||
-                    (ndsRom == "" && gbaRom == "" &&
-                     ndsRomFd == -1 && gbaRomFd == -1);
+    bool required =
+        (!standaloneGba && !Settings::directBoot) || (ndsRom == "" && gbaRom == "" && ndsRomFd == -1 && gbaRomFd == -1);
 
     if (!memory.loadBios9() && required) throw ERROR_BIOS;
     if (!memory.loadBios7() && required) throw ERROR_BIOS;
-    if (!spi.loadFirmware()  && required) throw ERROR_FIRM;
+    if (!spi.loadFirmware() && required) throw ERROR_FIRM;
     realGbaBios = memory.loadGbaBios();
 
     // ------------------------------------------------------------------
     // Initial scheduling
     // ------------------------------------------------------------------
-    schedule(RESET_CYCLES,    0x7FFFFFFF);
+    schedule(RESET_CYCLES, 0x7FFFFFFF);
     schedule(NDS_SCANLINE256, 256 * 6);
     schedule(NDS_SCANLINE355, 355 * 6);
-    schedule(NDS_SPU_SAMPLE,  512 * 2);
+    schedule(NDS_SPU_SAMPLE, 512 * 2);
 
     dsiMode = Settings::dsiMode;
     updateRun();
@@ -210,8 +205,7 @@ Core::Core(std::string ndsRom, std::string gbaRom, int id,
     // GBA ROM
     // ------------------------------------------------------------------
     if (gbaRom != "" || gbaRomFd != -1) {
-        if (!cartridgeGba.setRom(gbaRom, gbaRomFd, gbaSaveFd, gbaStateFd, -1))
-            throw ERROR_ROM;
+        if (!cartridgeGba.setRom(gbaRom, gbaRomFd, gbaSaveFd, gbaStateFd, -1)) throw ERROR_ROM;
 
         if (standaloneGba) {
             memory.write<uint16_t>(0, 0x4000304, 0x8003);
@@ -226,8 +220,7 @@ Core::Core(std::string ndsRom, std::string gbaRom, int id,
 #if NOODS_TEST_MEM_DIAG
         SYS_Report("[NOODS] TEST_ROM_START inram=%d\n", Settings::romInRam);
 #endif
-        if (!cartridgeNds.setRom(ndsRom, ndsRomFd, ndsSaveFd, ndsStateFd, ndsCheatFd))
-            throw ERROR_ROM;
+        if (!cartridgeNds.setRom(ndsRom, ndsRomFd, ndsSaveFd, ndsStateFd, ndsCheatFd)) throw ERROR_ROM;
 
 #if NOODS_TEST_MEM_DIAG
         SYS_Report("[NOODS] TEST_ROM_LOADED\n");
@@ -241,20 +234,20 @@ Core::Core(std::string ndsRom, std::string gbaRom, int id,
             cp15.write(1, 0, 0, 0x0005707D);
             cp15.write(9, 1, 0, 0x0300000A);
             cp15.write(9, 1, 1, 0x00000020);
-            memory.write<uint8_t> (0,  0x4000247, 0x03);
-            memory.write<uint8_t> (0,  0x4000300, 0x01);
-            memory.write<uint8_t> (1,  0x4000300, 0x01);
-            memory.write<uint16_t>(0,  0x4000304, 0x0001);
-            memory.write<uint16_t>(1,  0x4000504, 0x0200);
-            memory.write<uint32_t>(0,  0x27FF800, 0x00001FC2);
-            memory.write<uint32_t>(0,  0x27FF804, 0x00001FC2);
-            memory.write<uint16_t>(0,  0x27FF850, 0x5835);
-            memory.write<uint16_t>(0,  0x27FF880, 0x0007);
-            memory.write<uint16_t>(0,  0x27FF884, 0x0006);
-            memory.write<uint32_t>(0,  0x27FFC00, 0x00001FC2);
-            memory.write<uint32_t>(0,  0x27FFC04, 0x00001FC2);
-            memory.write<uint16_t>(0,  0x27FFC10, 0x5835);
-            memory.write<uint16_t>(0,  0x27FFC40, 0x0001);
+            memory.write<uint8_t>(0, 0x4000247, 0x03);
+            memory.write<uint8_t>(0, 0x4000300, 0x01);
+            memory.write<uint8_t>(1, 0x4000300, 0x01);
+            memory.write<uint16_t>(0, 0x4000304, 0x0001);
+            memory.write<uint16_t>(1, 0x4000504, 0x0200);
+            memory.write<uint32_t>(0, 0x27FF800, 0x00001FC2);
+            memory.write<uint32_t>(0, 0x27FF804, 0x00001FC2);
+            memory.write<uint16_t>(0, 0x27FF850, 0x5835);
+            memory.write<uint16_t>(0, 0x27FF880, 0x0007);
+            memory.write<uint16_t>(0, 0x27FF884, 0x0006);
+            memory.write<uint32_t>(0, 0x27FFC00, 0x00001FC2);
+            memory.write<uint32_t>(0, 0x27FFC04, 0x00001FC2);
+            memory.write<uint16_t>(0, 0x27FFC10, 0x5835);
+            memory.write<uint16_t>(0, 0x27FFC40, 0x0001);
 #if NOODS_TEST_MEM_DIAG
             SYS_Report("[NOODS] TEST_DIRECT_BOOT_START\n");
 #endif
@@ -286,12 +279,13 @@ Core::Core(std::string ndsRom, std::string gbaRom, int id,
 // ---------------------------------------------------------------------------
 // State save / load
 // ---------------------------------------------------------------------------
-void Core::saveState(FILE* file) {
+void Core::saveState(FILE *file)
+{
     cartridgeNds.materializeWordReady(0);
     cartridgeNds.materializeWordReady(1);
-    fwrite(&arm7Hle,      sizeof(arm7Hle),      1, file);
-    fwrite(&dsiMode,      sizeof(dsiMode),      1, file);
-    fwrite(&gbaMode,      sizeof(gbaMode),      1, file);
+    fwrite(&arm7Hle, sizeof(arm7Hle), 1, file);
+    fwrite(&dsiMode, sizeof(dsiMode), 1, file);
+    fwrite(&gbaMode, sizeof(gbaMode), 1, file);
     fwrite(&globalCycles, sizeof(globalCycles), 1, file);
 
     uint32_t count = static_cast<uint32_t>(events.size());
@@ -302,13 +296,14 @@ void Core::saveState(FILE* file) {
     gbaBus.saveState(file);
 }
 
-void Core::loadState(FILE* file) {
+void Core::loadState(FILE *file)
+{
 #if NOODS_JIT && NOODS_JIT_POLL_SKIP
     ArmPpcJit::pollEpoch++;
 #endif
-    fread(&arm7Hle,      sizeof(arm7Hle),      1, file);
-    fread(&dsiMode,      sizeof(dsiMode),      1, file);
-    fread(&gbaMode,      sizeof(gbaMode),      1, file);
+    fread(&arm7Hle, sizeof(arm7Hle), 1, file);
+    fread(&dsiMode, sizeof(dsiMode), 1, file);
+    fread(&gbaMode, sizeof(gbaMode), 1, file);
     fread(&globalCycles, sizeof(globalCycles), 1, file);
     memory.gbaModeCached = gbaMode;
 
@@ -330,7 +325,8 @@ void Core::loadState(FILE* file) {
 // ---------------------------------------------------------------------------
 uint32_t g_evCnt[12];
 
-void Core::updateRun() {
+void Core::updateRun()
+{
     g_evCnt[7]++;
     if (interpreter[0].halted && interpreter[1].halted)
         runFunc = &Interpreter::runCoreNone;
@@ -363,7 +359,8 @@ void Core::updateRun() {
 // ---------------------------------------------------------------------------
 // resetCycles — prevent globalCycles overflow every ~2 billion ticks
 // ---------------------------------------------------------------------------
-void Core::resetCycles() {
+void Core::resetCycles()
+{
     spu.wakeSpuSchedule();
     divSqrt.resetCycles(globalCycles);
     cartridgeNds.resetCycles(globalCycles);
@@ -383,7 +380,8 @@ void Core::resetCycles() {
 // ---------------------------------------------------------------------------
 // schedule — insert a new event in sorted order (binary search insertion)
 // ---------------------------------------------------------------------------
-void Core::schedule(SchedTask task, uint32_t cycles) {
+void Core::schedule(SchedTask task, uint32_t cycles)
+{
     events.insertUpperBound(SchedEvent(task, globalCycles + cycles));
 #if NOODS_JIT && NOODS_JIT_BLOCKS
     if (events.frontCycles < ArmPpcJit::linkLimit) ArmPpcJit::linkLimit = events.frontCycles;
@@ -393,7 +391,8 @@ void Core::schedule(SchedTask task, uint32_t cycles) {
 // ---------------------------------------------------------------------------
 // enterGbaMode
 // ---------------------------------------------------------------------------
-void Core::enterGbaMode() {
+void Core::enterGbaMode()
+{
     gbaMode = true;
     memory.gbaModeCached = true;
     gbaBus.reset();
@@ -403,11 +402,11 @@ void Core::enterGbaMode() {
     updateRun();
 
     events.clear();
-    schedule(RESET_CYCLES,    0x7FFFFFFF);
-    schedule(GBA_HBLANK_DMA,  240 * 4);
+    schedule(RESET_CYCLES, 0x7FFFFFFF);
+    schedule(GBA_HBLANK_DMA, 240 * 4);
     schedule(GBA_SCANLINE240, 240 * 4 + 46);
     schedule(GBA_SCANLINE308, 308 * 4);
-    schedule(GBA_SPU_SAMPLE,  512);
+    schedule(GBA_SPU_SAMPLE, 512);
 
     memory.updateMap7(0x00000000, 0xFFFFFFFF);
     interpreter[1].init();
@@ -437,7 +436,8 @@ void Core::enterGbaMode() {
 #ifndef NOODS_AUTOSKIP_MAX
 #define NOODS_AUTOSKIP_MAX 63
 #endif
-void Core::endFrame() {
+void Core::endFrame()
+{
     PPCIrqState st = PPCIrqLockByMsr();
     running = 0;
     frameEnded = true;
@@ -445,8 +445,7 @@ void Core::endFrame() {
 
     fpsCount++;
 
-    if (arm7Hle)
-        hleArm7.runFrame();
+    if (arm7Hle) hleArm7.runFrame();
 
 #if !NOODS_TEST_FAST
     if (Settings::fpsLimiter) {
@@ -456,10 +455,10 @@ void Core::endFrame() {
         // While the audio ring is below its target the schedule runs about 2.8% fast (if the host has the headroom), so
         // the cushion that rides out heavy-frame bursts is rebuilt instead of staying at whatever the last burst left.
         const uint64_t framePeriodTicks = PPCUsToTicks(16667);
-        const uint64_t schedPeriodTicks = (Settings::emulateAudio && spu.ringLow()) ? PPCUsToTicks(NOODS_REFILL_PERIOD_US) : framePeriodTicks;
+        const uint64_t schedPeriodTicks =
+            (Settings::emulateAudio && spu.ringLow()) ? PPCUsToTicks(NOODS_REFILL_PERIOD_US) : framePeriodTicks;
         uint64_t frameNow = PPCGetTickCount();
-        if (nextFrameDeadlineTicks == 0)
-            nextFrameDeadlineTicks = frameNow + framePeriodTicks;
+        if (nextFrameDeadlineTicks == 0) nextFrameDeadlineTicks = frameNow + framePeriodTicks;
         if (frameNow < nextFrameDeadlineTicks) {
             KThreadSleepTicks(nextFrameDeadlineTicks - frameNow);
             nextFrameDeadlineTicks += schedPeriodTicks;
@@ -467,7 +466,8 @@ void Core::endFrame() {
         } else {
             // Behind real time. Auto frameskip leaves the next frame unrendered (at most seven in a row) so the
             // emulated game keeps running at full speed; it only triggers when the host cannot keep up.
-            if (Settings::autoFrameskip && frameNow - nextFrameDeadlineTicks > PPCUsToTicks(1000) && autoSkipRun < NOODS_AUTOSKIP_MAX) {
+            if (Settings::autoFrameskip && frameNow - nextFrameDeadlineTicks > PPCUsToTicks(1000) &&
+                autoSkipRun < NOODS_AUTOSKIP_MAX) {
                 gpu.skipNextRender();
                 autoSkipRun++;
             } else {
@@ -483,14 +483,13 @@ void Core::endFrame() {
     }
 #endif
 
-    uint64_t now     = PPCGetTickCount();
+    uint64_t now = PPCGetTickCount();
     uint64_t elapsed = now - lastFpsTimeTicks;
     if (elapsed >= PPCMsToTicks(1000)) {
-        fps              = fpsCount;
-        fpsCount         = 0;
+        fps = fpsCount;
+        fpsCount = 0;
         lastFpsTimeTicks = now;
     }
 
-    if (wifi.shouldSchedule())
-        wifi.scheduleInit();
+    if (wifi.shouldSchedule()) wifi.scheduleInit();
 }

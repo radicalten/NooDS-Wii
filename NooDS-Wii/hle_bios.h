@@ -26,19 +26,22 @@
 class Core;
 
 class HleBios {
-public:
-    static int (HleBios::*swiTable9[0x21])(uint32_t**);
-    static int (HleBios::*swiTable7[0x21])(uint32_t**);
-    static int (HleBios::*swiTableGba[0x21])(uint32_t**);
+  public:
+    static int (HleBios::*swiTable9[0x21])(uint32_t **);
+    static int (HleBios::*swiTable7[0x21])(uint32_t **);
+    static int (HleBios::*swiTableGba[0x21])(uint32_t **);
 
-    HleBios(Core *core, bool arm7, int (HleBios::**swiTable)(uint32_t**)):
-        core(core), arm7(arm7), swiTable(swiTable) {}
+    HleBios(Core *core, bool arm7, int (HleBios::**swiTable)(uint32_t **)) : core(core), arm7(arm7), swiTable(swiTable)
+    {}
     void saveState(FILE *file);
     void loadState(FILE *file);
 
     int execute(uint8_t vector, uint32_t **registers);
     void checkWaitFlags();
-    bool shouldCheck() { return waitFlags; }
+    bool shouldCheck()
+    {
+        return waitFlags;
+    }
 
     int swiRegRamReset(uint32_t **registers);
     int swiWaitByLoop(uint32_t **registers);
@@ -69,10 +72,10 @@ public:
     int swiGetVolumeTable(uint32_t **registers);
     int swiUnknown(uint32_t **registers);
 
-private:
+  private:
     Core *core;
     bool arm7;
-    int (HleBios::**swiTable)(uint32_t**);
+    int (HleBios::**swiTable)(uint32_t **);
 
     static const uint16_t affineTable[0x100];
     uint32_t waitFlags = 0;

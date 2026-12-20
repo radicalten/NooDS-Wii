@@ -27,24 +27,63 @@ class Core;
 
 class DivSqrt {
     friend class ArmPpcJit;
-public:
-    DivSqrt(Core *core): core(core) {}
+
+  public:
+    DivSqrt(Core *core) : core(core) {}
     void saveState(FILE *file);
     void loadState(FILE *file);
 
-    uint16_t readDivCnt() { flushDiv(); return divCnt; }
-    uint32_t readDivNumerL() { return divNumer; }
-    uint32_t readDivNumerH() { return divNumer >> 32; }
-    uint32_t readDivDenomL() { return divDenom; }
-    uint32_t readDivDenomH() { return divDenom >> 32; }
-    uint32_t readDivResultL() { flushDiv(); return divResult; }
-    uint32_t readDivResultH() { flushDiv(); return divResult >> 32; }
-    uint32_t readDivRemResultL() { flushDiv(); return divRemResult; }
-    uint32_t readDivRemResultH() { flushDiv(); return divRemResult >> 32; }
+    uint16_t readDivCnt()
+    {
+        flushDiv();
+        return divCnt;
+    }
+    uint32_t readDivNumerL()
+    {
+        return divNumer;
+    }
+    uint32_t readDivNumerH()
+    {
+        return divNumer >> 32;
+    }
+    uint32_t readDivDenomL()
+    {
+        return divDenom;
+    }
+    uint32_t readDivDenomH()
+    {
+        return divDenom >> 32;
+    }
+    uint32_t readDivResultL()
+    {
+        flushDiv();
+        return divResult;
+    }
+    uint32_t readDivResultH()
+    {
+        flushDiv();
+        return divResult >> 32;
+    }
+    uint32_t readDivRemResultL()
+    {
+        flushDiv();
+        return divRemResult;
+    }
+    uint32_t readDivRemResultH()
+    {
+        flushDiv();
+        return divRemResult >> 32;
+    }
     uint16_t readSqrtCnt();
     uint32_t readSqrtResult();
-    uint32_t readSqrtParamL() { return sqrtParam; }
-    uint32_t readSqrtParamH() { return sqrtParam >> 32; }
+    uint32_t readSqrtParamL()
+    {
+        return sqrtParam;
+    }
+    uint32_t readSqrtParamH()
+    {
+        return sqrtParam >> 32;
+    }
 
     void writeDivCnt(uint16_t mask, uint16_t value);
     void writeDivNumerL(uint32_t mask, uint32_t value);
@@ -55,25 +94,32 @@ public:
     void writeSqrtParamL(uint32_t mask, uint32_t value);
     void writeSqrtParamH(uint32_t mask, uint32_t value);
     void resetCycles(uint32_t elapsedCycles);
-    void readDivInputs(uint32_t &nL, uint32_t &nH, uint32_t &dL, uint32_t &dH) const {
-        nL = (uint32_t)divNumer; nH = (uint32_t)(divNumer >> 32);
-        dL = (uint32_t)divDenom; dH = (uint32_t)(divDenom >> 32);
+    void readDivInputs(uint32_t &nL, uint32_t &nH, uint32_t &dL, uint32_t &dH) const
+    {
+        nL = (uint32_t)divNumer;
+        nH = (uint32_t)(divNumer >> 32);
+        dL = (uint32_t)divDenom;
+        dH = (uint32_t)(divDenom >> 32);
     }
-    void writeDivInputs(uint32_t nL, uint32_t nH, uint32_t dL, uint32_t dH) {
+    void writeDivInputs(uint32_t nL, uint32_t nH, uint32_t dL, uint32_t dH)
+    {
         divNumer = (int64_t)((uint64_t)nL | ((uint64_t)nH << 32));
         divDenom = (int64_t)((uint64_t)dL | ((uint64_t)dH << 32));
         divDirty = true;
     }
-    void readSqrtInputs(uint32_t &pL, uint32_t &pH) const {
-        pL = (uint32_t)sqrtParam; pH = (uint32_t)(sqrtParam >> 32);
+    void readSqrtInputs(uint32_t &pL, uint32_t &pH) const
+    {
+        pL = (uint32_t)sqrtParam;
+        pH = (uint32_t)(sqrtParam >> 32);
     }
-    void writeSqrtInputs(uint32_t pL, uint32_t pH) {
+    void writeSqrtInputs(uint32_t pL, uint32_t pH)
+    {
         updateSquareRoot();
         sqrtParam = (uint64_t)pL | ((uint64_t)pH << 32);
         scheduleSquareRoot();
     }
 
-private:
+  private:
     Core *core;
 
     uint16_t divCnt = 0;
@@ -89,7 +135,10 @@ private:
     bool divDirty = false;
     bool sqrtDirty = false;
 
-    inline void flushDiv() { if (divDirty) divide(); }
+    inline void flushDiv()
+    {
+        if (divDirty) divide();
+    }
     void divide();
     void squareRoot();
     void updateSquareRoot();
