@@ -651,6 +651,12 @@ void Gpu2D::drawGbaScanline(int line) {
 
 // DS BG mode 0, one text layer, no objects/windows/effective blending.
 // Compose straight into the visible line; transparency selects the backdrop.
+// A whole 256-pixel row of the framebuffer is written next: its cache lines are claimed first,
+// so they are not read from memory only to be overwritten.
+static inline void claimRow(uint32_t *row) { claimRange(row, 256 * sizeof(uint32_t)); }
+static inline void rowFill(uint32_t *row, int byte) { claimRow(row); memset(row, byte, 256 * sizeof(uint32_t)); }
+static inline void rowCopy(uint32_t *row, const uint32_t *from) { claimRow(row); memcpy(row, from, 256 * sizeof(uint32_t)); }
+
 bool Gpu2D::soloTextLine(int bg, int line, uint32_t backdrop, bool raw) {
     const uint16_t cnt = bgCnt[bg];
     if ((cnt & BIT(6)) && (mosaic & 15)) return false;
@@ -664,6 +670,7 @@ bool Gpu2D::soloTextLine(int bg, int line, uint32_t backdrop, bool raw) {
         extPalettes[bg + ((bg < 2 && (cnt & BIT(13))) ? 2 : 0)] : nullptr;
     const uint32_t back = rgb5ToRgb6(backdrop);
     uint32_t *const out = &framebuffer[line * 256];
+    claimRow(out);
     const int width = 256 + (hofs & 7);
     for (int i = 0; i < width; i += 8) {
         const int xo = (i + hofs) & 511;
@@ -1179,7 +1186,7 @@ void Gpu2D::drawScanline(int line) {
                         }
                         if (bg0AllOn) {
                             if (!directGx3DLineZero[line]) {
-                                memset(&framebuffer[line * 256], 0, 256 * sizeof(uint32_t));
+                                rowFill(&framebuffer[line * 256], 0);
                                 directGx3DLineZero[line] = true;
                                 directGx3DObjValid[line] = false;
                                 pre3dOutDirect[line] = false;
@@ -1338,7 +1345,7 @@ void Gpu2D::drawScanline(int line) {
                 l1Needed = false;
                 if (objectLineCount == 0) {
                     if (!directGxM5LineZero[line]) {
-                        memset(&framebuffer[line * 256], 0, 256 * sizeof(uint32_t));
+                        rowFill(&framebuffer[line * 256], 0);
                         directGxM5LineZero[line] = true;
                         lineCacheValid[line] = false;
                         fbGen++;
@@ -1370,7 +1377,7 @@ void Gpu2D::drawScanline(int line) {
                         uint32_t *const dst = &framebuffer[line * 256];
                         if (oMin >= oMax) {
                             if (!directGxM5LineZero[line]) {
-                                memset(dst, 0, 256 * sizeof(uint32_t));
+                                rowFill(dst, 0);
                                 directGxM5LineZero[line] = true;
                                 lineCacheValid[line] = false;
                                 fbGen++;
@@ -1504,7 +1511,7 @@ void Gpu2D::drawScanline(int line) {
                             uint32_t *const dst = &framebuffer[line * 256];
                             if (!pre3dHasFront[line]) {
                                 if (!directGx3DLineZero[line]) {
-                                    memset(dst, 0, 256 * sizeof(uint32_t));
+                                    rowFill(dst, 0);
                                     directGx3DLineZero[line] = true;
                                     fbGen++; fbStripGen[line >> 2]++;
                                 }
@@ -1535,7 +1542,7 @@ void Gpu2D::drawScanline(int line) {
                         return;
                     }
                     fbGen++; fbStripGen[line >> 2]++;
-                    memcpy(&framebuffer[line * 256], &pre3dCache[line * 256], 256 * sizeof(uint32_t));
+                    rowCopy(&framebuffer[line * 256], &pre3dCache[line * 256]);
                     pre3dOutPure2D[line] = true;
                     pre3dOutBright[line] = masterBright;
                     winMaskValid = false;
@@ -1551,7 +1558,7 @@ void Gpu2D::drawScanline(int line) {
                 uint32_t *const dst = &framebuffer[line * 256];
                 if (!pre3dHasFront[line]) {
                     if (alphaCls == 1u) {
-                        memcpy(dst, line3D, 256 * sizeof(uint32_t));
+                        rowCopy(dst, line3D);
                     } else {
                         for (int i = 0; i < 256; i++) {
                             const uint32_t p3 = line3D[i];
@@ -1616,7 +1623,7 @@ void Gpu2D::drawScanline(int line) {
                     if (!anyObj) {
                         fbGen++; fbStripGen[line >> 2]++;
                         pre3dOutPure2D[line] = false;
-                        memcpy(&framebuffer[line * 256], core->gpu3DRenderer.getLine(line), 256 * sizeof(uint32_t));
+                        rowCopy(&framebuffer[line * 256], core->gpu3DRenderer.getLine(line));
                         winMaskValid = false;
                         objectLineCount = 0;
                         l1Needed = false;
@@ -1656,7 +1663,7 @@ void Gpu2D::drawScanline(int line) {
             l1Needed = false;
             uint32_t *dst = &framebuffer[line * 256];
             if (mbMode == 2) {
-                memset(dst, 0, 256 * sizeof(uint32_t));
+                rowFill(dst, 0);
             } else {
                 for (int i = 0; i < 256; i++) dst[i] = 0x3FFFFu;
             }
@@ -1700,7 +1707,7 @@ void Gpu2D::drawScanline(int line) {
             }
         }
         if (dispMode == 0) {
-            memset(&framebuffer[line * 256], 0xFF, 256 * sizeof(uint32_t));
+            rowFill(&framebuffer[line * 256], 0xFF);
         } else if (dispMode == 2) {
             uint32_t addr = 0x6800000 + ((dispCnt >> 1) & 0x60000) + line * 256 * 2;
             uint32_t *dst = &framebuffer[line * 256];
@@ -1732,7 +1739,7 @@ void Gpu2D::drawScanline(int line) {
         ((bldCnt & 0xC0) == 0 || ((bldCnt & 0x80) && bldY == 0))) {
         if (directGx3DFrame) {
             if (!directGx3DLineZero[line]) {
-                memset(&framebuffer[line * 256], 0, 256 * sizeof(uint32_t));
+                rowFill(&framebuffer[line * 256], 0);
                 directGx3DLineZero[line] = true;
                 pre3dOutDirect[line] = false;
                 fbGen++; fbStripGen[line >> 2]++;
@@ -1810,7 +1817,7 @@ void Gpu2D::drawScanline(int line) {
             if (bg0AllOn) {
                 if (directGx3DFrame) {
                     if (!directGx3DLineZero[line]) {
-                        memset(&framebuffer[line * 256], 0, 256 * sizeof(uint32_t));
+                        rowFill(&framebuffer[line * 256], 0);
                         directGx3DLineZero[line] = true;
                         pre3dOutDirect[line] = false;
                         fbGen++; fbStripGen[line >> 2]++;
@@ -1822,7 +1829,7 @@ void Gpu2D::drawScanline(int line) {
                 }
                 const uint8_t alphaCls = core->gpu3DRenderer.getLineAlphaClass(line);
                 if (alphaCls == 1u) {
-                    memcpy(&framebuffer[line * 256], core->gpu3DRenderer.getLine(line), 256 * sizeof(uint32_t));
+                    rowCopy(&framebuffer[line * 256], core->gpu3DRenderer.getLine(line));
                     winMaskValid = false;
                     objectLineCount = 0;
                     l1Needed = false;
@@ -1950,7 +1957,7 @@ void Gpu2D::drawScanline(int line) {
             if (m5Hit) {
                 if (dispCnt & BIT(11)) { internalX[1] += bgPB[1]; internalY[1] += bgPD[1]; }
                 if (dispCnt & BIT(10)) { internalX[0] += bgPB[0]; internalY[0] += bgPD[0]; }
-                memcpy(&framebuffer[line * 256], &mode5BgPx[line * 256], 256 * sizeof(uint32_t));
+                rowCopy(&framebuffer[line * 256], &mode5BgPx[line * 256]);
                 l1Needed = false;
                 goto apply_master_bright;
             }
@@ -2000,7 +2007,7 @@ void Gpu2D::drawScanline(int line) {
                 if (dispCnt & BIT(10)) { internalX[0] += bgPB[0]; internalY[0] += bgPD[0]; }
                 const uint32_t *const bgPx = &mode5BgPx[line * 256];
                 uint32_t *const dst = &framebuffer[line * 256];
-                memcpy(dst, bgPx, 256 * sizeof(uint32_t));
+                rowCopy(dst, bgPx);
                 if (oMin < oMax) {
                     const int8_t *const bgPr = &mode5BgPrio[line * 256];
                     const uint32_t *const l0 = layers[0];
@@ -2188,7 +2195,7 @@ void Gpu2D::drawScanline(int line) {
                         uint32_t *const dst = &framebuffer[line * 256];
                         if (!hasFront) {
                             if (!directGx3DLineZero[line]) {
-                                memset(dst, 0, 256 * sizeof(uint32_t));
+                                rowFill(dst, 0);
                                 directGx3DLineZero[line] = true;
                                 fbGen++; fbStripGen[line >> 2]++;
                             }
@@ -2209,9 +2216,9 @@ void Gpu2D::drawScanline(int line) {
                 uint32_t *const dst = &framebuffer[line * 256];
                 const uint8_t alphaCls = core->gpu3DRenderer.getLineAlphaClass(line);
                 if (!hasFront && alphaCls == 1u) {
-                    memcpy(dst, line3D, 256 * sizeof(uint32_t));
+                    rowCopy(dst, line3D);
                 } else if (!hasFront && alphaCls == 0u) {
-                    memcpy(dst, c2d, 256 * sizeof(uint32_t));
+                    rowCopy(dst, c2d);
                 } else {
                     for (int i = 0; i < 256; i++) {
                         const uint8_t fl = f2d[i];
@@ -2259,7 +2266,7 @@ void Gpu2D::drawScanline(int line) {
                     if (bg0AllOn) {
                         if (oMin >= oMax) {
                             if (!directGx3DLineZero[line]) {
-                                memset(dst, 0, 256 * sizeof(uint32_t));
+                                rowFill(dst, 0);
                                 directGx3DLineZero[line] = true;
                                 pre3dOutDirect[line] = false;
                                 fbGen++; fbStripGen[line >> 2]++;
@@ -2301,7 +2308,7 @@ void Gpu2D::drawScanline(int line) {
                 const uint8_t alphaCls = core->gpu3DRenderer.getLineAlphaClass(line);
                 const int oMin = objMinX, oMax = objMaxX;
                 if (bg0AllOn && alphaCls == 1u) {
-                    memcpy(dst, line3D, 256 * sizeof(uint32_t));
+                    rowCopy(dst, line3D);
                     if (oMin < oMax) {
                         for (int i = oMin; i < oMax; i++) {
                             if (p0[i] < p3d) dst[i] = rgb5ToRgb6(l0[i]);
@@ -2406,6 +2413,7 @@ mode5_semi_blend:
             // v1.80: raw line and visible framebuffer are identical here.
             // Convert once and write both destinations, avoiding a 1 KB copy.
             uint32_t *dst = &framebuffer[line * 256];
+            claimRow(dst);
             if (!rawNeeded) {
                 for (int i = 0; i < 256; i++) dst[i] = rgb5ToRgb6(layers[0][i]);
                 goto apply_master_bright;
@@ -2436,6 +2444,7 @@ mode5_semi_blend:
         if (!hasSpecial) {
             if (dispMode == 1) {
                 uint32_t *dst = &framebuffer[line * 256];
+                claimRow(dst);
                 if (!rawNeeded) {
                     for (int i = 0; i < 256; i++) dst[i] = rgb5ToRgb6(layers[0][i]);
                     goto apply_master_bright;
@@ -2622,10 +2631,10 @@ copy_display_mode:
     // Copy the final image to the framebuffer
     switch (dispMode) {
     case 0:
-        memset(&framebuffer[line * 256], 0xFF, 256 * sizeof(uint32_t));
+        rowFill(&framebuffer[line * 256], 0xFF);
         break;
     case 1:
-        memcpy(&framebuffer[line * 256], layers[0], 256 * sizeof(uint32_t));
+        rowCopy(&framebuffer[line * 256], layers[0]);
         break;
     case 2: {
         uint32_t addr = 0x6800000 + ((dispCnt >> 1) & 0x60000) + line * 256 * 2;

@@ -91,7 +91,7 @@ private:
     uint8_t *palette, *oam;
     uint8_t **extPalettes;
 
-    uint32_t framebuffer[256 * 192] = {};
+    alignas(32) uint32_t framebuffer[256 * 192] = {}; // rows start on cache lines (claimRow)
     uint32_t layers[2][256] = {};
     int8_t priorities[2][256] = {};
     int8_t blendBits[2][256] = {};

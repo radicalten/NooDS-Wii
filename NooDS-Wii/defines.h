@@ -101,6 +101,13 @@ static inline void claimAppended(void *record, size_t size, const void *bufferEn
         claimCacheLine(line);
 }
 
+// For a block about to be overwritten from start to end: claims the lines that lie wholly in it.
+static inline void claimRange(void *start, size_t bytes) {
+    uint8_t *line = (uint8_t *)(((uintptr_t)start + 31u) & ~(uintptr_t)31u);
+    for (uint8_t *const end = (uint8_t *)start + bytes; line + 32 <= end; line += 32)
+        claimCacheLine(line);
+}
+
 // Simple bit macro
 #define BIT(i) (1 << (i))
 
