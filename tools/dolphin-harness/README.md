@@ -197,3 +197,21 @@ to 2048 for ~62 ms at the cost of the occasional hold slice in the race load).
 
 Limiter on, wall(VI) ms/frame (one deterministic run): f1100-1200 16.50, f1200-1350 16.56, f1350-1400 16.67,
 f1400-1500 17.33, f1500-2100 16.44, f2100-2700 16.56, f2700-3200 16.57; f1100-3200 16.56 (100.6%).
+
+## Longer auto-skip runs while behind (default now 63)
+
+With the audio cushion fixed, the f1400-1500 shortfall was the rendered frames inside the bursts: a rendered frame costs
+about 11 ms more than a skipped one (2D + 3D present, plus ~1.1 ms of texture hand-off after `runCore`), and with at most
+7 skipped frames in a row one frame in eight was rendered even though the schedule was already behind. `NOODS_AUTOSKIP_MAX`
+is now 63: while the emulator is more than 1 ms behind its schedule it renders at most one frame in 64 (the run resets as
+soon as it catches up), so the cost only appears during bursts. Limiter on, wall(VI) ms/frame, limiter-on single run:
+
+| NOODS_AUTOSKIP_MAX | f1400-1500 | f1100-3200 |
+|---|---|---|
+| 7 | 17.33 (96.2%) | 16.56 |
+| 31 | 16.83 (99.0%) | 16.56 |
+| 63 | 16.67 over 100 frames (17.33 for f1400-1450, 16.00 for f1450-1500) | 16.56 |
+| 127 | 16.67 (100.0%) | 16.56 |
+
+Windows f1100-1200 16.50, f1200-1400 16.58, f1500-2100 16.56, f2100-2700 16.56, f2700-3200 16.57. Every 100-frame window is
+at or above 100%; the 50-frame split of the burst still shows the 17.33 / 16.00 pair (one VI of quantisation in each).

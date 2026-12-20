@@ -435,7 +435,7 @@ void Core::enterGbaMode() {
 // endFrame
 // ---------------------------------------------------------------------------
 #ifndef NOODS_AUTOSKIP_MAX
-#define NOODS_AUTOSKIP_MAX 7
+#define NOODS_AUTOSKIP_MAX 63
 #endif
 void Core::endFrame() {
     PPCIrqState st = PPCIrqLockByMsr();
