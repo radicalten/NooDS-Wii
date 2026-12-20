@@ -403,3 +403,8 @@ pool addresses can be disassembled afterwards.
   ~78% speed was a dropout every grain (heard as buzzing). It now spreads what is available over the slice (pitch follows
   speed) after waiting up to 12 ms while a slice is still queued. Hold slices over a 3000-frame run at Overclock 0.61:
   1092 before, 191 after (`AUDIO stretch_slices=.. hold_slices=..` in the checkpoint log).
+
+### Scripted play-through notes (Wild World)
+- `emulation.screenshot("name")` is added by the patch; use it for real frame captures. The G2 `fb_dump.bin` decode is only reliable for 2D-only frames, so compare against Dolphin screenshots before treating a picture as corrupt.
+- `INPUT_A_REPEAT2_FROM/TO` is a second A-repeat window (same period/length). Pressing A on a keyboard screen switches the game to button-cursor mode where touch taps stop working, so type with `TAPS` and confirm with a tap, and keep A presses off keyboard screens.
+- The Wii U VC dump (Rev 1) runs at the same speed as the USA Rev 0 ROM in this harness.

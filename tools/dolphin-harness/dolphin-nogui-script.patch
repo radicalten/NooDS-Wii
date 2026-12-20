@@ -45,3 +45,39 @@ index 539bbe7..af77f42 100644
  
    Core::Shutdown(Core::System::GetInstance());
    s_platform.reset();
+diff --git a/Source/Core/Scripting/Python/Modules/emulationmodule.cpp b/Source/Core/Scripting/Python/Modules/emulationmodule.cpp
+index 28cdb03..3a613a8 100644
+--- a/Source/Core/Scripting/Python/Modules/emulationmodule.cpp
++++ b/Source/Core/Scripting/Python/Modules/emulationmodule.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include "Scripting/Python/Modules/emulationmodule.h"
+ 
++#include "Core/Core.h"
+ #include "Core/HW/ProcessorInterface.h"
+ #include "Core/Movie.h"
+ #include "Core/System.h"
+@@ -48,6 +49,15 @@ static PyObject* EmulationReset(PyObject* self)
+   Py_RETURN_NONE;
+ }
+ 
++static PyObject* EmulationScreenshot(PyObject* self, PyObject* args)
++{
++  const char* name = nullptr;
++  if (!PyArg_ParseTuple(args, "s", &name))
++    return nullptr;
++  Core::SaveScreenShot(name);
++  Py_RETURN_NONE;
++}
++
+ static void SetupEmulationModule(PyObject* module, EmulationModuleState* state)
+ {
+   Core::System* system = PyScripting::PyScriptingBackend::GetCurrent()->GetSystem();
+@@ -60,6 +70,7 @@ PyMODINIT_FUNC PyInit_emulation()
+       Py::MakeMethodDef<EmulationResume>("resume"),
+       Py::MakeMethodDef<EmulationPause>("pause"),
+       Py::MakeMethodDef<EmulationReset>("reset"),
++      {"screenshot", EmulationScreenshot, METH_VARARGS, "Saves a screenshot with the given name"},
+ 
+       {nullptr, nullptr, 0, nullptr}  // Sentinel
+   };
