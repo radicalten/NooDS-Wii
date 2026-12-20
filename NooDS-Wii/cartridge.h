@@ -85,7 +85,13 @@ public:
 
     uint16_t readAuxSpiCnt(bool cpu) { return auxSpiCnt[cpu]; }
     uint8_t readAuxSpiData(bool cpu) { return auxSpiData[cpu]; }
-    uint32_t readRomCtrl(bool cpu) { return romCtrl[cpu]; }
+    uint32_t readRomCtrl(bool cpu) { syncWordReady(cpu); return romCtrl[cpu]; }
+    // "Word ready" without a scheduler event: when no DMA channel waits for the cart, the ready bit is derived from
+    // the time it is read at. That keeps the event queue (and the JIT block it would end) out of every word poll.
+    void armWordReady(bool cpu);
+    void syncWordReady(bool cpu);
+    void materializeWordReady(bool cpu);
+    void resetCycles(uint32_t base);
     uint32_t readRomDataIn(bool cpu);
 
     void writeAuxSpiCnt(bool cpu, uint16_t mask, uint16_t value);
@@ -105,6 +111,8 @@ private:
     uint32_t romAddrReal[2] = {}, romAddrVirt[2] = {};
     uint16_t blockSize[2] = {}, readCount[2] = {};
     uint32_t wordCycles[2] = {};
+    uint32_t lazyAt[2] = {};
+    bool lazyPending[2] = {};
     bool encrypted[2] = {};
 
     uint8_t auxCommand[2] = {};

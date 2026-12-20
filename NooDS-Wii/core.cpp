@@ -287,6 +287,8 @@ Core::Core(std::string ndsRom, std::string gbaRom, int id,
 // State save / load
 // ---------------------------------------------------------------------------
 void Core::saveState(FILE* file) {
+    cartridgeNds.materializeWordReady(0);
+    cartridgeNds.materializeWordReady(1);
     fwrite(&arm7Hle,      sizeof(arm7Hle),      1, file);
     fwrite(&dsiMode,      sizeof(dsiMode),      1, file);
     fwrite(&gbaMode,      sizeof(gbaMode),      1, file);
@@ -364,6 +366,7 @@ void Core::updateRun() {
 void Core::resetCycles() {
     spu.wakeSpuSchedule();
     divSqrt.resetCycles(globalCycles);
+    cartridgeNds.resetCycles(globalCycles);
     const size_t n = events.size();
     for (size_t i = 0; i < n; i++)
         events[i].cycles = (events[i].cycles > globalCycles) ? (events[i].cycles - globalCycles) : 0;

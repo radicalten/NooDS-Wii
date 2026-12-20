@@ -208,6 +208,7 @@ void CartridgeNds::saveState(FILE *file) {
 }
 
 void CartridgeNds::loadState(FILE *file) {
+    lazyPending[0] = lazyPending[1] = false;
     fread(&saveSize, sizeof(saveSize), 1, file);
     if (saveSize > 0) fread(save, 1, saveSize, file);
     fread(&cmdMode, sizeof(cmdMode), 1, file);
@@ -446,6 +447,41 @@ void CartridgeNds::wordReady(bool cpu) {
     core->dma[cpu].trigger((cpu == 0) ? 5 : 2);
 }
 
+#ifndef NOODS_LAZY_CART
+#define NOODS_LAZY_CART 1
+#endif
+void CartridgeNds::armWordReady(bool cpu) {
+    lazyPending[cpu] = false;
+#if NOODS_LAZY_CART
+    if (!core->dma[cpu].cartDmaArmed()) {
+        lazyAt[cpu] = core->globalCycles + wordCycles[cpu];
+        lazyPending[cpu] = true;
+        return;
+    }
+#endif
+    core->schedule(SchedTask(CART9_WORD_READY + cpu), wordCycles[cpu]);
+}
+
+void CartridgeNds::syncWordReady(bool cpu) {
+    if (lazyPending[cpu] && (int32_t)(core->globalCycles - lazyAt[cpu]) >= 0) {
+        lazyPending[cpu] = false;
+        romCtrl[cpu] |= BIT(23);
+    }
+}
+
+void CartridgeNds::materializeWordReady(bool cpu) {
+    if (!lazyPending[cpu]) return;
+    lazyPending[cpu] = false;
+    const int32_t rem = (int32_t)(lazyAt[cpu] - core->globalCycles);
+    if (rem <= 0) romCtrl[cpu] |= BIT(23);
+    else core->schedule(SchedTask(CART9_WORD_READY + cpu), (uint32_t)rem);
+}
+
+void CartridgeNds::resetCycles(uint32_t base) {
+    for (int c = 0; c < 2; c++)
+        if (lazyPending[c]) lazyAt[c] = (lazyAt[c] > base) ? (lazyAt[c] - base) : 0;
+}
+
 void CartridgeNds::writeAuxSpiCnt(bool cpu, uint16_t mask, uint16_t value) {
     mask &= 0xE043;
     auxSpiCnt[cpu] = (auxSpiCnt[cpu] & ~mask) | (value & mask);
@@ -663,6 +699,7 @@ void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value) {
 }
 
 void CartridgeNds::writeRomCtrl(bool cpu, uint32_t mask, uint32_t value) {
+    syncWordReady(cpu);
     bool transfer = false;
 
     romCtrl[cpu] |= (value & BIT(29));
@@ -746,6 +783,7 @@ void CartridgeNds::writeRomCtrl(bool cpu, uint32_t mask, uint32_t value) {
     }
 
     if (blockSize[cpu] == 0) {
+        lazyPending[cpu] = false;
         romCtrl[cpu] &= ~BIT(23);
         romCtrl[cpu] &= ~BIT(31);
 
@@ -753,12 +791,13 @@ void CartridgeNds::writeRomCtrl(bool cpu, uint32_t mask, uint32_t value) {
             core->interpreter[cpu].sendInterrupt(19);
     }
     else {
-        core->schedule(SchedTask(CART9_WORD_READY + cpu), wordCycles[cpu]);
+        armWordReady(cpu);
         readCount[cpu] = 0;
     }
 }
 
 uint32_t CartridgeNds::readRomDataIn(bool cpu) {
+    syncWordReady(cpu);
     if (!(romCtrl[cpu] & BIT(23)))
         return 0;
 
@@ -771,7 +810,7 @@ uint32_t CartridgeNds::readRomDataIn(bool cpu) {
             core->interpreter[cpu].sendInterrupt(19);
     }
     else {
-        core->schedule(SchedTask(CART9_WORD_READY + cpu), wordCycles[cpu]);
+        armWordReady(cpu);
     }
 
     switch (cmdMode) {

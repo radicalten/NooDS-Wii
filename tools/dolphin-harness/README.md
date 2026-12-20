@@ -95,3 +95,24 @@ Limiter on, wall(VI) ms/frame from the Dolphin harness (`analyze.py`, lower is b
 
 Skipping saves about 2 ms/frame in the load stretch (core 19.9 -> 17.7); the remaining ~1 ms there is ARM9 work in the
 card-read / decompression loops and non-rendering scheduler work, which skipping cannot remove.
+
+## Cartridge word-ready without scheduler events
+
+The load stretch spends its time in a loop that polls ROMCTRL and reads ROMDATAIN word by word (about 1500 words per
+frame). Each word used to schedule a `CART9_WORD_READY` event; a new queue front makes the JIT end the block after the
+MMIO access and go through the dispatcher (about 3000 dispatcher entries per frame). Now, when no enabled DMA channel is
+waiting for the cartridge, the ready bit is derived from the time ROMCTRL/ROMDATAIN are read at (`armWordReady`,
+`syncWordReady`); enabling a cartridge-triggered DMA channel (or saving a state) turns a pending word back into a real
+event (`materializeWordReady`). Build with `-DNOODS_LAZY_CART=0` for the old behaviour. Harness (`FRAMESKIP=n` in
+`autoboot.txt` pins a fixed frameskip):
+
+| limiter | metric | before | after (with auto frameskip) |
+|---|---|---|---|
+| off | f1150-1500 core ms/frame | 19.70 | 18.51 |
+| off | f1400-2150 core ms/frame | 15.88 | 15.97 |
+| on | f1150-1500 wall(VI) ms/frame | 20.86 | 17.19 (97.0%) |
+| on | f1400-2150 wall(VI) ms/frame | 17.20 (96.9%) | 16.76 (99.5%) |
+| on | f1500-2150 wall(VI) ms/frame | 16.67 | 16.64 (100%) |
+
+Framebuffer hashes are identical to `final1` through f1600; from f2000 they differ because ARM9 slices are no longer cut
+at every card word (same effect as the larger `NDS_DUAL_SLICE`).

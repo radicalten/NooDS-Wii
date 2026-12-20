@@ -770,6 +770,7 @@ struct NoodsTestHarness {
         accumFrameUs = 0;
 
         int testFpsLimiter = 1; // validation uses normal pacing unless explicitly benchmarking
+        int testFrameskip = 0;  // FRAMESKIP= in autoboot.txt (harness only)
         std::string chosen;
 #ifndef NOODS_BENCH_HW
 #define NOODS_BENCH_HW 0
@@ -806,6 +807,8 @@ struct NoodsTestHarness {
                         poolLimitWords = (uint32_t)strtoul(line.c_str() + 17, nullptr, 10);
                     } else if (line.rfind("NO_CKPT_HASH=", 0) == 0) {
                         noCkptHash = strtoul(line.c_str() + 13, nullptr, 10) != 0;
+                    } else if (line.rfind("FRAMESKIP=", 0) == 0) {
+                        testFrameskip = (int)strtoul(line.c_str() + 10, nullptr, 10);
                     } else if (line.rfind("THREADED_3D=", 0) == 0) {
                         Settings::threaded3D = (int)strtoul(line.c_str() + 12, nullptr, 10);
                     } else if (line.rfind("ARM_JIT=", 0) == 0) {
@@ -910,7 +913,7 @@ struct NoodsTestHarness {
         if (!chosen.empty()) {
             if (!checkpoints.empty() || maxFrames > 0) {
                 Settings::fpsLimiter = testFpsLimiter;
-                Settings::frameskip  = 0;
+                Settings::frameskip  = testFrameskip;
 #if NOODS_BENCH_HW
                 mkdir("sd:/noods-wii", 0755);
                 if (FILE* f = fopen("sd:/noods-wii/bench.txt", "wb")) {
