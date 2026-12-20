@@ -117,9 +117,9 @@ private:
     //   2. Copy from buffers[readIdx] (the buffer NOT currently being written).
     //   3. Clear ready under lock.
     // ---------------------------------------------------------------------------
-    static constexpr uint32_t SPU_RING_SIZE      = 4096;
+    static constexpr uint32_t SPU_RING_SIZE      = 8192;
     static constexpr uint32_t SPU_RING_MASK      = SPU_RING_SIZE - 1;
-    static constexpr uint32_t SPU_TARGET_LATENCY = 3072; // ~94 ms max buffered ahead: rides out frames that spike past 50 ms
+    static constexpr uint32_t SPU_TARGET_LATENCY = 4096; // ~125 ms max buffered ahead: rides out frames that spike past 50 ms
     static const int          SPU_BUF_FRAMES     = 699;
 
     uint32_t          ringBuf[SPU_RING_SIZE];

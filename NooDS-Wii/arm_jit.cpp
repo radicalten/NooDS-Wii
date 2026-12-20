@@ -5831,9 +5831,17 @@ bool ArmPpcJit::emitInlineBxArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode,
 
 bool ArmPpcJit::emitInlineBxThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcode, uint32_t instrPC,
                                   int32_t totalDelta, int32_t prefixCycles, bool helperInBlock) {
-    if ((opcode & 0xFF00u) != 0x4700u) return false;
-    bool isBlx = (opcode & 0x0080u) != 0u;
-    if (isBlx && cpu->arm7) return false;
+#ifndef NOODS_INLINE_THUMB_BL
+#define NOODS_INLINE_THUMB_BL 1
+#endif
+    // BL / BLX suffix (second halfword of a call): the target is LR + offset, LR becomes the return address.
+    // Handled like BLX Rs with the target computed from LR, so it shares the page refill and block linking.
+    const bool isBlSfx  = NOODS_INLINE_THUMB_BL && (opcode & 0xF800u) == 0xF800u;
+    const bool isBlxSfx = NOODS_INLINE_THUMB_BL && !cpu->arm7 && (opcode & 0xF800u) == 0xE800u;
+    const bool isSfx = isBlSfx || isBlxSfx;
+    if (!isSfx && (opcode & 0xFF00u) != 0x4700u) return false;
+    bool isBlx = isSfx || (opcode & 0x0080u) != 0u;
+    if (isBlx && cpu->arm7 && !isBlSfx) return false;
 
     const uint8_t rs = (uint8_t)((opcode >> 3) & 0xFu);
     const uint32_t brAddr = instrPC + (uint32_t)totalDelta;
@@ -5851,7 +5859,12 @@ bool ArmPpcJit::emitInlineBxThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcod
         emitExitReturn(p, helperInBlock);
     };
 
-    if (rs == 15) emitLoadImm32(p, JitPpc::R8, (brAddr + 4u) & ~3u); // Thumb BX PC reads aligned PC!
+    if (isSfx) {
+        emitLoadGuestReg(p, JitPpc::R8, 14);
+        *p++ = JitPpc::addi(JitPpc::R8, JitPpc::R8, (int16_t)((opcode & 0x7FFu) << 1));
+        if (isBlSfx) *p++ = JitPpc::ori(JitPpc::R8, JitPpc::R8, 1u);       // stay in Thumb
+        else *p++ = JitPpc::rlwinm(JitPpc::R8, JitPpc::R8, 0, 0, 29);      // BLX: ARM target, word aligned
+    } else if (rs == 15) emitLoadImm32(p, JitPpc::R8, (brAddr + 4u) & ~3u); // Thumb BX PC reads aligned PC!
     else emitLoadGuestReg(p, JitPpc::R8, rs);
     if (isBlx) {
         emitLoadImm32(p, JitPpc::R5, (brAddr + 2u) | 1u);

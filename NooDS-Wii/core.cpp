@@ -434,6 +434,9 @@ void Core::enterGbaMode() {
 // ---------------------------------------------------------------------------
 // endFrame
 // ---------------------------------------------------------------------------
+#ifndef NOODS_AUTOSKIP_MAX
+#define NOODS_AUTOSKIP_MAX 7
+#endif
 void Core::endFrame() {
     PPCIrqState st = PPCIrqLockByMsr();
     running = 0;
@@ -458,7 +461,7 @@ void Core::endFrame() {
         } else {
             // Behind real time. Auto frameskip leaves the next frame unrendered (at most seven in a row) so the
             // emulated game keeps running at full speed; it only triggers when the host cannot keep up.
-            if (Settings::autoFrameskip && frameNow - nextFrameDeadlineTicks > PPCUsToTicks(1000) && autoSkipRun < 7) {
+            if (Settings::autoFrameskip && frameNow - nextFrameDeadlineTicks > PPCUsToTicks(1000) && autoSkipRun < NOODS_AUTOSKIP_MAX) {
                 gpu.skipNextRender();
                 autoSkipRun++;
             } else {

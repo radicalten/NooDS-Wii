@@ -158,3 +158,26 @@ Full-length check of the final build (limiter on, f1100-3200, two runs, identica
 | f2100-2700 | 16.64 | 100.2% |
 | f2700-3200 | 16.67 | 100.0% |
 | f1100-3200 | 16.65 | 100.1% |
+
+## Thumb BL/BLX calls inline, larger audio ring
+
+* The second halfword of a Thumb `BL`/`BLX label` used to end the block through the C++ branch helper and a dispatcher
+  entry per call. It is now emitted like `BLX Rs` with the target taken from LR (`emitInlineBxThumb`; `-DNOODS_INLINE_THUMB_BL=0`
+  disables). Hashes identical; limiter off f1400-2150 15.97 -> 15.82 ms/frame, f1150-1500 17.52 -> 17.50.
+* `SPU_RING_SIZE` 8192 and `SPU_TARGET_LATENCY` 4096 samples (~125 ms of audio buffered when the emulator runs ahead;
+  it was 62 ms). The remaining load-stretch shortfall was one or two audio hold slices after 40-57 ms frames.
+  `NOODS_AUTOSKIP_MAX` (default 7) sets the longest run of auto-skipped frames; 3 and 15 were tried and were not better.
+
+Limiter on, wall(VI) ms/frame (16.67 = 100%), f1100-3200 in one deterministic run:
+
+| window | wall(VI) |
+|---|---|
+| f1100-1200, 1200-1300, 1300-1400 | 16.67 each (100.0%) |
+| f1400-1450 | 17.33 (one hold slice) |
+| f1450-2100 | 16.59 (100.5%) |
+| f2100-2700 | 16.64 (100.2%) |
+| f2700-3200 | 16.67 (100.0%) |
+| f1100-3200 | 16.65 (100.1%) |
+
+The trade-off is audio latency: up to ~125 ms of buffered audio when the emulator is ahead (set `SPU_TARGET_LATENCY` back
+to 2048 for ~62 ms at the cost of the occasional hold slice in the race load).
