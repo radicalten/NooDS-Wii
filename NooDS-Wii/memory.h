@@ -39,12 +39,12 @@ struct VramMapping {
 class Memory {
 public:
     // 32-bit address space, split into 4KB blocks
-    uint8_t *readMap9A[0x100000] = {};
+    alignas(32) uint8_t *readMap9A[0x100000] = {}; // eight entries to a cache line (updateVramMaps)
     uint8_t **readMap9B = nullptr;
-    uint8_t *readMap7[0x100000] = {};
-    uint8_t *writeMap9A[0x100000] = {};
+    alignas(32) uint8_t *readMap7[0x100000] = {};
+    alignas(32) uint8_t *writeMap9A[0x100000] = {};
     uint8_t **writeMap9B = nullptr;
-    uint8_t *writeMap7[0x100000] = {};
+    alignas(32) uint8_t *writeMap7[0x100000] = {};
 
     uint8_t palette[0x800] = {}; // 2KB palette
     uint8_t oam[0x800] = {}; // 2KB OAM

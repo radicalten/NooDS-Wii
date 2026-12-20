@@ -91,7 +91,7 @@ private:
     uint8_t *palette, *oam;
     uint8_t **extPalettes;
 
-    uint32_t framebuffer[256 * 192] = {};
+    alignas(32) uint32_t framebuffer[256 * 192] = {}; // rows start on cache lines (claimRow)
     uint32_t layers[2][256] = {};
     int8_t priorities[2][256] = {};
     int8_t blendBits[2][256] = {};
@@ -143,6 +143,7 @@ private:
     uint8_t winMaskCache[256] = {};
     bool winMaskValid = false;
     bool soloTextLine(int bg, int line, uint32_t backdrop, bool raw);
+    void vramDisplayLine(int line);
     bool soloBitmapLine(int bg, int line, uint32_t backdrop, bool raw);
     bool soloOpaqueDirectBitmapLine(int bg, int line, bool raw); // v1.118
     bool l1Needed = true; // v1.114: this line needs the second (underneath) layer

@@ -84,9 +84,31 @@ void InitializeMem2Arena() {
     // while leaving Arena2Hi available for WPAD_Init() Bluetooth HCI & USBStorage.
 }
 
+#if NOODS_MODEL_COUNTERS
+namespace ModelCounters {
+struct Region { const char *name; const void *start; uint32_t size; const void *caller; };
+static Region s_regions[192];
+static unsigned s_regionCount;
+
+void noteRegion(const char *name, const void *start, size_t size, const void *caller) {
+    if (s_regionCount < 192) s_regions[s_regionCount++] = { name, start, (uint32_t)size, caller };
+}
+
+void printRegions(FILE *f) {
+    for (unsigned i = 0; i < s_regionCount; i++)
+        fprintf(f, "MODEL_REGION name=%s start=%08X size=%u caller=%08X\n", s_regions[i].name,
+                (unsigned)(uintptr_t)s_regions[i].start, (unsigned)s_regions[i].size, (unsigned)(uintptr_t)s_regions[i].caller);
+}
+} // namespace ModelCounters
+#endif
+
 void* Noods_MEM2_Alloc(size_t size) {
     if (size == 0) return nullptr;
-    return memalign(32, (size + 31u) & ~31u);
+    void *const block = memalign(32, (size + 31u) & ~31u);
+#if NOODS_MODEL_COUNTERS
+    if (size >= 16384) ModelCounters::noteRegion("alloc", block, size, __builtin_return_address(0));
+#endif
+    return block;
 }
 
 void Noods_MEM2_Free(void* ptr) {
@@ -708,6 +730,24 @@ struct NoodsTestHarness {
     static uint32_t g_touchFrom[4], g_touchTo[4];
 #endif
     static uint32_t poolLimitWords;
+
+    // HID4_SET=<hex> in the script: turns on bits of the CPU's HID4 for a real-Wii A/B.
+    // libogc leaves the L2 at 32-byte fetches with no miss-under-miss; 20000000 is 64-byte
+    // fetch mode (L2FM), 00200000 miss-under-miss (L2MUM), 04000000 a second castout buffer.
+    static void setHid4Bits(uint32_t bits) {
+#ifdef GEKKO
+        const PPCIrqState state = PPCIrqLockByMsr();
+        uint32_t hid4;
+        __asm__ volatile("mfspr %0, 1011" : "=r"(hid4));
+        const uint32_t before = hid4;
+        hid4 |= bits;
+        __asm__ volatile("mtspr 1011, %0\n\tisync" : : "r"(hid4));
+        PPCIrqUnlockByMsr(state);
+        SYS_Report("[NOODS] HID4 %08X -> %08X\n", (unsigned)before, (unsigned)hid4);
+#else
+        (void)bits;
+#endif
+    }
     static bool noCkptHash;
 #if NOODS_G2_SCRIPTED_INPUT
     // Explicit test-build-only input windows; never compiled into the browser DOL.
@@ -725,6 +765,22 @@ struct NoodsTestHarness {
     static uint32_t currentFrame;
     static uint64_t startTick;
     static uint64_t accumFrameUs;
+#if NOODS_MODEL_COUNTERS
+    static constexpr uint32_t MODEL_FRAMES = 2400;
+    static ModelCounters::Totals modelCore;
+    static uint32_t modelPerFrame[MODEL_FRAMES][ModelCounters::COUNT];
+
+    // Call right after runCore(), before onFrameEnd() counts the frame.
+    static void modelFrameDone(const ModelCounters::Snapshot &start) {
+        ModelCounters::Snapshot end;
+        ModelCounters::read(end);
+        for (unsigned i = 0; i < ModelCounters::COUNT; i++) {
+            const uint32_t delta = end.value[i] - start.value[i];
+            modelCore.value[i] += delta;
+            if (currentFrame < MODEL_FRAMES) modelPerFrame[currentFrame][i] = delta;
+        }
+    }
+#endif
 
     static uint64_t fnv1a64(const void* data, size_t len, uint64_t h = 14695981039346656037ULL) {
         const uint8_t* p = (const uint8_t*)data;
@@ -813,6 +869,8 @@ struct NoodsTestHarness {
                         testFrameskip = (int)strtoul(line.c_str() + 10, nullptr, 10);
                     } else if (line.rfind("THREADED_3D=", 0) == 0) {
                         Settings::threaded3D = (int)strtoul(line.c_str() + 12, nullptr, 10);
+                    } else if (line.rfind("HID4_SET=", 0) == 0) {
+                        setHid4Bits((uint32_t)strtoul(line.c_str() + 9, nullptr, 16));
                     } else if (line.rfind("ARM_JIT=", 0) == 0) {
                         Settings::armJit = strtoul(line.c_str() + 8, nullptr, 10) ? 1 : 0;
 #if NOODS_G2_SCRIPTED_INPUT
@@ -993,6 +1051,9 @@ struct NoodsTestHarness {
     static void onFrameEnd(Core* core, uint64_t frameTicks) {
         { g_setGx3D = (uint32_t)Settings::gx3D; g_setThr3D = (uint32_t)Settings::threaded3D; g_setHi3D = (uint32_t)Settings::highRes3D; struct mallinfo mi = mallinfo(); g_heapUsed = (uint32_t)mi.uordblks; g_heapArena = (uint32_t)mi.arena; g_heapFree = (uint32_t)mi.fordblks; g_a2Hi = (uint32_t)(uintptr_t)SYS_GetArena2Hi(); g_a2Lo = (uint32_t)(uintptr_t)SYS_GetArena2Lo(); g_a1Hi = (uint32_t)(uintptr_t)SYS_GetArena1Hi(); g_a1Lo = (uint32_t)(uintptr_t)SYS_GetArena1Lo(); g_a2Free = (uint32_t)((uintptr_t)SYS_GetArena2Hi() - (uintptr_t)SYS_GetArena2Lo()); }
         currentFrame++;
+#if NOODS_JIT_CHURN_STATS
+        { extern uint32_t g_churnFrame; g_churnFrame = currentFrame; }
+#endif
         if (currentFrame == 1) startTick = PPCGetTickCount();
         uint64_t frameUs = PPCTicksToUs(frameTicks);
         accumFrameUs += frameUs;
@@ -1144,6 +1205,9 @@ struct NoodsTestHarness {
             }
             { extern uint32_t g_gxDirectM5Stats[5]; fprintf(f, "DIRECT_GXM5 frames=%u fallbacks=%u bakes=%u presents=%u prioBackfills=%u\n", g_gxDirectM5Stats[0], g_gxDirectM5Stats[1], g_gxDirectM5Stats[2], g_gxDirectM5Stats[3], g_gxDirectM5Stats[4]); }
 #if NOODS_GX_HW_TNL
+#if defined(NOODS_HWTNL_LIST_HASH) && NOODS_HWTNL_LIST_HASH
+            { extern uint64_t g_hwTnlListHash; fprintf(f, "HW_TNL_LISTS hash=%016llX\n", (unsigned long long)g_hwTnlListHash); }
+#endif
             { extern uint32_t g_gxHwTnlStats[8]; fprintf(f, "HW_TNL frames=%u fallbacks=%u batches=%u verts=%u skinned=%u fbMask=%u posMtx=%u projMtx=%u\n", g_gxHwTnlStats[0], g_gxHwTnlStats[1], g_gxHwTnlStats[2], g_gxHwTnlStats[3], g_gxHwTnlStats[4], g_gxHwTnlStats[5], g_gxHwTnlStats[6], g_gxHwTnlStats[7]); }
 #endif
             { extern uint32_t g_gxIndexedStats[8]; fprintf(f, "GX_INDEXED fmt2=%u fmt3=%u fmt4=%u binds=%u verified=%u wrong=%u fallback=%u texels=%u\n", g_gxIndexedStats[0],g_gxIndexedStats[1],g_gxIndexedStats[2],g_gxIndexedStats[3],g_gxIndexedStats[4],g_gxIndexedStats[5],g_gxIndexedStats[6],g_gxIndexedStats[7]); }
@@ -1218,6 +1282,20 @@ struct NoodsTestHarness {
 #if NOODS_NDS_TASK_PROFILE
             Interpreter::dumpNdsTaskProfile(f);
 #endif
+#if NOODS_MODEL_COUNTERS
+            ModelCounters::print(f, "MODEL_CORE c=", modelCore);
+            Interpreter::dumpModelCounters(f);
+            ModelCounters::dumpHistogram(currentFrame);
+            ModelCounters::printRegions(f);
+            if (ndsCore) {
+#define NOODS_REGION(member) fprintf(f, "MODEL_REGION name=core." #member " start=%08X size=%u caller=0\n", \
+                                     (unsigned)(uintptr_t)&ndsCore->member, (unsigned)sizeof(ndsCore->member));
+                NOODS_REGION(memory) NOODS_REGION(gpu) NOODS_REGION(gpu2D) NOODS_REGION(gpu3D) NOODS_REGION(gpu3DRenderer)
+                NOODS_REGION(spu) NOODS_REGION(interpreter) NOODS_REGION(cartridgeNds) NOODS_REGION(wifi) NOODS_REGION(cp15)
+                NOODS_REGION(dma) NOODS_REGION(timers) NOODS_REGION(events) NOODS_REGION(tasks)
+#undef NOODS_REGION
+            }
+#endif
 #ifdef NOODS_V180_PROFILE
             fprintf(f, "PROFILE us 2d=%llu gba2d=%llu 3d=%llu scan1=%llu finish=%llu polygon=%llu edge=%llu clear=%llu calls poly=%llu linear=%llu dda=%llu fallback=%llu 2d=%llu gba=%llu 3d=%llu\n",
                 (unsigned long long)PPCTicksToUs(g_v180Profile[0]),
@@ -1263,6 +1341,26 @@ struct NoodsTestHarness {
                 fwrite(g_lastFrame, sizeof(uint32_t), scrPixels * 2, ff);
                 fflush(ff);
                 fclose(ff);
+            }
+#endif
+#if NOODS_JIT_CHURN_STATS
+            if (FILE* cf = fopen("sd:/jit_compiles.bin", "wb")) {
+                extern void churnDumpLog(FILE*);
+                churnDumpLog(cf);
+                fclose(cf);
+            }
+            {
+                FILE* pf = fopen("sd:/jit_pool.bin", "wb");
+                FILE* tf = fopen("sd:/jit_table.bin", "wb");
+                if (pf && tf) ArmPpcJit::churnDumpPool(pf, tf);
+                if (pf) fclose(pf);
+                if (tf) fclose(tf);
+            }
+#endif
+#if NOODS_MODEL_COUNTERS
+            if (FILE* cf = fopen("sd:/model_frames.bin", "wb")) {
+                fwrite(modelPerFrame, sizeof(modelPerFrame[0]), std::min(currentFrame, MODEL_FRAMES), cf);
+                fclose(cf);
             }
 #endif
             fatUnmount("sd");
@@ -1311,6 +1409,10 @@ uint32_t NoodsTestHarness::vramDumpFrom = 0, NoodsTestHarness::vramDumpTo = 0;
 uint32_t NoodsTestHarness::currentFrame = 0;
 uint64_t NoodsTestHarness::startTick = 0;
 uint64_t NoodsTestHarness::accumFrameUs = 0;
+#if NOODS_MODEL_COUNTERS
+ModelCounters::Totals NoodsTestHarness::modelCore;
+uint32_t NoodsTestHarness::modelPerFrame[NoodsTestHarness::MODEL_FRAMES][ModelCounters::COUNT];
+#endif
 
 // Extern declaration kept in sync with wii_video.cpp cursor globals.
 float g_wiiCursorMirrorUnused = 0.0f;
@@ -1497,8 +1599,15 @@ static sptr EmulatorThreadMain(void* /*arg*/) {
             Settings::frameskip = 0;
 #endif
             uint64_t t0 = PPCGetTickCount();
+#if NOODS_MODEL_COUNTERS
+            ModelCounters::Snapshot modelFrameStart;
+            ModelCounters::read(modelFrameStart);
+#endif
             ndsCore->runCore();
             uint64_t t1 = PPCGetTickCount();
+#if NOODS_MODEL_COUNTERS
+            NoodsTestHarness::modelFrameDone(modelFrameStart);
+#endif
 
             // v1.110: a plain DS frame is produced straight into a spare buffer that is then
             // swapped with the back buffer, instead of being copied with interrupts off.

@@ -65,6 +65,16 @@ Memory::Memory(Core *core, bool gbaOnly): core(core) {
         std::memset(readMap9B,  0, 0x100000 * sizeof(uint8_t*));
         std::memset(writeMap9B, 0, 0x100000 * sizeof(uint8_t*));
     }
+#if NOODS_MODEL_COUNTERS
+    ModelCounters::noteRegion("ram", ram, ramAllocBytes);
+    if (readMap9B) ModelCounters::noteRegion("readMap9B", readMap9B, 0x100000 * sizeof(uint8_t*));
+    if (writeMap9B) ModelCounters::noteRegion("writeMap9B", writeMap9B, 0x100000 * sizeof(uint8_t*));
+#define NOODS_NOTE(array) ModelCounters::noteRegion(#array, array, sizeof(array));
+    NOODS_NOTE(wram) NOODS_NOTE(instrTcm) NOODS_NOTE(dataTcm) NOODS_NOTE(wram7) NOODS_NOTE(palette) NOODS_NOTE(oam)
+    NOODS_NOTE(vramA) NOODS_NOTE(vramB) NOODS_NOTE(vramC) NOODS_NOTE(vramD) NOODS_NOTE(vramE)
+    NOODS_NOTE(vramF) NOODS_NOTE(vramG) NOODS_NOTE(vramH) NOODS_NOTE(vramI)
+#undef NOODS_NOTE
+#endif
 }
 
 Memory::~Memory() {
@@ -381,6 +391,13 @@ void Memory::updateVramMaps() {
         updateMap7(0x6000000, 0x7000000);
         return;
     }
+    // Every entry of 0x6000000-0x6FFFFFF is rewritten below, eight pages to a cache line: each
+    // line is claimed before its first entry is written. Only safe with the maps on line starts.
+#ifdef GEKKO
+    static_assert(8 * sizeof(uint8_t *) == 32, "eight page-map entries to a cache line");
+#endif
+    const bool claim9 = !(((uintptr_t)readMap9A | (uintptr_t)writeMap9A | (uintptr_t)readMap9B | (uintptr_t)writeMap9B) & 31u);
+    const bool claim7 = !(((uintptr_t)readMap7 | (uintptr_t)writeMap7) & 31u);
     for (uint32_t address = 0x6000000; address < 0x7000000; address += 0x4000) {
         VramMapping *mapping;
         switch (address & 0xFFE00000) {
@@ -393,6 +410,12 @@ void Memory::updateVramMaps() {
         uint8_t *const base = (mapping->count == 1) ? mapping->mappings[0] : nullptr;
         const uint32_t page = address >> 12;
         const bool is2DVram = (address < 0x6800000u);
+        if (claim9 && !(page & 7u)) {
+            claimCacheLine(&readMap9A[page]);
+            claimCacheLine(&writeMap9A[page]);
+            claimCacheLine(&readMap9B[page]);
+            claimCacheLine(&writeMap9B[page]);
+        }
         for (uint32_t k = 0; k < 4; k++) {
             uint8_t *const ptr = base ? base + (k << 12) : nullptr;
             readMap9A[page + k] = ptr;
@@ -409,6 +432,10 @@ void Memory::updateVramMaps() {
     for (uint32_t address = 0x6000000; address < 0x7000000; address += 0x1000) {
         VramMapping *mapping = &vram7[(address & 0x3FFFF) >> 17];
         uint8_t *const ptr = (mapping->count == 1) ? &mapping->mappings[0][address & 0x1FFFF] : nullptr;
+        if (claim7 && !((address >> 12) & 7u)) {
+            claimCacheLine(&readMap7[address >> 12]);
+            claimCacheLine(&writeMap7[address >> 12]);
+        }
         readMap7[address >> 12] = ptr;
 #if NOODS_JIT
         writeMap7[address >> 12] = (ptr && ArmPpcJit::pageHasCode(address >> 12)) ? (uint8_t *)((uintptr_t)ptr | 1u) : ptr;

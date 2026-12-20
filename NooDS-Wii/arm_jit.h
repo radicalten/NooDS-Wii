@@ -160,6 +160,16 @@ class Interpreter;
 #ifndef NOODS_JIT_LINK_STATS
 #define NOODS_JIT_LINK_STATS 0 // Instrument s_linkStub / direct-chain / s_dynStub transition counts
 #endif
+// The instructions of a block that did not fit before an event are interpreted straight from
+// the dispatcher, not through the slow path (about 2,700 of them in a Mario Kart race frame).
+#ifndef NOODS_NOFIT_STEP_DIRECT
+#define NOODS_NOFIT_STEP_DIRECT NOODS_NOFIT_CHAIN
+#endif
+// A direct link's trampoline calls one shared copy of its tests. Inline, each trampoline was
+// 15 to 19 instructions in cache lines of its own, a fifth of the generated code a frame touches.
+#ifndef NOODS_LINK_SHARED_CHECK
+#define NOODS_LINK_SHARED_CHECK (NOODS_DIRECT_CHAIN && NOODS_JIT_PINNED && !NOODS_JIT_LINK_STATS)
+#endif
 extern "C" int jit_enter(void *code, Interpreter *cpu, uint32_t maxIters = 1, uint8_t *ramBase = nullptr);
 extern "C" void jit_exit(void);
 extern "C" int jit_fallback_arm(Interpreter *cpu, uint32_t opcode);
@@ -396,11 +406,23 @@ constexpr inline uint32_t isync()                       { return (19u << 26) | (
 
 } // namespace JitPpc
 
+// Diagnostic build: classify and log every compiled block, and dump the code pool at the end.
+#ifndef NOODS_JIT_CHURN_STATS
+#define NOODS_JIT_CHURN_STATS 0
+#endif
+
 class ArmPpcJit {
 public:
+#if NOODS_JIT_CHURN_STATS
+    static void churnDumpPool(FILE *pool, FILE *tables);
+#endif
     static constexpr size_t STUB_TABLE_SIZE  = 32768; // Direct-mapped Phase 1/2 per-instruction cache per CPU
-    static constexpr size_t BLOCK_TABLE_SIZE = 65536; // 2-way set-associative block cache per CPU (32K sets x 2 ways in MEM2)
+    static constexpr size_t BLOCK_TABLE_SIZE = 65536; // block cache per CPU (16K buckets x 4 slots in MEM2)
     static constexpr size_t BLOCK_ALT_XOR    = 0x8000; // alternate slot of a block (index ^ this)
+    // A block sits in its home slot or, when that is taken, in index ^ one of these, tried in
+    // this order. Two slots per bucket made hot blocks evict each other once a table filled up.
+    static constexpr size_t BLOCK_WAYS = 4;
+    static constexpr size_t BLOCK_WAY_XOR[BLOCK_WAYS] = { 0, BLOCK_ALT_XOR, 0x4000, 0xC000 };
     static constexpr size_t PAGE_EPOCH_SIZE  = 32768; // Collision-free 4 KB page slots covering 0x00000000..0x07FFFFFF
     static constexpr size_t CODE_LINE_WORDS  = 65536; // 64-byte line bitmap covering 0x00000000..0x07FFFFFF (256 KiB)
     static constexpr size_t DEFAULT_POOL_BYTES = 6 * 1024 * 1024; // maximum shared-arena NDS pool
@@ -555,6 +577,14 @@ private:
     // Allocated in MEM2 so MEM1 stays dedicated to the JIT code pool (12+ MiB).
     static BlockEntry *blockTable[3];
     static BlockEntry *arm9Table; // blockTable[0] or blockTable[2]
+    // Nonzero once a block sits in one of the last two slots of its bucket, per table. A lookup
+    // that misses the first two slots only tries the others when this is set, so a plain miss
+    // costs two probes as before.
+    static uint8_t bucketSpilled[3][BLOCK_TABLE_SIZE / BLOCK_WAYS];
+    static uint8_t &spillFlag(const BlockEntry *table, size_t index) {
+        return bucketSpilled[(table - blockTable[0]) / BLOCK_TABLE_SIZE][index & (BLOCK_TABLE_SIZE / BLOCK_WAYS - 1)];
+    }
+    static BlockEntry *blockSlotFor(BlockEntry *table, size_t home, uint32_t pc, bool *evicts = nullptr);
     static uint32_t pageEpoch[2][PAGE_EPOCH_SIZE];
     static uint32_t pageHasBlockBits[2][PAGE_EPOCH_SIZE / 32];
     static uint32_t codeLineBits[CODE_LINE_WORDS];

@@ -326,6 +326,8 @@ static __attribute__((noinline)) void unpackEfbRgba8(const uint8_t *copyBuf, uin
         uint32_t *r1 = r0 + 512;
         uint32_t *r2 = r0 + 1024;
         uint32_t *r3 = r0 + 1536;
+        // All 256 pixels of the four rows are written below: claim their cache lines first.
+        for (uint32_t *const row : { r0, r1, r2, r3 }) claimRange(row, 256 * sizeof(uint32_t));
         const uint32_t baseBit = BIT(26);
         for (int tx = 0; tx < 256; tx += 4) {
             #if defined(__PPC__) || defined(__powerpc__)

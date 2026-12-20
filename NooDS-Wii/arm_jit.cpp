@@ -560,6 +560,9 @@ static void *jitAllocMem2(size_t bytes) {
     PPCIrqUnlockByMsr(st);
     if (ptr) {
         std::memset(ptr, 0, bytes);
+#if NOODS_MODEL_COUNTERS
+        if (bytes >= 16384) ModelCounters::noteRegion("alloc", ptr, bytes, __builtin_return_address(0));
+#endif
         return ptr;
     }
     void *fb = Noods_MEM2_Alloc(bytes);
@@ -822,6 +825,16 @@ void ArmPpcJit::ensureTables() {
     const size_t candHitsBytes = sizeof(uint8_t) * CAND_CONTEXTS * ArmPpcJit::BLOCK_TABLE_SIZE;
     s_candHits = static_cast<uint8_t (*)[ArmPpcJit::BLOCK_TABLE_SIZE]>(jitAllocMem2(candHitsBytes));
     if (!s_candHits) Noods_FatalOom("jit_candHits", candHitsBytes);
+#if NOODS_MODEL_COUNTERS
+    ModelCounters::noteRegion("jit.blockTable0", ArmPpcJit::blockTable[0], blkBytes);
+    ModelCounters::noteRegion("jit.blockTable1(arm7)", ArmPpcJit::blockTable[1], blkBytes);
+    ModelCounters::noteRegion("jit.blockTable2(arm9)", ArmPpcJit::blockTable[2], blkBytes);
+    ModelCounters::noteRegion("jit.candPc", s_candPc, candPcBytes);
+    ModelCounters::noteRegion("jit.candHits", s_candHits, candHitsBytes);
+    ModelCounters::noteRegion("jit.dynCache", s_dynCache, sizeof(s_dynCache));
+    ModelCounters::noteRegion("jit.bucketSpilled", ArmPpcJit::bucketSpilled, sizeof(ArmPpcJit::bucketSpilled));
+    ModelCounters::noteRegion("jit.pageEpoch", ArmPpcJit::pageEpoch, sizeof(ArmPpcJit::pageEpoch));
+#endif
 #if NOODS_DIRECT_CHAIN
     ensureDirectChainTables();
 #endif
@@ -829,6 +842,93 @@ void ArmPpcJit::ensureTables() {
 static inline unsigned candidateContext(unsigned cpuIdx) {
     return (NOODS_JIT_CONTEXT_CANDIDATES && cpuIdx == 0 && ArmPpcJit::soloBit) ? 2u : cpuIdx;
 }
+
+// The slot a new block for pc goes in: the one that holds this pc already, else the first
+// one, in probe order, with nothing compiled since the last pool wrap. With every slot taken,
+// the block in the home slot is replaced, and *evicts says so.
+// NOODS_JIT_WAY_STRESS (test builds) fills the last slot first, so the later probes get used.
+#ifndef NOODS_JIT_WAY_STRESS
+#define NOODS_JIT_WAY_STRESS 0
+#endif
+uint8_t ArmPpcJit::bucketSpilled[3][BLOCK_TABLE_SIZE / BLOCK_WAYS];
+
+ArmPpcJit::BlockEntry *ArmPpcJit::blockSlotFor(BlockEntry *table, size_t home, uint32_t pc, bool *evicts) {
+    // A stale entry keeps its pc across a pool wrap, which clears the flags: set the flag here too.
+    const auto use = [&](size_t way) {
+        if (way >= 2) spillFlag(table, home) = 1;
+        return &table[home ^ BLOCK_WAY_XOR[way]];
+    };
+    for (size_t way = 0; way < BLOCK_WAYS; way++)
+        if (table[home ^ BLOCK_WAY_XOR[way]].pc == pc) return use(way);
+    for (size_t i = 0; i < BLOCK_WAYS; i++) {
+        const size_t way = NOODS_JIT_WAY_STRESS ? BLOCK_WAYS - 1 - i : i;
+        const BlockEntry *e = &table[home ^ BLOCK_WAY_XOR[way]];
+        if (!(e->epochAndFlags & 1u) || (e->epochAndFlags >> 2) != currentEpoch) return use(way);
+    }
+    if (evicts) *evicts = true;
+    return &table[home];
+}
+
+#if NOODS_JIT_CHURN_STATS
+// Diagnostic: does a new block start inside a block that already exists? One bit per guest
+// halfword (addresses folded to 4 MiB), per block table: 0 ARM9 solo, 1 ARM7, 2 ARM9 dual.
+static constexpr uint32_t CHURN_BITS = 1u << 21;
+enum { CHURN_FRESH, CHURN_INSIDE, CHURN_AGAIN, CHURN_KINDS };
+static uint8_t *s_churnStart[3], *s_churnInside[3];
+static uint32_t s_churnBlocks[3][CHURN_KINDS];
+static uint64_t s_churnBytes[3][CHURN_KINDS];
+
+// Every compile, for sd:/jit_compiles.bin: frame, pc, and table | kind << 2 | instrs << 8 | bytes << 16.
+struct ChurnLogEntry { uint32_t frame, pc, info; };
+static uint32_t s_churnWipes, s_churnWipeEpochBumps;   // candidate-table wipes, and those that hit code
+static constexpr uint32_t CHURN_LOG_MAX = 40000;
+static ChurnLogEntry *s_churnLog;
+static uint32_t s_churnLogCount;
+uint32_t g_churnFrame;
+
+void churnDumpLog(FILE *f) {
+    if (s_churnLog) fwrite(s_churnLog, sizeof(ChurnLogEntry), s_churnLogCount, f);
+}
+
+// The code pool and the ARM9 and ARM7 block tables, for looking at emitted code offline.
+void ArmPpcJit::churnDumpPool(FILE *pool, FILE *tables) {
+    fwrite(codePool, sizeof(uint32_t), poolWordsUsed, pool);
+    fwrite(blockTable[2], sizeof(BlockEntry), BLOCK_TABLE_SIZE, tables);
+    fwrite(blockTable[1], sizeof(BlockEntry), BLOCK_TABLE_SIZE, tables);
+}
+
+static void churnClear() {
+    for (unsigned table = 0; table < 3; table++) {
+        if (s_churnStart[table]) std::memset(s_churnStart[table], 0, CHURN_BITS / 8);
+        if (s_churnInside[table]) std::memset(s_churnInside[table], 0, CHURN_BITS / 8);
+    }
+}
+
+static void churnRecord(unsigned table, uint32_t pc, unsigned instrs, unsigned step, uint64_t bytes) {
+    if (!s_churnStart[table]) {
+        s_churnStart[table] = static_cast<uint8_t *>(jitAllocMem2(CHURN_BITS / 8));
+        s_churnInside[table] = static_cast<uint8_t *>(jitAllocMem2(CHURN_BITS / 8));
+        if (!s_churnStart[table] || !s_churnInside[table]) Noods_FatalOom("jit_churn", CHURN_BITS / 8);
+        std::memset(s_churnStart[table], 0, CHURN_BITS / 8);
+        std::memset(s_churnInside[table], 0, CHURN_BITS / 8);
+    }
+    auto bit = [](uint32_t address) { return (address >> 1) & (CHURN_BITS - 1); };
+    const uint32_t first = bit(pc);
+    unsigned kind = CHURN_FRESH;
+    if (s_churnInside[table][first >> 3] & (1u << (first & 7))) kind = CHURN_INSIDE;
+    else if (s_churnStart[table][first >> 3] & (1u << (first & 7))) kind = CHURN_AGAIN;
+    s_churnBlocks[table][kind]++;
+    s_churnBytes[table][kind] += bytes;
+    if (!s_churnLog) s_churnLog = static_cast<ChurnLogEntry *>(jitAllocMem2(sizeof(ChurnLogEntry) * CHURN_LOG_MAX));
+    if (s_churnLog && s_churnLogCount < CHURN_LOG_MAX)
+        s_churnLog[s_churnLogCount++] = { g_churnFrame, pc, table | (kind << 2) | (instrs << 8) | ((uint32_t)bytes << 16) };
+    s_churnStart[table][first >> 3] |= (uint8_t)(1u << (first & 7));
+    for (unsigned i = 1; i < instrs; i++) {
+        const uint32_t b = bit(pc + i * step);
+        s_churnInside[table][b >> 3] |= (uint8_t)(1u << (b & 7));
+    }
+}
+#endif
 
 // ---- Native guest load/store classification (ARM & Thumb) ----
 static inline bool isRegShiftAluArm(bool arm7, uint32_t opcode);
@@ -1210,9 +1310,14 @@ int ArmPpcJit::tryBudgetStep(Interpreter *cpu, uint32_t opcode, bool thumb, bool
 #if NOODS_BUDGET_DISPATCH && NOODS_JIT_CODEGEN_KIB > 0
     const bool budgetBlocked = s_codegenBytes >= NOODS_JIT_CODEGEN_KIB * 1024u &&
         s_codegenVi == Wii_VideoRetraceCount();
+    // A miss inside a block that is being stepped up to an event: the slow path would miss
+    // the same lookup and interpret this one instruction (the no-fit test in tryExecuteBlock).
+    const unsigned stepIdx = cpu->arm7 ? 1u : 0u;
+    const bool stepping = NOODS_NOFIT_STEP_DIRECT && lookupMiss && noFitLen[stepIdx] &&
+        (uint32_t)(cpu->registersUsr[15] - (thumb ? 2u : 4u) - noFitStart[stepIdx]) < noFitLen[stepIdx];
 #if NOODS_REJECT_DISPATCH && !NOODS_JIT_ENTRY_ONLY && !NOODS_JIT_POLL_SKIP
     bool rejected = false;
-    if (!budgetBlocked && lookupMiss) {
+    if (!budgetBlocked && lookupMiss && !stepping) {
         const unsigned cpuIdx = cpu->arm7 ? 1u : 0u;
         const uint32_t pc = cpu->registersUsr[15] - (thumb ? 2u : 4u);
         const unsigned bIdx = ((pc >> (thumb ? 1 : 2)) ^ (pc >> 17)) & (BLOCK_TABLE_SIZE - 1);
@@ -1222,10 +1327,9 @@ int ArmPpcJit::tryBudgetStep(Interpreter *cpu, uint32_t opcode, bool thumb, bool
         // block hit must still reach tail-hash validation through the old path.
         rejected = s_candPc[ci][bIdx] == pc && s_candHits[ci][bIdx] == 0xFFu;
     }
-    if (!budgetBlocked && !rejected) return 0;
+    if (!budgetBlocked && !rejected && !stepping) return 0;
 #else
-    (void)lookupMiss;
-    if (!budgetBlocked) return 0;
+    if (!budgetBlocked && !stepping) return 0;
 #endif
     Core *core = cpu->core;
     if (core->gbaMode || core->dsiMode || !cpu->pcData) return 0;
@@ -1281,12 +1385,7 @@ bool ArmPpcJit::makeStepBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcod
     const int cpuIdx = cpu->arm7 ? 1 : 0;
     const size_t bIdx = ((instrPC >> (thumb ? 1 : 2)) ^ (instrPC >> 17)) & (BLOCK_TABLE_SIZE - 1);
     BlockEntry *const bTbl = cpuIdx ? blockTable[1] : arm9Table;
-    BlockEntry *bp = &bTbl[bIdx];
-    if (bp->pc != instrPC && (bp->epochAndFlags & 1u) && (bp->epochAndFlags >> 2) == currentEpoch) {
-        BlockEntry *alt = &bTbl[bIdx ^ BLOCK_ALT_XOR];
-        if (alt->pc == instrPC || !(alt->epochAndFlags & 1u) || (alt->epochAndFlags >> 2) != currentEpoch)
-            bp = alt;
-    }
+    BlockEntry *bp = blockSlotFor(bTbl, bIdx, instrPC);
     ensureSpace(32);
     alignCodePool();
     uint32_t *start = codePool + poolWordsUsed;
@@ -1351,8 +1450,9 @@ void ArmPpcJit::stepCandArm(Interpreter *cpu, uint32_t opcode) {
     const uint32_t opcode1 = cpu->pipeline[0];
     const uint32_t flags = (currentEpoch << 2) | 1u;
     BlockEntry *bp = &bTbl[bIdx];
-    if (!(bp->pc == instrPC && bp->opcode0 == opcode && bp->opcode1 == opcode1 && bp->epochAndFlags == flags))
-        bp = &bTbl[bIdx ^ BLOCK_ALT_XOR];
+    for (size_t way = 1, ways = spillFlag(bTbl, bIdx) ? BLOCK_WAYS : 2; way < ways &&
+         !(bp->pc == instrPC && bp->opcode0 == opcode && bp->opcode1 == opcode1 && bp->epochAndFlags == flags); way++)
+        bp = &bTbl[bIdx ^ BLOCK_WAY_XOR[way]];
     if (bp->pc == instrPC && bp->opcode0 == opcode && bp->opcode1 == opcode1 && bp->epochAndFlags == flags) {
         bp->pageEpoch = pageEpoch[cpuIdx][(instrPC >> 12) & (PAGE_EPOCH_SIZE - 1)]; // one instruction, checked by opcode
         return;
@@ -1913,6 +2013,8 @@ void ArmPpcJit::flushCodeRange(void *start, size_t byteCount) {
 static uint32_t *s_dynStub = nullptr; // v1.119: shared dynamic-link routine of the current pool
 static uint32_t *s_dynStub7 = nullptr;
 static uint32_t *s_linkStub[8];
+// Shared tests of a direct link, set together with s_linkStub: [0] plain, [1] with prefix cycles in R9.
+static uint32_t *s_linkCheck[8][2];
 static uint32_t *s_slowTramp = nullptr; // v1.121
 static uint32_t *s_jitExit = nullptr;
 static Core *s_activeCore = nullptr;
@@ -2071,6 +2173,10 @@ void ArmPpcJit::wrapPool() {
     }
     std::memset(pageHasBlockBits, 0, sizeof(pageHasBlockBits));
     std::memset(codeLineBits, 0, sizeof(codeLineBits));
+    std::memset(bucketSpilled, 0, sizeof(bucketSpilled));
+#if NOODS_JIT_CHURN_STATS
+    churnClear();
+#endif
     JIT_STAT(stats.poolWraps++);
     JIT_STAT(stats.poolWordsUsed = 0);
 }
@@ -4754,6 +4860,25 @@ void ArmPpcJit::emitLinkStub(Interpreter *cpu, bool thumb) {
         *p++ = lwz(R9, R8, 0);
         *p++ = cmpw(0, R9, R10);
         *p++ = beq((int16_t)((way1Ok - p) * 4));
+        // Only a spilled bucket has blocks in the last two slots (spillFlag).
+        const uint8_t *const spilled = &spillFlag((const BlockEntry *)(uintptr_t)tblBase, 0);
+        emitLoadImm32(p, R9, tblBase);
+        *p++ = subf(R0, R9, R8);
+        *p++ = rlwinm(R9, R0, 27, 18, 31);   // slot offset / 32, within the bucket count
+        *p++ = addis(R9, R9, hi(spilled));
+        *p++ = lbz(R9, R9, lo(spilled));
+        *p++ = cmpwi(0, R9, 0); fail(1);
+        // The last two slots of BLOCK_WAY_XOR: 0x8000 -> 0x4000 -> 0xC000, as byte offsets.
+        static_assert(BLOCK_WAYS == 4 && BLOCK_WAY_XOR[2] == 0x4000 && BLOCK_WAY_XOR[3] == 0xC000);
+        for (const uint16_t flip : { 0x0018, 0x0010 }) {
+            emitLoadImm32(p, R9, tblBase);
+            *p++ = subf(R0, R9, R8);
+            *p++ = xoris(R0, R0, flip);
+            *p++ = add(R8, R0, R9);
+            *p++ = lwz(R9, R8, 0);
+            *p++ = cmpw(0, R9, R10);
+            *p++ = beq((int16_t)((way1Ok - p) * 4));
+        }
         // fall through to fail path
     }
     for (int i = 0; i < nf; i++) {
@@ -4765,10 +4890,48 @@ void ArmPpcJit::emitLinkStub(Interpreter *cpu, bool thumb) {
     *p++ = stw(R4, R31, offPcDat);
     emitExitReturn(p, true);
     (void)gba;
+    uint32_t *check[2] = { nullptr, nullptr };
+#if NOODS_LINK_SHARED_CHECK
+    if (directEligible) {
+        // What a trampoline does before it enters its target (patchDirectLink): called with
+        // "bl", returns when the link may be taken, else leaves through the routine above.
+        uint32_t *slow[3]; int ns = 0;
+        const auto timeTest = [&] {
+            *p++ = lis(R6, hi(&core->globalCycles));
+            *p++ = lwz(R12, R6, lo(&core->globalCycles));
+            *p++ = add(R12, R12, R11);
+            *p++ = lis(R5, hi(&ArmPpcJit::linkLimit));
+            *p++ = lwz(R5, R5, lo(&ArmPpcJit::linkLimit));
+            *p++ = cmplw(0, R12, R5);
+            slow[ns++] = p++;
+        };
+        check[1] = p;
+        timeTest();
+        *p++ = add(R9, R12, R9);
+        *p++ = cmplw(0, R9, R5);
+        slow[ns++] = p++;
+        uint32_t *const toCommon = p++;
+        check[0] = p;
+        timeTest();
+        *toCommon = b((int32_t)((p - toCommon) * 4));
+        *p++ = stw(R12, R6, lo(&core->globalCycles));
+        *p++ = stw(R12, R31, (int16_t)offsetof(Interpreter, cycles));
+        *p++ = addi(R9, R10, (int16_t)(2u * step));
+        *p++ = stw(R9, R31, offR15);
+        *p++ = addi(R4, R4, (int16_t)step);
+        *p++ = stw(R4, R31, offPcDat);
+        *p++ = li(R30, 1);
+        *p++ = blr();
+        for (int i = 0; i < ns; i++) *slow[i] = bge((int16_t)((p - slow[i]) * 4));
+        *p = b((int32_t)((normalEntry - p) * 4)); p++;
+    }
+#endif
     const size_t words = (size_t)(p - start);
     poolWordsUsed += words;
     flushCodeRange(start, words * sizeof(uint32_t));
     s_linkStub[kind * 2 + (thumb ? 1 : 0)] = normalEntry;
+    s_linkCheck[kind * 2 + (thumb ? 1 : 0)][0] = check[0];
+    s_linkCheck[kind * 2 + (thumb ? 1 : 0)][1] = check[1];
 #if NOODS_DIRECT_CHAIN
     s_linkStubPatch[kind * 2 + (thumb ? 1 : 0)] = patchEntry;
 #endif
@@ -4816,62 +4979,72 @@ void *ArmPpcJit::patchDirectLink(uint32_t *patchSitePlus4, BlockEntry *targetEnt
 
         tramp = codePool + poolWordsUsed;
         uint32_t *p = tramp;
-        uint32_t *slowBranches[4];
-        int slowKinds[4]; // 0 = bge, 1 = bne
-        int nSlow = 0;
+        uint32_t *const *const check = s_linkCheck[kind * 2 + (thumb ? 1 : 0)];
+        // A target that starts with a conditional instruction has a test of its own between
+        // the time tests and the bookkeeping, so it keeps the inline form.
+        if (check[0] && (thumb || (targetEntry->opcode0 >> 28) == 0xEu)) {
+            if (targetPref > 0) *p++ = li(R9, (int16_t)targetPref);
+            uint32_t *const routine = check[targetPref > 0 ? 1 : 0];
+            *p = bl((int32_t)((routine - p) * 4)); p++;
+            *p = b((int32_t)((static_cast<uint32_t *>(code) - p) * 4)); p++;
+        } else {
+            uint32_t *slowBranches[4];
+            int slowKinds[4]; // 0 = bge, 1 = bne
+            int nSlow = 0;
 
-        *p++ = lis(R6, hi(&core->globalCycles));
-        *p++ = lwz(R12, R6, lo(&core->globalCycles));
-        *p++ = add(R12, R12, R11);
-        *p++ = lis(R5, hi(&ArmPpcJit::linkLimit));
-        *p++ = lwz(R5, R5, lo(&ArmPpcJit::linkLimit));
-        *p++ = cmplw(0, R12, R5);
-        slowKinds[nSlow] = 0; slowBranches[nSlow++] = p++;
-        if (targetPref > 0) {
-            *p++ = addi(R9, R12, (int16_t)targetPref);
-            *p++ = cmplw(0, R9, R5);
+            *p++ = lis(R6, hi(&core->globalCycles));
+            *p++ = lwz(R12, R6, lo(&core->globalCycles));
+            *p++ = add(R12, R12, R11);
+            *p++ = lis(R5, hi(&ArmPpcJit::linkLimit));
+            *p++ = lwz(R5, R5, lo(&ArmPpcJit::linkLimit));
+            *p++ = cmplw(0, R12, R5);
             slowKinds[nSlow] = 0; slowBranches[nSlow++] = p++;
-        }
-        if (!thumb && (targetEntry->opcode0 >> 28) != 0xEu) {
-            const uint32_t cond = targetEntry->opcode0 >> 28;
-            *p++ = li(R9, (int16_t)(cond << 4));
+            if (targetPref > 0) {
+                *p++ = addi(R9, R12, (int16_t)targetPref);
+                *p++ = cmplw(0, R9, R5);
+                slowKinds[nSlow] = 0; slowBranches[nSlow++] = p++;
+            }
+            if (!thumb && (targetEntry->opcode0 >> 28) != 0xEu) {
+                const uint32_t cond = targetEntry->opcode0 >> 28;
+                *p++ = li(R9, (int16_t)(cond << 4));
 #if NOODS_JIT_PINNED
-            *p++ = rlwimi(R9, PINNED_CPSR_PPC, 4, 28, 31);
+                *p++ = rlwimi(R9, PINNED_CPSR_PPC, 4, 28, 31);
 #else
-            *p++ = lwz(R0, R31, (int16_t)offsetof(Interpreter, cpsr));
-            *p++ = rlwimi(R9, R0, 4, 28, 31);
+                *p++ = lwz(R0, R31, (int16_t)offsetof(Interpreter, cpsr));
+                *p++ = rlwimi(R9, R0, 4, 28, 31);
 #endif
-            *p++ = addis(R9, R9, hi(&Interpreter::condition[0]));
-            *p++ = lbz(R9, R9, lo(&Interpreter::condition[0]));
-            *p++ = cmpwi(0, R9, 1);
-            slowKinds[nSlow] = 1; slowBranches[nSlow++] = p++;
-        }
-        *p++ = stw(R12, R6, lo(&core->globalCycles));
-        *p++ = stw(R12, R31, (int16_t)offsetof(Interpreter, cycles));
-        *p++ = addi(R9, R10, (int16_t)(2u * step));
-        *p++ = stw(R9, R31, offR15);
-        *p++ = addi(R4, R4, (int16_t)step);
-        *p++ = stw(R4, R31, offPcDat);
+                *p++ = addis(R9, R9, hi(&Interpreter::condition[0]));
+                *p++ = lbz(R9, R9, lo(&Interpreter::condition[0]));
+                *p++ = cmpwi(0, R9, 1);
+                slowKinds[nSlow] = 1; slowBranches[nSlow++] = p++;
+            }
+            *p++ = stw(R12, R6, lo(&core->globalCycles));
+            *p++ = stw(R12, R31, (int16_t)offsetof(Interpreter, cycles));
+            *p++ = addi(R9, R10, (int16_t)(2u * step));
+            *p++ = stw(R9, R31, offR15);
+            *p++ = addi(R4, R4, (int16_t)step);
+            *p++ = stw(R4, R31, offPcDat);
 #if !NOODS_JIT_PINNED
-        *p++ = lwz(R0, R1, JIT_LR_SAVE_OFF);
-        *p++ = mtlr(R0);
+            *p++ = lwz(R0, R1, JIT_LR_SAVE_OFF);
+            *p++ = mtlr(R0);
 #endif
 #if NOODS_JIT_LINK_STATS
-        *p++ = lis(R5, hi(&g_directChainHits[tblIdx]));
-        *p++ = lwz(R9, R5, lo(&g_directChainHits[tblIdx]));
-        *p++ = addi(R9, R9, 1);
-        *p++ = stw(R9, R5, lo(&g_directChainHits[tblIdx]));
+            *p++ = lis(R5, hi(&g_directChainHits[tblIdx]));
+            *p++ = lwz(R9, R5, lo(&g_directChainHits[tblIdx]));
+            *p++ = addi(R9, R9, 1);
+            *p++ = stw(R9, R5, lo(&g_directChainHits[tblIdx]));
 #endif
-        *p++ = li(R30, 1);
-        uint32_t *const targetCode = static_cast<uint32_t *>(code);
-        *p = b((int32_t)((targetCode - p) * 4)); p++;
+            *p++ = li(R30, 1);
+            uint32_t *const targetCode = static_cast<uint32_t *>(code);
+            *p = b((int32_t)((targetCode - p) * 4)); p++;
 
-        uint32_t *const slowLabel = p;
-        for (int i = 0; i < nSlow; i++) {
-            const int16_t disp = (int16_t)((slowLabel - slowBranches[i]) * 4);
-            *slowBranches[i] = (slowKinds[i] == 0) ? bge(disp) : bne(disp);
+            uint32_t *const slowLabel = p;
+            for (int i = 0; i < nSlow; i++) {
+                const int16_t disp = (int16_t)((slowLabel - slowBranches[i]) * 4);
+                *slowBranches[i] = (slowKinds[i] == 0) ? bge(disp) : bne(disp);
+            }
+            *p = b((int32_t)((stub - p) * 4)); p++;
         }
-        *p = b((int32_t)((stub - p) * 4)); p++;
 
         const size_t words = (size_t)(p - tramp);
         poolWordsUsed += words;
@@ -5069,8 +5242,28 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
     *p++ = xoris(R0, R0, 0x0010);                        // (index ^ BLOCK_ALT_XOR) * 32
     *p++ = add(R8, R0, R10);
     *p++ = lwz(R0, R8, 0);
+    *p++ = cmpw(0, R0, R5);
+    uint32_t *const bHit1 = p++;
+    // Only a spilled bucket has blocks in the last two slots (spillFlag).
+    const uint8_t *const spilled = &spillFlag(blockTable[2], 0);
+    *p++ = subf(R0, R10, R8);
+    *p++ = rlwinm(R8, R0, 27, 18, 31);                   // slot offset / 32, within the bucket count
+    *p++ = addis(R8, R8, hi(spilled));
+    *p++ = lbz(R8, R8, lo(spilled));
+    *p++ = cmpwi(0, R8, 0); fail(1);
+    *p++ = xoris(R0, R0, 0x0018);                        // 0x8000 -> 0x4000 (BLOCK_WAY_XOR[2])
+    *p++ = add(R8, R0, R10);
+    *p++ = lwz(R0, R8, 0);
+    *p++ = cmpw(0, R0, R5);
+    uint32_t *const bHit2 = p++;
+    *p++ = subf(R0, R10, R8);
+    *p++ = xoris(R0, R0, 0x0010);                        // 0x4000 -> 0xC000 (BLOCK_WAY_XOR[3])
+    *p++ = add(R8, R0, R10);
+    *p++ = lwz(R0, R8, 0);
     *p++ = cmpw(0, R0, R5); fail(0);
     *bHit0 = beq((int16_t)((p - bHit0) * 4));
+    *bHit1 = beq((int16_t)((p - bHit1) * 4));
+    *bHit2 = beq((int16_t)((p - bHit2) * 4));
     *p++ = lwz(R10, R8, 4);
     *p++ = cmpw(0, R10, R6); fail(0);
     *p++ = lwz(R10, R8, 8);
@@ -5237,6 +5430,7 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu) {
     *p++ = srwi(R10, R5, 17);
     *p++ = xor_(R8, R8, R10);
     *p++ = rlwinm(R0, R8, 5, 11, 26);
+    // Two probes only: ARM7's table is sparse, and the C++ lookup finds a block in a later slot.
     emitLoadImm32(p, R10, (uint32_t)(uintptr_t)&blockTable[1][0]);
     *p++ = add(R8, R0, R10);
     *p++ = lwz(R10, R8, 0);
@@ -10774,9 +10968,9 @@ FORCE_INLINE int ArmPpcJit::tryExecuteBlock(Interpreter *cpu, uint32_t instrPC, 
                 (*bp).opcode0 == opcode &&
                 (*bp).opcode1 == opcode1 &&
                 (*bp).epochAndFlags == expectedFlags);
-    // v1.113: second home for a block whose table slot is taken by another live block.
-    if (__builtin_expect(!hit, 0)) {
-        BlockEntry *alt = &bTbl[bIdx ^ BLOCK_ALT_XOR];
+    // v1.113: other homes for a block whose table slot is taken by another live block.
+    for (size_t way = 1, ways = spillFlag(bTbl, bIdx) ? BLOCK_WAYS : 2; way < ways && !hit; way++) {
+        BlockEntry *alt = &bTbl[bIdx ^ BLOCK_WAY_XOR[way]];
         if (alt->pc == instrPC && alt->opcode0 == opcode && alt->opcode1 == opcode1 &&
             alt->epochAndFlags == expectedFlags) {
             bp = alt;
@@ -10916,14 +11110,13 @@ FORCE_INLINE int ArmPpcJit::tryExecuteBlock(Interpreter *cpu, uint32_t instrPC, 
             }
         }
 
-        if (bp->pc != instrPC && (bp->epochAndFlags & 1u) && (bp->epochAndFlags >> 2) == currentEpoch) {
+        if (NOODS_JIT_WAY_STRESS ||
+            (bp->pc != instrPC && (bp->epochAndFlags & 1u) && (bp->epochAndFlags >> 2) == currentEpoch)) {
             // The slot holds another block compiled since the last pool wrap: keep it and use
-            // the alternate slot if that one is free or stale.
-            BlockEntry *alt = &bTbl[bIdx ^ BLOCK_ALT_XOR];
-            if (alt->pc == instrPC || !(alt->epochAndFlags & 1u) || (alt->epochAndFlags >> 2) != currentEpoch)
-                bp = alt;
-            else
-                g_evCnt[8]++;
+            // an alternate slot that is free or stale.
+            bool evicts = false;
+            bp = blockSlotFor(bTbl, bIdx, instrPC, &evicts);
+            if (evicts) g_evCnt[8]++;
         }
         s_candHits[candidateContext(cpuIdx)][bIdx] = NOODS_JIT_HOT_VISITS;
         if (bp->pc == instrPC && (bp->epochAndFlags >> 2) == currentEpoch) {
@@ -10941,12 +11134,19 @@ FORCE_INLINE int ArmPpcJit::tryExecuteBlock(Interpreter *cpu, uint32_t instrPC, 
         if (bTbl == blockTable[2]) unpatchDirectSlot(0, (size_t)(bp - blockTable[2]));
         else if (bTbl == blockTable[1]) unpatchDirectSlot(1, (size_t)(bp - blockTable[1]));
 #endif
+#if NOODS_JIT_CHURN_STATS
+        const uint64_t churnBytesBefore = s_codegenTotal;
+#endif
         if (!compileBlock(cpu, instrPC, opcode, thumb, (*bp))) {
             if (!makeStepBlock(cpu, instrPC, opcode, opcode1, thumb)) // v1.121
             s_candHits[candidateContext(cpuIdx)][bIdx] = 0xFFu;
             JIT_STAT(stats.blockCompileFails[cpuIdx]++); JIT_STAT(s_rejWhy[cpuIdx][bIdx] = 6);
             return 0;
         }
+#if NOODS_JIT_CHURN_STATS
+        churnRecord(bTbl == blockTable[2] ? 2u : (unsigned)cpuIdx, instrPC, BLK_N((*bp).instrCount),
+                    thumb ? 2u : 4u, s_codegenTotal - churnBytesBefore);
+#endif
     }
 
 #if NOODS_MPU_PURE_JIT
@@ -11401,6 +11601,9 @@ void ArmPpcJit::invalidateRange(bool arm7, uint32_t startAddr, uint32_t endAddr)
         for (int c = 0; c < 2; c++) {
             if (pageHasBlockBits[c][pageIdx >> 5] & (1u << (pageIdx & 31))) {
                 JIT_STAT(stats.smcInvalidations[c]++);
+#if NOODS_JIT_CHURN_STATS
+                s_churnWipeEpochBumps++;
+#endif
                 pageEpoch[c][pageIdx]++;
                 if (pageEpoch[c][pageIdx] == 0) pageEpoch[c][pageIdx] = 1;
 #if NOODS_DIRECT_CHAIN
@@ -11413,6 +11616,9 @@ void ArmPpcJit::invalidateRange(bool arm7, uint32_t startAddr, uint32_t endAddr)
     // Clear negative-cache entries on self-modifying code writes so modified instructions can recompile
     if (startAddr < 0x04000000u)
         std::memset(s_candHits, 0, sizeof(uint8_t) * CAND_CONTEXTS * BLOCK_TABLE_SIZE);
+#if NOODS_JIT_CHURN_STATS
+    if (startAddr < 0x04000000u) s_churnWipes++;
+#endif
 }
 
 void ArmPpcJit::invalidateMapRange(bool arm7, uint32_t startAddr, uint32_t endAddr) {
@@ -11668,6 +11874,14 @@ void ArmPpcJit::dumpStats(FILE *f) {
         (unsigned)NOODS_JIT_LINE_ALIGN, (unsigned long long)s_codegenTotal,
         s_codegenDeferred);
     fprintf(f, "ENTRY_POLICY enabled=%u sequential_deferred=%u\n", (unsigned)NOODS_JIT_ENTRY_ONLY, s_sequentialSuppressed);
+#if NOODS_JIT_CHURN_STATS
+    fprintf(f, "JIT_CAND_WIPES ranges=%u epoch_bumps=%u\n", s_churnWipes, s_churnWipeEpochBumps);
+    for (unsigned table = 0; table < 3; table++)
+        fprintf(f, "JIT_CHURN table=%u fresh=%u bytes=%llu inside=%u bytes=%llu again=%u bytes=%llu\n", table,
+                s_churnBlocks[table][CHURN_FRESH], (unsigned long long)s_churnBytes[table][CHURN_FRESH],
+                s_churnBlocks[table][CHURN_INSIDE], (unsigned long long)s_churnBytes[table][CHURN_INSIDE],
+                s_churnBlocks[table][CHURN_AGAIN], (unsigned long long)s_churnBytes[table][CHURN_AGAIN]);
+#endif
 #if NOODS_JIT_LOAD_HIST
     for (unsigned c = 0; c < 2; ++c) {
         for (unsigned i = 0; i < 256; ++i) {

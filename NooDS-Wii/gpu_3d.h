@@ -20,6 +20,7 @@
 
 #pragma once
 
+#include "model_counters.h"
 #include <cstdint>
 #include <queue>
 #include <vector>
@@ -177,7 +178,14 @@ public:
     bool hwWBufferOut = false;
 #endif
 
-    Gpu3D(Core *core): core(core) {}
+    Gpu3D(Core *core): core(core) {
+#if NOODS_MODEL_COUNTERS
+        ModelCounters::noteRegion("gpu3D.vertices1", vertices1, sizeof(vertices1));
+        ModelCounters::noteRegion("gpu3D.vertices2", vertices2, sizeof(vertices2));
+        ModelCounters::noteRegion("gpu3D.polygons1", polygons1, sizeof(polygons1));
+        ModelCounters::noteRegion("gpu3D.polygons2", polygons2, sizeof(polygons2));
+#endif
+    }
     void saveState(FILE *file);
     void loadState(FILE *file);
 
@@ -341,7 +349,7 @@ private:
     Matrix texture, textureStack;
     Matrix clip;
 
-    Vertex vertices1[6144], vertices2[6144];
+    alignas(32) Vertex vertices1[6144], vertices2[6144]; // HW T&L vertices sit two to a cache line
     Vertex *verticesIn = vertices1;
     uint16_t vertexCountIn = 0;
     uint16_t processCount = 0;
@@ -397,6 +405,14 @@ private:
     uint8_t gxFifoCount = 0;
 #if NOODS_GX_HW_TNL
     HwVertex *hwVerts1 = nullptr, *hwVerts2 = nullptr, *hwVertsIn = nullptr;
+    // The next free vertex of the list being built. Each cache line holds two: the line is
+    // claimed when its first one is taken.
+    HwVertex *appendHwVert() {
+        static_assert(sizeof(HwVertex) == 16 && HW_MAX_VERTS % 2 == 0, "two HW T&L vertices per cache line");
+        HwVertex *const v = &hwVertsIn[hwVertCountIn++];
+        if (((uintptr_t)v & 31u) == 0) claimCacheLine(v);
+        return v;
+    }
     HwBatch *hwBatches1 = nullptr, *hwBatches2 = nullptr, *hwBatchesIn = nullptr;
     HwPosMtx *hwPosMtx1 = nullptr, *hwPosMtx2 = nullptr, *hwPosMtxIn = nullptr;
     HwProjMtx *hwProjMtx1 = nullptr, *hwProjMtx2 = nullptr, *hwProjMtxIn = nullptr;

@@ -76,6 +76,45 @@
 #define FORCE_INLINE inline __attribute__((always_inline))
 #endif
 
+// A store to a cache line that is not in the cache reads the line from memory first, even when
+// all of it is about to be overwritten. dcbz claims the line zeroed instead. Only for a line
+// that is written before anything reads it and that holds nothing else.
+// NOODS_CLAIM_LINES=2 (test builds) fills the line with 0xA5 instead: a claim that is not
+// followed by a full overwrite then shows in the frame and list hashes, where zeros can hide.
+// =3 (test builds) stops on an uncached address, where dcbz is an exception on a real Wii.
+#ifndef NOODS_CLAIM_LINES
+#define NOODS_CLAIM_LINES 1
+#endif
+static inline void claimCacheLine(void *line) {
+#if NOODS_CLAIM_LINES == 2
+    __builtin_memset(line, 0xA5, 32);
+#elif defined(GEKKO) && NOODS_CLAIM_LINES
+#if NOODS_CLAIM_LINES == 3
+    if ((uintptr_t)line - 0x80000000u >= 0x40000000u) __builtin_trap();
+#endif
+    // Names the 32 bytes as the output, so the compiler need not forget everything else it holds.
+    struct Line { uint8_t bytes[32]; };
+    __asm__ volatile("dcbz %y0" : "=Z"(*static_cast<Line *>(line)));
+#else
+    (void)line;
+#endif
+}
+
+// For a buffer filled front to back: claims the lines that start inside the record about to be
+// written. What lies past the record is not in use yet, and nothing before it is touched.
+static inline void claimAppended(void *record, size_t size, const void *bufferEnd) {
+    uint8_t *line = (uint8_t *)(((uintptr_t)record + 31u) & ~(uintptr_t)31u);
+    for (; line < (uint8_t *)record + size && line + 32 <= (const uint8_t *)bufferEnd; line += 32)
+        claimCacheLine(line);
+}
+
+// For a block about to be overwritten from start to end: claims the lines that lie wholly in it.
+static inline void claimRange(void *start, size_t bytes) {
+    uint8_t *line = (uint8_t *)(((uintptr_t)start + 31u) & ~(uintptr_t)31u);
+    for (uint8_t *const end = (uint8_t *)start + bytes; line + 32 <= end; line += 32)
+        claimCacheLine(line);
+}
+
 // Simple bit macro
 #define BIT(i) (1 << (i))
 

@@ -125,13 +125,19 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
     }
     if (__builtin_expect(pd == nullptr, 0)) return 0;
 
-    const BlockEntry *ep = &(arm7 ? blockTable[1] : arm9Table)[bIdx];
-    if (__builtin_expect(ep->pc != instrPC || ep->opcode0 != op0 || ep->opcode1 != cpu->pipeline[1] ||
-                         ep->epochAndFlags != wantFlags, 0)) {
-        // v1.113: a block whose slot was taken lives in the alternate slot.
-        ep += (ptrdiff_t)(bIdx ^ BLOCK_ALT_XOR) - (ptrdiff_t)bIdx;
-        if (ep->pc != instrPC || ep->opcode0 != op0 || ep->opcode1 != cpu->pipeline[1] ||
-            ep->epochAndFlags != wantFlags) {
+    const BlockEntry *const table = arm7 ? blockTable[1] : arm9Table;
+    const auto isBlock = [&](const BlockEntry *e) {
+        return e->pc == instrPC && e->opcode0 == op0 && e->opcode1 == cpu->pipeline[1] &&
+               e->epochAndFlags == wantFlags;
+    };
+    const BlockEntry *ep = &table[bIdx];
+    if (__builtin_expect(!isBlock(ep), 0)) {
+        // v1.113: a block whose slot was taken lives in one of the alternate slots.
+        const size_t ways = spillFlag(table, bIdx) ? BLOCK_WAYS : 2;
+        size_t way = 1;
+        do ep = &table[bIdx ^ BLOCK_WAY_XOR[way]];
+        while (!isBlock(ep) && ++way < ways);
+        if (way == ways) {
 #if NOODS_JIT_DISPATCH_STATS
             { const unsigned ci = arm7?1:0;
               ++g_fdWhy[ci][FD_MISS];
@@ -519,6 +525,32 @@ template<class Registers> __attribute__((always_inline)) inline void execute(Reg
 static uint64_t singleCpuTicks[3]; // NDS ARM9 only, NDS ARM7 only, GBA
 static uint64_t singleTaskTicks[3][MAX_TASKS];
 static uint32_t singleTaskCalls[3][MAX_TASKS];
+#endif
+
+#if NOODS_MODEL_COUNTERS
+static_assert(MAX_TASKS <= 64, "model buckets hold 64 tasks per mode");
+static constexpr uint32_t modelSingleTask(unsigned mode, unsigned task) { return ModelCounters::SINGLE_TASK + mode * 64u + task; }
+
+void Interpreter::dumpModelCounters(FILE *f) {
+    char label[48];
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        snprintf(label, sizeof(label), "MODEL_SINGLE_CPU mode=%u c=", mode);
+        ModelCounters::print(f, label, ModelCounters::totals(ModelCounters::SINGLE_CPU + mode));
+        for (unsigned task = 0; task < MAX_TASKS; ++task) {
+            const ModelCounters::Totals totals = ModelCounters::totals(modelSingleTask(mode, task));
+            if (!totals.value[0]) continue;
+            snprintf(label, sizeof(label), "MODEL_SINGLE_TASK mode=%u id=%u c=", mode, task);
+            ModelCounters::print(f, label, totals);
+        }
+    }
+    ModelCounters::print(f, "MODEL_NDS_CPU c=", ModelCounters::totals(ModelCounters::NDS_CPU));
+    for (unsigned task = 0; task < MAX_TASKS; ++task) {
+        const ModelCounters::Totals totals = ModelCounters::totals(ModelCounters::NDS_TASK + task);
+        if (!totals.value[0]) continue;
+        snprintf(label, sizeof(label), "MODEL_NDS_TASK id=%u c=", task);
+        ModelCounters::print(f, label, totals);
+    }
+}
 #endif
 
 // v1p190: number of guest instructions that reached the interpreter (per CPU).
@@ -2153,6 +2185,10 @@ template <bool _arm7, int shift> void Interpreter::runCoreSingle(Core &core) {
         const unsigned profileMode = core.gbaMode ? 2u : (_arm7 ? 1u : 0u);
         const uint64_t singleCpuStart = PPCGetTickCount();
 #endif
+#if NOODS_MODEL_COUNTERS
+        const unsigned modelMode = core.gbaMode ? 2u : (_arm7 ? 1u : 0u);
+        ModelCounters::attribute(ModelCounters::OUTSIDE);
+#endif
         // Run a CPU until the next scheduled task
         core.globalCycles = std::max(core.globalCycles, arm.cycles);
 #if NOODS_JIT && NOODS_JIT_BLOCKS
@@ -2241,6 +2277,9 @@ template <bool _arm7, int shift> void Interpreter::runCoreSingle(Core &core) {
 #if NOODS_NDS_TASK_PROFILE
         singleCpuTicks[profileMode] += PPCGetTickCount() - singleCpuStart;
 #endif
+#if NOODS_MODEL_COUNTERS
+        ModelCounters::attribute(ModelCounters::SINGLE_CPU + modelMode);
+#endif
         // Run all tasks scheduled up to the current timestamp, keeping mid-instruction GBA DMAs for runGbaOpcode Step 2!
         uint32_t initialTarget = core.events[0].cycles;
         uint32_t limit = std::max(initialTarget, arm.halted ? initialTarget : arm.cycles);
@@ -2262,6 +2301,9 @@ template <bool _arm7, int shift> void Interpreter::runCoreSingle(Core &core) {
             ++singleTaskCalls[profileMode][ev.task];
 #else
             core.tasks[ev.task]();
+#endif
+#if NOODS_MODEL_COUNTERS
+            ModelCounters::attribute(modelSingleTask(modelMode, ev.task));
 #endif
             if (ev.task == RESET_CYCLES) {
                 initialTarget = 0;
@@ -2320,6 +2362,9 @@ void Interpreter::runCoreNds(Core &core) {
         // Run the ARM9 and half-speed ARM7 until the next scheduled task
 #if NOODS_NDS_TASK_PROFILE
         uint64_t cpuStart = PPCGetTickCount();
+#endif
+#if NOODS_MODEL_COUNTERS
+        ModelCounters::attribute(ModelCounters::OUTSIDE);
 #endif
 #if NOODS_JIT && NOODS_JIT_BLOCKS
         const bool jitOn = Settings::armJit != 0;
@@ -2432,6 +2477,9 @@ void Interpreter::runCoreNds(Core &core) {
 #if NOODS_NDS_TASK_PROFILE
         ndsCpuTicks += PPCGetTickCount() - cpuStart;
 #endif
+#if NOODS_MODEL_COUNTERS
+        ModelCounters::attribute(ModelCounters::NDS_CPU);
+#endif
         // Jump to the next task and run all that are scheduled now
         uint32_t target = core.events[0].cycles;
         core.globalCycles = target;
@@ -2448,6 +2496,9 @@ void Interpreter::runCoreNds(Core &core) {
             ndsTaskCalls[ev.task]++;
 #else
             core.tasks[ev.task]();
+#endif
+#if NOODS_MODEL_COUNTERS
+            ModelCounters::attribute(ModelCounters::NDS_TASK + ev.task);
 #endif
             if (ev.task == RESET_CYCLES)
                 target = 0;
