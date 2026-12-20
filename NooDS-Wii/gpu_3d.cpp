@@ -821,7 +821,7 @@ __attribute__((noinline)) bool Gpu3D::runRawTailStep()
     return true;
 do_tail_vtx:
 #if NOODS_GX_HW_TNL
-    if (__builtin_expect(hwFastVtx && hwVertCountIn < HW_MAX_VERTS, 1)) {
+    if (__builtin_expect(hwFastVtx && hwVertCountIn < HW_MAX_VERTS && !skipGeometry, 1)) {
         uint32_t *w = reinterpret_cast<uint32_t *>(appendHwVert());
         w[0] = ((uint32_t)(uint16_t)savedVertex.x << 16) | (uint16_t)savedVertex.y;
         w[1] = ((uint32_t)(uint16_t)savedVertex.z << 16) | hwPosCur;
@@ -1138,7 +1138,7 @@ void Gpu3D::runRawCommands()
                 continue;
             do_fast_vtx:
 #if NOODS_GX_HW_TNL
-                if (__builtin_expect(hwFastVtx && hwVertCountIn < HW_MAX_VERTS, 1)) {
+                if (__builtin_expect(hwFastVtx && hwVertCountIn < HW_MAX_VERTS && !skipGeometry, 1)) {
                     uint32_t *w = reinterpret_cast<uint32_t *>(appendHwVert());
                     w[0] = ((uint32_t)(uint16_t)savedVertex.x << 16) | (uint16_t)savedVertex.y;
                     w[1] = ((uint32_t)(uint16_t)savedVertex.z << 16) | hwPosCur;
@@ -1436,7 +1436,7 @@ void Gpu3D::runCommands()
         continue;
     do_vtx:
 #if NOODS_GX_HW_TNL
-        if (__builtin_expect(hwFastVtx && hwVertCountIn < HW_MAX_VERTS, 1)) {
+        if (__builtin_expect(hwFastVtx && hwVertCountIn < HW_MAX_VERTS && !skipGeometry, 1)) {
             uint32_t *w = reinterpret_cast<uint32_t *>(appendHwVert());
             w[0] = ((uint32_t)(uint16_t)savedVertex.x << 16) | (uint16_t)savedVertex.y;
             w[1] = ((uint32_t)(uint16_t)savedVertex.z << 16) | hwPosCur;
@@ -2199,13 +2199,13 @@ void Gpu3D::texCoordMode3(Vertex &v, int32_t x, int32_t y, int32_t z)
 
 void Gpu3D::addVertex()
 {
+    if (__builtin_expect(skipGeometry, 0)) return;
 #if NOODS_GX_HW_TNL
     if (__builtin_expect(hwTnlActive, 1)) {
         addVertexHw();
         return;
     }
 #endif
-    if (__builtin_expect(skipGeometry, 0)) return;
     // Set the new vertex
     if (vertexCountIn >= 6144) return;
     Vertex &v = verticesIn[vertexCountIn];
