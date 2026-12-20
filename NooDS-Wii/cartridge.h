@@ -59,6 +59,9 @@ protected:
 
     FILE *romFile = nullptr;
     uint8_t *rom = nullptr, *save = nullptr;
+    // Read-ahead for loadRomSection: card commands fetch small blocks, and one file read per block is slow on an SD card
+    uint8_t *romCache = nullptr;
+    size_t romCacheOff = 0, romCacheLen = 0;
     int romSize = 0, saveSize = -1;
     bool saveDirty = false;
 

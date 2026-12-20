@@ -119,7 +119,7 @@ private:
     // ---------------------------------------------------------------------------
     static constexpr uint32_t SPU_RING_SIZE      = 4096;
     static constexpr uint32_t SPU_RING_MASK      = SPU_RING_SIZE - 1;
-    static constexpr uint32_t SPU_TARGET_LATENCY = 2048; // ~62 ms max buffered ahead
+    static constexpr uint32_t SPU_TARGET_LATENCY = 3072; // ~94 ms max buffered ahead: rides out frames that spike past 50 ms
     static const int          SPU_BUF_FRAMES     = 699;
 
     uint32_t          ringBuf[SPU_RING_SIZE];

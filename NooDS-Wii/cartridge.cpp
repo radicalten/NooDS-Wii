@@ -43,6 +43,7 @@ Cartridge::~Cartridge() {
     if (romFile) fclose(romFile);
     if (rom) delete[] rom;
     if (save) delete[] save;
+    delete[] romCache;
 }
 
 bool Cartridge::setRom(std::string romPath, int romFd, int saveFd, int stateFd, int cheatFd) {
@@ -116,7 +117,20 @@ void Cartridge::loadRomSection(size_t offset, size_t size) {
     rom = new uint8_t[size];
 #endif
     size_t got = 0;
-    if (offset < (size_t)romSize) {
+    static const size_t kCache = 64 * 1024, kAlign = 16 * 1024;
+    if (offset < (size_t)romSize && size <= kCache / 2) {
+        if (!romCache) romCache = new (std::nothrow) uint8_t[kCache];
+        if (romCache && !(offset >= romCacheOff && offset + size <= romCacheOff + romCacheLen)) {
+            romCacheOff = offset & ~(kAlign - 1);
+            fseek(romFile, romCacheOff, SEEK_SET);
+            romCacheLen = fread(romCache, sizeof(uint8_t), kCache, romFile);
+        }
+        if (romCache && offset >= romCacheOff && offset < romCacheOff + romCacheLen) {
+            got = std::min(size, romCacheOff + romCacheLen - offset);
+            memcpy(rom, romCache + (offset - romCacheOff), got);
+        }
+    }
+    if (got == 0 && offset < (size_t)romSize) {
         fseek(romFile, offset, SEEK_SET);
         got = fread(rom, sizeof(uint8_t), size, romFile);
     }

@@ -126,3 +126,25 @@ previous step. Limiter off, f1150-1500: 18.51 -> 17.51 ms/frame. Limiter on (wal
 | f1150-1450 (race load) | 16.89 | 98.7% |
 | f1400-2100 | 16.74 | 99.6% |
 | f1450-2100 | 16.69 | 99.9% |
+
+## What limited the limiter-on speed: audio back-pressure and frame spikes
+
+With the limiter on, the emulation thread also waits whenever the SPU ring holds more than `SPU_TARGET_LATENCY` samples
+(audio pacing). Counting inside the app showed the load stretch was not compute-bound any more: with 7 of 8 frames
+skipped the emulator used ~13 ms of CPU per frame and waited ~4 ms on audio, yet frames took ~17.0 ms. The cause was
+sporadic 25-57 ms frames (mostly the one rendered frame after a run of skipped ones, plus ROM block loads): a spike larger
+than the 62 ms ring cushion empties the ring, the audio thread plays a 21 ms hold slice, and the whole game loses that time.
+Raising the cushion to 3072 samples (~94 ms) removes those underruns. ROM block loads (about 17 small `fseek`/`fread`
+pairs per frame in the load stretch, cheap under Dolphin but not on a real SD card) now go through a 64 KiB read-ahead
+window (`Cartridge::loadRomSection`); output is bit-identical.
+
+Final harness numbers, limiter on (wall(VI) ms/frame, 16.67 = 100% of 60 fps):
+
+| window | before this work | now |
+|---|---|---|
+| f1100-1500 (race load) | ~20.9 (80%) | 16.83 (99.0%) |
+| f1400-2100 | 17.20 (96.9%) | 16.64 (100.2%) |
+| f1100-2100 (load + race start) | - | 16.65 (100.1%) |
+
+Limiter off (pure emulation cost, core ms/frame): f1150-1500 19.70 -> 17.52, f1400-2150 15.88 -> ~15.97 (race content differs
+slightly after f2000 because ARM9 slices are no longer cut at every card word).
