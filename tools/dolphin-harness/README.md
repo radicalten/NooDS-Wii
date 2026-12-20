@@ -299,3 +299,19 @@ software 2D/3D draw of the static content, and video. The other ~19.4 ms is ARM 
 Slow-path memory accesses are only ~7.4k per frame (GXFIFO writes 2.7k, ARM7 SPI ~1.5k, the rest I/O), roughly 1-2 ms in total,
 and the `NORMAL` lighting path is mostly served by its result cache (~390 slow calls per frame); the 0.6 us/call seen with
 `NOODS_CMD_PROFILE` is mostly profiler timer overhead.
+
+### PC sampler (Dolphin patch, not in this tree) and the first trustworthy profile
+
+The harness Dolphin has a small patch in `CoreTiming.cpp`: when `DOLPHIN_PCS_FRAME_ADDR` (guest address of
+`NoodsTestHarness::currentFrame`, from the `.elf`), `DOLPHIN_PCS_FROM`, `DOLPHIN_PCS_TO` and `DOLPHIN_PCS_OUT` are set it schedules an
+event every ~2000 emulated cycles, histograms the PPC `pc` while the frame counter is in `[FROM, TO)` and writes `addr count` lines
+at `TO`. `run2.sh` exports these when `PCS_FROM`/`PCS_TO` are set. Map addresses with `powerpc-eabi-nm -C -n -S`.
+Caveat: Dolphin only runs events at block boundaries, so the recorded PC is the *successor* of the block that was executing.
+Time in JIT chains is therefore shifted onto the C++ code they return into (run loop, interpreter handlers); long self-contained
+loops (GPU3D, 2D, memcpy) are attributed correctly. Dolphin's own `JitEnableProfiling` traps at startup on this macOS build.
+
+Nintendogs puppy-select, f3000-3300, share of emulated cycles: JIT pool 33.8%, run loop/dispatch/JIT helpers 19.8% (inflated by
+the successor shift), GPU3D 18.4%, interpreter instruction handlers (fallbacks) 8.4%, memory slow paths + memcpy 6.1%, GPU2D 5.5%,
+events/IO 2.8%, SPU 1.1%. Within GPU3D: `shim_gpu3dCommands` 5.0%, `normalCmdSlow` 4.8%, `writeGxFifoBulk` 1.4%, `addVertexHw`
+1.3%, `writeGxFifo` 1.3%, `addEntry` 1.0%, HW T&L draw 1.7%. `normalCmdSlow` runs for nearly every NORMAL (the result cache rarely
+hits because the key includes a per-object epoch), at roughly 0.4 us each.
