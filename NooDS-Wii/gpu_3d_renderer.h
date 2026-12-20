@@ -98,15 +98,23 @@ class Gpu3DRenderer {
 
     bool resShift = false;
     // Lazily allocated software 3D buffers (allocated on first actual use
-    // via ensureFb0() / ensureSwBuffers(), freeing ~4.31-5.06 MiB of MEM2
-    // whenever hardware GX 3D handles rendering).
-    static constexpr size_t SW_PIXEL_COUNT = 256u * 192u * 4u;
+    // via ensureFb0() / ensureSwBuffers()). Keeps the 512-pixel row stride so
+    // row indexing (y * 512) stays unchanged; allocates 192 rows when
+    // highRes3D == 0 (~2.53 MiB total, saving ~2.53 MiB) and grows to 384 rows
+    // (~5.06 MiB total) on demand if highRes3D is enabled.
+    static constexpr size_t SW_LINE_COUNT_LO = 192u;
+    static constexpr size_t SW_LINE_COUNT_HI = 384u;
+    static constexpr size_t SW_PIXEL_COUNT_LO = 512u * SW_LINE_COUNT_LO;
+    static constexpr size_t SW_PIXEL_COUNT_HI = 512u * SW_LINE_COUNT_HI;
+    size_t swFb0Cap = 0;    // pixels currently allocated in framebuffer[0]
+    size_t swRestCap = 0;   // pixels currently allocated in fb1/depth/attrib/stencil
+    size_t swRestLines = 0; // rows currently allocated in linePolyIndices
     uint32_t *framebuffer[2] = {};
     int32_t *depthBuffer[2] = {};
     uint32_t *attribBuffer[2] = {};
     uint8_t *stencilBuffer = nullptr;
-    void ensureFb0();
-    void ensureSwBuffers();
+    void ensureFb0(bool hiRes = false);
+    void ensureSwBuffers(bool hiRes = false);
     bool stencilClear[256 * 2] = {};
 
     int polygonTop[2048] = {};
@@ -128,7 +136,7 @@ class Gpu3DRenderer {
     PolyInvariant computePolyInvariant(_Polygon *polygon);
     // v1.73: per-scanline active polygon lists (built once per frame, safe for dynamic)
     int linePolyCount[384] = {};
-    int (*linePolyIndices)[256] = nullptr; // [384][256], lazily allocated with SW buffers
+    int (*linePolyIndices)[256] = nullptr; // [192 or 384][256], lazily allocated with SW buffers
     bool linePolyOverflow[384] = {};
 
     // Tuxedo Thread Structures

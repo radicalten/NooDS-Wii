@@ -602,8 +602,8 @@ void Gpu::gbaScanline308()
 
         if (Settings::threaded2D && frames == 0 && !gpuThreadStack) {
             running = true;
-            gpuThreadStack = new u8[16384];
-            KThreadPrepare(&gpuThread, GpuThreadEntry, this, gpuThreadStack + 16384, 15);
+            gpuThreadStack = new u8[65536];
+            KThreadPrepare(&gpuThread, GpuThreadEntry, this, gpuThreadStack + 65536, 0x50);
             KThreadResume(&gpuThread);
         }
         break;
@@ -909,8 +909,8 @@ void Gpu::scanline355()
 
         if (Settings::threaded2D && frames == 0 && !gpuThreadStack) {
             running = true;
-            gpuThreadStack = new u8[16384];
-            KThreadPrepare(&gpuThread, GpuThreadEntry, this, gpuThreadStack + 16384, 15);
+            gpuThreadStack = new u8[65536];
+            KThreadPrepare(&gpuThread, GpuThreadEntry, this, gpuThreadStack + 65536, 0x50);
             KThreadResume(&gpuThread);
         }
         break;

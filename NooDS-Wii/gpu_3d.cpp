@@ -24,20 +24,6 @@
 #if NOODS_GX_HW_TNL
 extern void *Noods_MEM2_Alloc(size_t size);
 [[noreturn]] void Noods_FatalOom(const char *what, size_t reqBytes);
-#ifndef NOODS_HWTNL_LIST_HASH
-#define NOODS_HWTNL_LIST_HASH 0
-#endif
-#if NOODS_HWTNL_LIST_HASH
-// Test builds: a running hash of every finished vertex, batch and matrix list. They go to GX
-// only, so the state hashes of the bench do not cover them.
-uint64_t g_hwTnlListHash = 0xCBF29CE484222325ull;
-static void hashHwList(const void *data, size_t bytes)
-{
-    const uint8_t *p = static_cast<const uint8_t *>(data);
-    for (size_t i = 0; i < bytes; i++)
-        g_hwTnlListHash = (g_hwTnlListHash ^ p[i]) * 0x100000001B3ull;
-}
-#endif
 uint32_t g_gxHwTnlStats[8] = {}; // [0]=hwFrames, [1]=fallbacks, [2]=batches, [3]=verts, [4]=skinnedBatches,
                                  // [5]=fallbackMask, [6]=posMtx, [7]=projMtx
 #endif
@@ -1916,16 +1902,28 @@ void Gpu3D::splitHwBatchIfActive()
     const uint8_t prevVp = prev.vpIdx;
     startHwBatch();
     if (hwTnlFailed) return;
-    if ((ptype == 2 || ptype == 3) && prevCount >= 2 && hwVertCountIn + 2 <= HW_MAX_VERTS) {
+    const bool oddTriRestart = (ptype == 2 && (prevCount & 1u) != 0);
+    const uint32_t needVerts = oddTriRestart ? 3u : 2u;
+    if ((ptype == 2 || ptype == 3) && prevCount >= 2 && hwVertCountIn + needVerts <= HW_MAX_VERTS) {
         HwBatch &nb = hwBatchesIn[hwBatchCountIn - 1];
         nb.posMtxIdx = prevPos;
         nb.projMtxIdx = prevProj;
         nb.vpIdx = prevVp;
-        *appendHwVert() = hwVertsIn[prevFirst + prevCount - 2];
-        *appendHwVert() = hwVertsIn[prevFirst + prevCount - 1];
-        nb.vertCount = 2;
-        if (hwVertsIn[nb.firstVert].mtxIdx != nb.posMtxIdx || hwVertsIn[nb.firstVert + 1].mtxIdx != nb.posMtxIdx)
-            nb.flags |= HW_FLAG_SKINNED;
+        if (oddTriRestart) {
+            // Insert one degenerate vertex so triangle winding stays identical across the strip split.
+            *appendHwVert() = hwVertsIn[prevFirst + prevCount - 2];
+            *appendHwVert() = hwVertsIn[prevFirst + prevCount - 2];
+            *appendHwVert() = hwVertsIn[prevFirst + prevCount - 1];
+            nb.vertCount = 3;
+            if (hwVertsIn[nb.firstVert].mtxIdx != nb.posMtxIdx || hwVertsIn[nb.firstVert + 2].mtxIdx != nb.posMtxIdx)
+                nb.flags |= HW_FLAG_SKINNED;
+        } else {
+            *appendHwVert() = hwVertsIn[prevFirst + prevCount - 2];
+            *appendHwVert() = hwVertsIn[prevFirst + prevCount - 1];
+            nb.vertCount = 2;
+            if (hwVertsIn[nb.firstVert].mtxIdx != nb.posMtxIdx || hwVertsIn[nb.firstVert + 1].mtxIdx != nb.posMtxIdx)
+                nb.flags |= HW_FLAG_SKINNED;
+        }
     }
 }
 
@@ -2020,16 +2018,27 @@ void Gpu3D::swapBuffers()
             hwVpCountOut = hwVpCountIn;
             hwWBufferOut = hwWBufferIn;
             hwTnlOut = true;
-#if NOODS_HWTNL_LIST_HASH
-            hashHwList(hwVertsOut, hwVertCountOut * sizeof(HwVertex));
-            hashHwList(hwBatchesOut, hwBatchCountOut * sizeof(HwBatch));
-            hashHwList(hwPosMtxOut, hwPosCountOut * sizeof(HwPosMtx));
-#endif
             g_gxHwTnlStats[0]++;
             g_gxHwTnlStats[2] += hwBatchCountOut;
             g_gxHwTnlStats[3] += hwVertCountOut;
             g_gxHwTnlStats[6] += hwPosCountOut;
             g_gxHwTnlStats[7] += hwProjCountOut;
+#if NOODS_V161_GX_OVERLAY
+            // Keep large commercial frames on HW T&L. For small untextured frames
+            // (e.g. polygon accuracy suites, wireframe/edge/AA/line tests), route
+            // the next few frames through the geometry engine so prepareGxOverlay()
+            // and NOODS_GX_SPAN_COVERAGE can execute on GX.
+            if (hwBatchCountOut > 0 && hwBatchCountOut <= NOODS_GX_OVERLAY_MAX_POLYS) {
+                bool allUntextured = true;
+                for (int bi = 0; bi < hwBatchCountOut; ++bi) {
+                    if (hwBatchesOut[bi].textureFmt != 0) {
+                        allUntextured = false;
+                        break;
+                    }
+                }
+                if (allUntextured && hwFallbackNextFrames < 16) hwFallbackNextFrames = 16;
+            }
+#endif
         } else {
             hwTnlOut = false;
             g_gxHwTnlStats[1]++;
@@ -2099,6 +2108,18 @@ void Gpu3D::swapBuffers()
     SWAP(polygonsOut, polygonsIn);
     polygonCountOut = polygonCountIn;
     polygonCountIn = 0;
+#if NOODS_GX_HW_TNL && NOODS_V161_GX_OVERLAY
+    if (polygonCountOut > 0 && polygonCountOut <= NOODS_GX_OVERLAY_MAX_POLYS) {
+        bool allUntextured = true;
+        for (int pi = 0; pi < polygonCountOut; ++pi) {
+            if (polygonsOut[pi].textureFmt != 0) {
+                allUntextured = false;
+                break;
+            }
+        }
+        if (allUntextured && hwFallbackNextFrames < 16) hwFallbackNextFrames = 16;
+    }
+#endif
 #if NOODS_GX_HW_TNL
     if (hwVerts1) {
         hwVertsIn = (verticesIn == vertices1) ? hwVerts1 : hwVerts2;
@@ -2301,7 +2322,9 @@ void Gpu3D::addPolygon()
         cull = true;
     }
 #if NOODS_HW3D && !NOODS_GX_ACCURACY_FALLBACK
-    else if (__builtin_expect(renderFront && renderBack, 0)) {
+    else if (__builtin_expect(renderFront && renderBack && Settings::gx3D && !Settings::highRes3D &&
+                                  !Settings::threaded3D && polygonCountIn > NOODS_GX_OVERLAY_MAX_POLYS,
+                              0)) {
         // Pure-GX hardware renderer never reads savedPolygon.clockwise; skip cross+dot on double-sided polygons
         if (polygonType == 2) clockwise = !clockwise;
     }

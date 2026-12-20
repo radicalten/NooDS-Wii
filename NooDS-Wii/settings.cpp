@@ -26,7 +26,7 @@ int Settings::romInRam = 0;
 int Settings::fpsLimiter = 0;
 int Settings::frameskip = 0;
 int Settings::autoFrameskip = 1;
-int Settings::threaded2D = 1;
+int Settings::threaded2D = 0;
 int Settings::threaded3D = 1;
 #ifndef NOODS_HW3D
 #define NOODS_HW3D 1

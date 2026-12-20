@@ -501,9 +501,13 @@ static void gx3d_submitOverlay()
     GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
     GX_SetColorUpdate(GX_TRUE);
     GX_SetAlphaUpdate(GX_TRUE);
+    GX_ClearVtxDesc();
     GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
     GX_SetVtxDesc(GX_VA_NRM, GX_DIRECT);
     GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
+    GX_SetVtxAttrFmt(GX_VTXFMT1, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
+    GX_SetVtxAttrFmt(GX_VTXFMT1, GX_VA_NRM, GX_NRM_XYZ, GX_F32, 0);
+    GX_SetVtxAttrFmt(GX_VTXFMT1, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
     GX_PixModeSync();
 
     // GX_Begin's vertex count is 16-bit; cap each batch at 4096 quads.
@@ -1489,6 +1493,7 @@ void Gpu3DRenderer::drawFrameGx()
     // resolution, span capture, depth setup, and the CPU shadow pass.
     if (g_gxOverlayActive && g_gxOverlayRunCount) {
         gx3dWaitPendingDrawDone();
+        s_copyIdx = (s_copyIdx + 1) % 3;
         uint8_t *dstCopyBuf = allocCopyBuf(s_copyIdx);
         if (!s_scratch) s_scratch = (uint8_t *)memalign(32, 256 * 192 / 2);
         Wii_GxLock();
@@ -1551,7 +1556,6 @@ void Gpu3DRenderer::drawFrameGx()
         GX_DrawDone();
         Wii_GxUnlock();
 #endif
-        ensureFb0();
         ensureFb0();
         unpackEfbRgba8(dstCopyBuf, framebuffer[0], hwLineAlphaClass);
         hwDirectTex = nullptr;
@@ -2979,6 +2983,76 @@ void Gpu3DRenderer::drawFrameGxHwTnl()
     }
 
     const bool wBuf = g3.hwWBufferOut;
+    float wNear = 1.0f;
+    if (wBuf && batchCount > 0) {
+        // DS W-buffering compares interpolated W (ignoring the Z row); games like
+        // Pokemon HG/SS load a dummy zero Z row (m22=m23=0), which otherwise maps
+        // every pixel to EFB Z=1.0 and fails GX_LESS against clearDVal=0.99999.
+        // Map ndc_z = -wNear / W so EFB_Z = 1 - wNear / W (matching drawFrameGx).
+        float wMin = 1e30f, wMax = 0.0f;
+        for (int bi = 0; bi < batchCount; ++bi) {
+            const HwBatch &bb = batches[bi];
+            if (bb.cullMode == 3 || bb.vertCount < 3 || bb.mode == 3) continue;
+            const HwProjMtx &pr = projMtxs[bb.projMtxIdx];
+            if (pr.type != 0) continue;
+            const bool sk = (bb.flags & HW_FLAG_SKINNED) != 0;
+            const HwVertex *vs = &allVerts[bb.firstVert];
+            const int vn = bb.vertCount;
+            constexpr float kInv4096 = 1.0f / 4096.0f;
+            if (!sk) {
+                const auto &pm = posMtxs[bb.posMtxIdx].m;
+                float r20 = pm[2][0], r21 = pm[2][1], r22 = pm[2][2], r23 = pm[2][3];
+                if (pr.flipZ) {
+                    r20 = -r20;
+                    r21 = -r21;
+                    r22 = -r22;
+                    r23 = -r23;
+                } else if (pr.foldIntoPos == 2) {
+                    const float p20 = pr.m[2][0], p21 = pr.m[2][1], p22 = pr.m[2][2], p23 = pr.m[2][3];
+                    r20 = p20 * pm[0][0] + p21 * pm[1][0] + p22 * pm[2][0];
+                    r21 = p20 * pm[0][1] + p21 * pm[1][1] + p22 * pm[2][1];
+                    r22 = p20 * pm[0][2] + p21 * pm[1][2] + p22 * pm[2][2];
+                    r23 = p20 * pm[0][3] + p21 * pm[1][3] + p22 * pm[2][3] + p23;
+                }
+                for (int j = 0; j < vn; ++j) {
+                    const HwVertex &v = vs[j];
+                    const float ez = (r20 * (float)v.x + r21 * (float)v.y + r22 * (float)v.z) * kInv4096 + r23;
+                    const float cw = -ez;
+                    if (cw > 1e-4f) {
+                        if (cw < wMin) wMin = cw;
+                        if (cw > wMax) wMax = cw;
+                    }
+                }
+            } else {
+                for (int j = 0; j < vn; ++j) {
+                    const HwVertex &v = vs[j];
+                    const auto &pm = posMtxs[v.mtxIdx].m;
+                    const float vx = (float)v.x * kInv4096;
+                    const float vy = (float)v.y * kInv4096;
+                    const float vz = (float)v.z * kInv4096;
+                    float ez = pm[2][0] * vx + pm[2][1] * vy + pm[2][2] * vz + pm[2][3];
+                    if (pr.flipZ)
+                        ez = -ez;
+                    else if (pr.foldIntoPos == 2) {
+                        const float ex = pm[0][0] * vx + pm[0][1] * vy + pm[0][2] * vz + pm[0][3];
+                        const float ey = pm[1][0] * vx + pm[1][1] * vy + pm[1][2] * vz + pm[1][3];
+                        ez = pr.m[2][0] * ex + pr.m[2][1] * ey + pr.m[2][2] * ez + pr.m[2][3];
+                    }
+                    const float cw = -ez;
+                    if (cw > 1e-4f) {
+                        if (cw < wMin) wMin = cw;
+                        if (cw > wMax) wMax = cw;
+                    }
+                }
+            }
+        }
+        if (wMax > 0.0f && wMin < 1e29f) {
+            wNear = wMin * 0.5f;
+            const float wNearFloor = wMax * (1.0f / 16384.0f);
+            if (wNear < wNearFloor) wNear = wNearFloor;
+            if (wNear < 1e-4f) wNear = 1e-4f;
+        }
+    }
     const bool doHwShadows = (shadowMaskCount > 0 && shadowDrawCount > 0);
 
     if (!s_scratch) s_scratch = (uint8_t *)memalign(32, 256 * 192 / 2);
@@ -3136,17 +3210,32 @@ void Gpu3DRenderer::drawFrameGxHwTnl()
             GX_SetViewport((f32)vp.x, (f32)vp.y, (f32)vp.w, (f32)vp.h, 0.0f, 1.0f);
             curVp = b.vpIdx;
         }
-        if ((int)b.cullMode != curCull) {
+        const HwProjMtx &proj = projMtxs[b.projMtxIdx];
+        const int cullKey = b.cullMode | (proj.flipZ ? 4 : 0);
+        if (cullKey != curCull) {
             static const u8 kCull[3] = {GX_CULL_NONE, GX_CULL_FRONT, GX_CULL_BACK};
-            GX_SetCullMode(kCull[b.cullMode]);
-            curCull = b.cullMode;
+            static const u8 kCullFlip[3] = {GX_CULL_NONE, GX_CULL_BACK, GX_CULL_FRONT};
+            GX_SetCullMode((proj.flipZ ? kCullFlip : kCull)[b.cullMode]);
+            curCull = cullKey;
         }
 
-        const HwProjMtx &proj = projMtxs[b.projMtxIdx];
         const bool skinned = (b.flags & HW_FLAG_SKINNED) != 0;
+        auto loadHwProj = [&](const HwProjMtx &pr, u8 gxType) {
+            if (wBuf && gxType == GX_PERSPECTIVE) {
+                Mtx44 wp;
+                memcpy(wp, pr.m, sizeof(Mtx44));
+                wp[2][0] = 0.0f;
+                wp[2][1] = 0.0f;
+                wp[2][2] = 0.0f;
+                wp[2][3] = -wNear;
+                GX_LoadProjectionMtx(wp, GX_PERSPECTIVE);
+            } else {
+                GX_LoadProjectionMtx(*(Mtx44 *)pr.m, gxType);
+            }
+        };
         if (__builtin_expect(!proj.foldIntoPos && !proj.flipZ, 1)) {
             if ((int)b.projMtxIdx != curProj) {
-                GX_LoadProjectionMtx(*(Mtx44 *)proj.m, proj.type ? GX_ORTHOGRAPHIC : GX_PERSPECTIVE);
+                loadHwProj(proj, proj.type ? GX_ORTHOGRAPHIC : GX_PERSPECTIVE);
                 curProj = b.projMtxIdx;
             }
             if (!skinned) {
@@ -3160,7 +3249,7 @@ void Gpu3DRenderer::drawFrameGxHwTnl()
             }
         } else if (proj.flipZ) {
             if ((int)b.projMtxIdx != curProj) {
-                GX_LoadProjectionMtx(*(Mtx44 *)proj.m, GX_PERSPECTIVE);
+                loadHwProj(proj, GX_PERSPECTIVE);
                 curProj = b.projMtxIdx;
             }
             if (!skinned) {
@@ -3185,8 +3274,8 @@ void Gpu3DRenderer::drawFrameGxHwTnl()
                     memset(gp, 0, sizeof(gp));
                     gp[0][0] = 1.0f;
                     gp[1][1] = 1.0f;
-                    gp[2][2] = proj.m[3][0];
-                    gp[2][3] = proj.m[3][1];
+                    gp[2][2] = wBuf ? 0.0f : proj.m[3][0];
+                    gp[2][3] = wBuf ? -wNear : proj.m[3][1];
                     gp[3][2] = -1.0f;
                     GX_LoadProjectionMtx(gp, GX_PERSPECTIVE);
                     curProj = b.projMtxIdx;

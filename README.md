@@ -1,6 +1,6 @@
 ## About 
 NooDS-Wii is a port of Hydr8gon's NooDS emulator to the wii by radicalten. <br />
-Now with additional commits by cmyksoda and quatric after v2.1! 
+Additional commits by cmyksoda and quatric.
 
 ## Instructions:
 NooDS-Wii requires original DS (Not DSi or 3ds) bios files: <br />
@@ -13,7 +13,7 @@ The program starts in the sd:/noods/ folder and will search for these files in s
 You may store your roms in a preferred place such as sd:/noods/roms, sd:/noods/nds, or sd:/noods/gba  <br />
 
 ## Current Progress:
-3D games run at 10-30 fps, 2D at 20-60 fps  <br />
+3D games run at 20-60 fps, 2D at 40-60 fps  <br />
 Wii remote, Gamecube controller, and Wii Classic controller are supported.
 
 ## Channel Icon

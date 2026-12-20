@@ -71,6 +71,12 @@ static void shim_gpuGbaHblankDma(void *obj, int /*arg*/)
     static_cast<Gpu *>(obj)->gbaHblankDma();
 }
 
+// v1p240-v8: frame limiter spin margin (FPS_SPIN_US autoboot key).
+// A pure KThreadSleepTicks sleep of the whole remainder overshoots the deadline
+// by 1-2 ms per frame (scheduler wake-up latency). Sleep all but this margin,
+// then wait for the exact deadline on the timebase. 0 = pure sleep.
+int g_fpsSpinUs = 1000;
+
 // ---------------------------------------------------------------------------
 // Constructor
 // ---------------------------------------------------------------------------
@@ -461,7 +467,12 @@ void Core::endFrame()
         uint64_t frameNow = PPCGetTickCount();
         if (nextFrameDeadlineTicks == 0) nextFrameDeadlineTicks = frameNow + framePeriodTicks;
         if (frameNow < nextFrameDeadlineTicks) {
-            KThreadSleepTicks(nextFrameDeadlineTicks - frameNow);
+            const uint64_t remaining = nextFrameDeadlineTicks - frameNow;
+            const uint64_t spinTicks = PPCUsToTicks((uint64_t)g_fpsSpinUs);
+            if (remaining > spinTicks) KThreadSleepTicks(remaining - spinTicks);
+            while (PPCGetTickCount() < nextFrameDeadlineTicks) {
+                // busy wait to hit the frame deadline accurately
+            }
             nextFrameDeadlineTicks += schedPeriodTicks;
             autoSkipRun = 0;
         } else {
@@ -487,7 +498,9 @@ void Core::endFrame()
     uint64_t now = PPCGetTickCount();
     uint64_t elapsed = now - lastFpsTimeTicks;
     if (elapsed >= PPCMsToTicks(1000)) {
+        uint64_t elapsedUs = PPCTicksToUs(elapsed);
         fps = fpsCount;
+        fpsFloat = elapsedUs ? (float)fpsCount * 1000000.0f / (float)elapsedUs : 0.0f;
         fpsCount = 0;
         lastFpsTimeTicks = now;
     }

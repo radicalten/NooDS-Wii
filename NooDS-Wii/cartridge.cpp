@@ -259,6 +259,7 @@ void CartridgeNds::loadState(FILE *file)
     fread(romCtrl, 4, sizeof(romCtrl) / 4, file);
     fread(romCmdOut, 8, sizeof(romCmdOut) / 8, file);
 
+    lazyPending[0] = lazyPending[1] = false;
     saveDirty = false;
 }
 

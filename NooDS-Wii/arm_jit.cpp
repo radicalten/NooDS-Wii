@@ -717,9 +717,6 @@ static void *jitAllocMem2(size_t bytes)
     PPCIrqUnlockByMsr(st);
     if (ptr) {
         std::memset(ptr, 0, bytes);
-#if NOODS_MODEL_COUNTERS
-        if (bytes >= 16384) ModelCounters::noteRegion("alloc", ptr, bytes, __builtin_return_address(0));
-#endif
         return ptr;
     }
     void *fb = Noods_MEM2_Alloc(bytes);
@@ -1006,16 +1003,6 @@ void ArmPpcJit::ensureTables()
     const size_t candHitsBytes = sizeof(uint8_t) * CAND_CONTEXTS * ArmPpcJit::BLOCK_TABLE_SIZE;
     s_candHits = static_cast<uint8_t (*)[ArmPpcJit::BLOCK_TABLE_SIZE]>(jitAllocMem2(candHitsBytes));
     if (!s_candHits) Noods_FatalOom("jit_candHits", candHitsBytes);
-#if NOODS_MODEL_COUNTERS
-    ModelCounters::noteRegion("jit.blockTable0", ArmPpcJit::blockTable[0], blkBytes);
-    ModelCounters::noteRegion("jit.blockTable1(arm7)", ArmPpcJit::blockTable[1], blkBytes);
-    ModelCounters::noteRegion("jit.blockTable2(arm9)", ArmPpcJit::blockTable[2], blkBytes);
-    ModelCounters::noteRegion("jit.candPc", s_candPc, candPcBytes);
-    ModelCounters::noteRegion("jit.candHits", s_candHits, candHitsBytes);
-    ModelCounters::noteRegion("jit.dynCache", s_dynCache, sizeof(s_dynCache));
-    ModelCounters::noteRegion("jit.bucketSpilled", ArmPpcJit::bucketSpilled, sizeof(ArmPpcJit::bucketSpilled));
-    ModelCounters::noteRegion("jit.pageEpoch", ArmPpcJit::pageEpoch, sizeof(ArmPpcJit::pageEpoch));
-#endif
 #if NOODS_DIRECT_CHAIN
     ensureDirectChainTables();
 #endif
@@ -10202,6 +10189,8 @@ static inline uint8_t armWrittenFlagsMask(bool arm7, uint32_t opcode)
         uint8_t rot = (uint8_t)((opcode >> 7) & 0x1Eu);
         return rot ? 0xEu : 0xCu;
     } else {
+        // Register shift only updates C when (Rs & 0xFF) != 0, so it cannot kill C liveness.
+        if ((opcode & (1u << 4)) != 0) return 0xCu;
         uint8_t shiftType = (uint8_t)((opcode >> 5) & 0x3);
         uint8_t shiftImm = (uint8_t)((opcode >> 7) & 0x1F);
         return (shiftType == 0 && shiftImm == 0) ? 0xCu : 0xEu;
@@ -10798,6 +10787,8 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         if (thumb && ((uint16_t)opM & 0xFC00u) == 0x4000u) {
             uint8_t tAlu = (uint8_t)(((uint16_t)opM >> 6) & 0xFu);
             if (tAlu == 0x2u || tAlu == 0x3u || tAlu == 0x4u || tAlu == 0x7u) wTouch = 0xEu;
+        } else if (!thumb && (opM & 0x0E000010u) == 0x00000010u && w == 0xCu) {
+            wTouch = 0xEu; // register-shifted logical S-op may update C when (Rs & 0xFF) != 0
         }
         emitFlagsList[m] = ((wTouch & liveFlags) != 0);
 #if NOODS_V181_COND
@@ -10810,7 +10801,11 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         {
             liveFlags &= (uint8_t)~w;
         }
-        if (!thumb && armReadsCarry(opM)) {
+        // MRS Rd, CPSR reads N,Z,C,V directly; MSR CPSR_c can exit via slow path.
+        if (!thumb && ((isNativeMrsAllArm(opM) && (opM & (1u << 22)) == 0u) ||
+                       (isNativeMsrCpsrRegArm(opM) && (opM & (1u << 16)) != 0u))) {
+            liveFlags = 0xFu;
+        } else if (!thumb && armReadsCarry(opM)) {
             liveFlags |= 0x2u;
         } else if (thumb && ((uint16_t)opM & 0xFC00u) == 0x4000u) {
             uint8_t tAlu = (uint8_t)(((uint16_t)opM >> 6) & 0xFu);

@@ -240,6 +240,7 @@ class Core {
 
     int id = 0;
     int fps = 0;
+    float fpsFloat = 0.0f;
     bool arm7Hle = false;
     bool dsiMode = false;
     bool gbaMode = false;
