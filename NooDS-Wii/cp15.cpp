@@ -303,18 +303,20 @@ void Cp15::write(uint8_t cn, uint8_t cm, uint8_t cp, uint32_t value)
         core->memory.updateMap9(0x00000000, itcmSize, true);
         return;
 
-    case 0x090100: // Data TCM base/size
+    case 0x090100: { // Data TCM base/size
         // Set the DTCM register and update its address and size
         dtcmReg = value;
         oldAddr = dtcmAddr;
         oldSize = dtcmSize;
         dtcmAddr = dtcmReg & 0xFFFFF000;
-        dtcmSize = std::max(0x1000, 0x200 << ((dtcmReg >> 1) & 0x1F)); // Min 4KB
+        const uint32_t dtcmShift = (dtcmReg >> 1) & 0x1Fu;
+        dtcmSize = (dtcmShift >= 23u) ? 0x80000000u : std::max<uint32_t>(0x1000u, 0x200u << dtcmShift); // Min 4KB
 
         // Update the memory map at the old and new DTCM areas
         core->memory.updateMap9(oldAddr, oldAddr + oldSize, true);
         core->memory.updateMap9(dtcmAddr, dtcmAddr + dtcmSize, true);
         return;
+    }
 
     case 0x070004:
     case 0x070802: // Wait for interrupt
@@ -322,15 +324,17 @@ void Cp15::write(uint8_t cn, uint8_t cm, uint8_t cp, uint32_t value)
         core->interpreter[0].halt(0);
         return;
 
-    case 0x090101: // Instruction TCM size
+    case 0x090101: { // Instruction TCM size
         // Set the ITCM register and update its size
         itcmReg = value;
         oldSize = itcmSize;
-        itcmSize = std::max(0x1000, 0x200 << ((itcmReg >> 1) & 0x1F)); // Min 4KB
+        const uint32_t itcmShift = (itcmReg >> 1) & 0x1Fu;
+        itcmSize = (itcmShift >= 23u) ? 0x80000000u : std::max<uint32_t>(0x1000u, 0x200u << itcmShift); // Min 4KB
 
         // Update the memory map at the old and new ITCM areas
         core->memory.updateMap9(0x00000000, std::max(oldSize, itcmSize), true);
         return;
+    }
 
     case 0x0D0001:
     case 0x0D0101: // Trace process ID

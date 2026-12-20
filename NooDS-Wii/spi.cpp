@@ -256,8 +256,12 @@ void Spi::writeSpiData(uint8_t value)
                     // IRQ lock: read micBuffer/micBufSize/micCycles/micStep
                     // atomically with sendMicData writes.
                     PPCIrqState st = PPCIrqLockByMsr();
-                    size_t index = std::min<size_t>((core->globalCycles - micCycles) / micStep, micBufSize);
-                    micSample = (micBufSize > 0) ? ((micBuffer[index] >> 4) + 0x800) : 0;
+                    if (micBufSize > 0 && micStep > 0) {
+                        size_t index = std::min<size_t>((core->globalCycles - micCycles) / micStep, micBufSize - 1);
+                        micSample = (micBuffer[index] >> 4) + 0x800;
+                    } else {
+                        micSample = 0;
+                    }
                     PPCIrqUnlockByMsr(st);
 
                     spiData = micSample >> 5;

@@ -362,6 +362,7 @@ void Core::updateRun()
 void Core::resetCycles()
 {
     spu.wakeSpuSchedule();
+    spu.wakeNdsSpu();
     divSqrt.resetCycles(globalCycles);
     cartridgeNds.resetCycles(globalCycles);
     const size_t n = events.size();

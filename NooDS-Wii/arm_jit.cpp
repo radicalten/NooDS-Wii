@@ -1560,7 +1560,7 @@ int ArmPpcJit::tryBudgetStep(Interpreter *cpu, uint32_t opcode, bool thumb, bool
     if (!cpu->arm7 && core->cp15.mpuRestricted) {
         if ((cpu->cpsr & 0x1Fu) == 0x10u) return 0;
         const uint32_t page = (cpu->registersUsr[15] - (thumb ? 2u : 4u)) >> 12;
-        if (page != core->cp15.execOkPage) {
+        if (page != core->cp15.execOkPrivPage) {
             if (!core->cp15.mpuFastPriv || !(core->cp15.getPagePerm(page) & 0x04)) return 0;
             core->cp15.execOkPage = page;
             core->cp15.execOkPriv = 1;
@@ -7414,13 +7414,14 @@ bool ArmPpcJit::emitNativeLoadThumb(uint32_t *&p, Interpreter *cpu, uint16_t opc
         emitLoadImm32(p, JitPpc::R4, opcode);
         emitLoadImm32(p, JitPpc::R12, (uint32_t)helper);
         emitSlowCall(p);
+        uint32_t *invAll = p;
         emitInvalidateAllHoist(p);
 
         uint32_t *join = p;
         *bSlow = JitPpc::beq((int16_t)((slow - bSlow) * 4));
         *bOver = JitPpc::b((int32_t)((join - bOver) * 4));
         for (int i = 0; i < fastJumpCnt; i++)
-            *fastJumps[i] = JitPpc::b((int32_t)((join - fastJumps[i]) * 4));
+            *fastJumps[i] = JitPpc::b((int32_t)((invAll - fastJumps[i]) * 4));
 
         outCycles = cpu->arm7 ? 3 : 1;
         return true;
@@ -7623,6 +7624,7 @@ bool ArmPpcJit::emitNativeLoadThumb(uint32_t *&p, Interpreter *cpu, uint16_t opc
     emitLoadImm32(p, JitPpc::R4, opcode);
     emitLoadImm32(p, JitPpc::R12, (uint32_t)helper);
     emitSlowCall(p); // v1.121: shared trampoline (R12 = helper)
+    uint32_t *invAll = p;
     emitInvalidateAllHoist(p);
 
     uint32_t *join = p;
@@ -7630,7 +7632,7 @@ bool ArmPpcJit::emitNativeLoadThumb(uint32_t *&p, Interpreter *cpu, uint16_t opc
     if (!coldSlowOnly) *bSlow = JitPpc::beq((int16_t)((slow - bSlow) * 4));
     if (bOver) *bOver = JitPpc::b((int32_t)((join - bOver) * 4));
     for (int i = 0; i < fastJumpCnt; i++)
-        *fastJumps[i] = JitPpc::b((int32_t)((join - fastJumps[i]) * 4));
+        *fastJumps[i] = JitPpc::b((int32_t)((invAll - fastJumps[i]) * 4));
     if (savedHotP) {
         emitColdJumpBack(p, hotJoinHoist);
         s_coldP = p;
@@ -8146,13 +8148,14 @@ bool ArmPpcJit::emitNativeLoadArm(uint32_t *&p, Interpreter *cpu, uint32_t opcod
         emitLoadImm32(p, JitPpc::R4, opcode);
         emitLoadImm32(p, JitPpc::R12, (uint32_t)helper);
         emitSlowCall(p);
+        uint32_t *invAll = p;
         emitInvalidateAllHoist(p);
 
         uint32_t *join = p;
         *bSlow = JitPpc::beq((int16_t)((slow - bSlow) * 4));
         *bOver = JitPpc::b((int32_t)((join - bOver) * 4));
         for (int i = 0; i < fastJumpCnt; i++)
-            *fastJumps[i] = JitPpc::b((int32_t)((join - fastJumps[i]) * 4));
+            *fastJumps[i] = JitPpc::b((int32_t)((invAll - fastJumps[i]) * 4));
 
         outCycles = cpu->arm7 ? 3 : 1;
         return true;
@@ -8402,6 +8405,7 @@ bool ArmPpcJit::emitNativeLoadArm(uint32_t *&p, Interpreter *cpu, uint32_t opcod
     emitLoadImm32(p, JitPpc::R4, opcode);
     emitLoadImm32(p, JitPpc::R12, (uint32_t)helper);
     emitSlowCall(p); // v1.121: shared trampoline (R12 = helper)
+    uint32_t *invAll = p;
     emitInvalidateAllHoist(p);
 
     uint32_t *join = p;
@@ -8409,7 +8413,7 @@ bool ArmPpcJit::emitNativeLoadArm(uint32_t *&p, Interpreter *cpu, uint32_t opcod
     if (!coldSlowOnly) *bSlow = JitPpc::beq((int16_t)((slow - bSlow) * 4));
     if (bOver) *bOver = JitPpc::b((int32_t)((join - bOver) * 4));
     for (int i = 0; i < fastJumpCnt; i++)
-        *fastJumps[i] = JitPpc::b((int32_t)((join - fastJumps[i]) * 4));
+        *fastJumps[i] = JitPpc::b((int32_t)((invAll - fastJumps[i]) * 4));
     if (savedHotP) {
         emitColdJumpBack(p, hotJoinHoist);
         s_coldP = p;

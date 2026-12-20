@@ -1184,7 +1184,8 @@ stop_raw_batch:
     pipeSize = pSize;
 
     const uint32_t fifoEntries = fCount - pSize;
-    gxStat = (gxStat & ~0x01FF0000u) | (fifoEntries << 16);
+    const uint32_t statEntries = (fifoEntries > 256u) ? 256u : fifoEntries;
+    gxStat = (gxStat & ~0x01FF0000u) | (statEntries << 16);
     if (fifoEntries == 0) gxStat |= BIT(26);
     if (fCount == 0) gxStat &= ~BIT(27);
 
@@ -1458,9 +1459,10 @@ stop_batch:
     pipeSize = pSize;
 
     // Update the FIFO status
-    gxStat = (gxStat & ~0x01FF0000) | ((fifo.size() - pipeSize) << 16); // FIFO entries
-    if (fifo.size() - pipeSize == 0) gxStat |= BIT(26);                 // FIFO empty
-    if (fifo.size() == 0) gxStat &= ~BIT(27);                           // Commands not executing
+    const uint32_t statEntries = (fifo.size() - pipeSize > 256u) ? 256u : (uint32_t)(fifo.size() - pipeSize);
+    gxStat = (gxStat & ~0x01FF0000u) | (statEntries << 16); // FIFO entries
+    if (fifo.size() - pipeSize == 0) gxStat |= BIT(26);     // FIFO empty
+    if (fifo.size() == 0) gxStat &= ~BIT(27);               // Commands not executing
 
     // If the FIFO becomes less than half full, trigger GXFIFO DMA transfers
     // If the FIFO is already less than half full when a DMA starts, it will automatically activate
@@ -3756,8 +3758,9 @@ void Gpu3D::addEntry(Entry entry)
         fifo.push_back(entry);
 
         // Update the FIFO status
-        gxStat = (gxStat & ~0x01FF0000) | ((fifo.size() - pipeSize) << 16); // FIFO entries
-        gxStat &= ~BIT(26);                                                 // FIFO not empty
+        const uint32_t statEntries = (fifo.size() - pipeSize > 256u) ? 256u : (uint32_t)(fifo.size() - pipeSize);
+        gxStat = (gxStat & ~0x01FF0000u) | (statEntries << 16); // FIFO entries
+        gxStat &= ~BIT(26);                                     // FIFO not empty
 
         // If the FIFO is half full or more, disable GXFIFO DMA transfers
         if (fifo.size() - pipeSize >= 128 && (gxStat & BIT(25))) gxStat &= ~BIT(25);
@@ -3994,7 +3997,8 @@ void Gpu3D::writeGxFifoBulk(const uint8_t *src, uint32_t wordCount)
             if (pushedPipe) gxStat |= BIT(27);
             if (pushedFifo) {
                 const uint32_t fifoEntries = fCount - pSize;
-                gxStat = (gxStat & ~0x01FF0000u) | (fifoEntries << 16);
+                const uint32_t statEntries = (fifoEntries > 256u) ? 256u : fifoEntries;
+                gxStat = (gxStat & ~0x01FF0000u) | (statEntries << 16);
                 gxStat &= ~BIT(26);
                 if (fifoEntries >= 128u) gxStat &= ~BIT(25);
                 if (fifoEntries >= 257u) core->interpreter[0].halt(1);
@@ -4192,7 +4196,8 @@ void Gpu3D::writeGxFifoBulk(const uint8_t *src, uint32_t wordCount)
     if (pushedPipe) gxStat |= BIT(27);
     if (pushedFifo) {
         const uint32_t fifoEntries = fCount - pSize;
-        gxStat = (gxStat & ~0x01FF0000u) | (fifoEntries << 16);
+        const uint32_t statEntries = (fifoEntries > 256u) ? 256u : fifoEntries;
+        gxStat = (gxStat & ~0x01FF0000u) | (statEntries << 16);
         gxStat &= ~BIT(26);
         if (fifoEntries >= 128u) gxStat &= ~BIT(25);
         if (fifoEntries >= 257u) core->interpreter[0].halt(1);

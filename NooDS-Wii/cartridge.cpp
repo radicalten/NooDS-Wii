@@ -97,9 +97,11 @@ bool Cartridge::loadRom()
     if (FILE *saveFile = (saveFd == -1) ? fopen(savePath.c_str(), "rb") : fdopen(dup(saveFd), "rb")) {
         fseek(saveFile, 0, SEEK_END);
         saveSize = ftell(saveFile);
-        fseek(saveFile, 0, SEEK_SET);
-        save = new uint8_t[saveSize];
-        fread(save, sizeof(uint8_t), saveSize, saveFile);
+        if (saveSize >= 0) {
+            fseek(saveFile, 0, SEEK_SET);
+            save = new uint8_t[saveSize];
+            fread(save, sizeof(uint8_t), saveSize, saveFile);
+        }
         fclose(saveFile);
     }
 
@@ -200,9 +202,9 @@ void Cartridge::resizeSave(int newSize, bool dirty)
 
     if (saveSize < newSize) {
         if (saveSize < 0) saveSize = 0;
-        memcpy(newSave, save, saveSize * sizeof(uint8_t));
+        if (save && saveSize > 0) memcpy(newSave, save, saveSize * sizeof(uint8_t));
         memset(&newSave[saveSize], 0xFF, (newSize - saveSize) * sizeof(uint8_t));
-    } else {
+    } else if (save && newSize > 0) {
         memcpy(newSave, save, newSize * sizeof(uint8_t));
     }
 
@@ -470,6 +472,7 @@ void CartridgeNds::applyKeycode()
 
 void CartridgeNds::wordReady(bool cpu)
 {
+    if (!(romCtrl[cpu] & BIT(31)) || lazyPending[cpu]) return;
     romCtrl[cpu] |= BIT(23);
     core->dma[cpu].trigger((cpu == 0) ? 5 : 2);
 }
@@ -745,7 +748,10 @@ void CartridgeNds::writeRomCtrl(bool cpu, uint32_t mask, uint32_t value)
 
     wordCycles[cpu] = (romCtrl[cpu] & BIT(27)) ? (4 * 8) : (4 * 5);
 
-    if (!transfer) return;
+    if (!transfer) {
+        if (!(romCtrl[cpu] & BIT(31))) lazyPending[cpu] = false;
+        return;
+    }
 
     uint8_t size = (romCtrl[cpu] & 0x07000000) >> 24;
     switch (size) {
@@ -1234,13 +1240,14 @@ void CartridgeGba::sramWrite(uint32_t address, uint8_t value)
 
             if (flashCmd == 0x80) {
                 flashErase = true;
-            } else if (flashCmd != 0xAA) {
-                flashErase = false;
             } else if (flashErase && flashCmd == 0x10) {
                 PPCIrqState st = PPCIrqLockByMsr();
                 memset(save, 0xFF, saveSize * sizeof(uint8_t));
                 saveDirty = true;
                 PPCIrqUnlockByMsr(st);
+                flashErase = false;
+            } else if (flashCmd != 0xAA) {
+                flashErase = false;
             }
         }
     }

@@ -105,7 +105,7 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
                     const bool privileged = (cpsr & 0x1Fu) != 0x10u;
                     const uint32_t page = (r15 - 4u) >> 12;
                     if (privileged && core->cp15.mpuFastPriv) {
-                        if (page != core->cp15.execOkPage) {
+                        if (page != core->cp15.execOkPrivPage) {
                             if (!(core->cp15.getPagePerm(page) & 0x04)) return 0;
                             core->cp15.execOkPage = page;
                             core->cp15.execOkPriv = 1u;
@@ -241,6 +241,11 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
     const uint32_t basePref = pref & 0xFFu;
     const uint32_t limit = (!core->gbaMode && linkLimit) ? linkLimit : core->events.frontCycles;
     if (__builtin_expect(core->globalCycles + (basePref << shift) >= limit, 0)) {
+        if (!arm7 && __builtin_expect(core->cp15.mpuRestricted, 0) &&
+            (!core->cp15.mpuFastPriv || (cpsr & 0x1Fu) == 0x10u)) {
+            DISPATCH_STAT(++g_fdWhy[0][FD_BUDGET]);
+            return 0;
+        }
 #if NOODS_STEP_BLOCK
         // v1.117: the block does not fit before the next event/slice, so the slow path would look
         // the block up again, reject it for the same reason and interpret this one

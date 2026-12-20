@@ -429,6 +429,14 @@ void Dma::transfer(int channel)
                                 for (uint32_t k = 0; k < chunk; k += 2u)
                                     std::memcpy(dp + k, sp + k, 2u);
                             }
+                            if (!cpu && (curDst & 0xFF800000u) == 0x06000000u) {
+                                if (curDst & 0x400000u)
+                                    core->memory.vramObjGen[(curDst >> 21) & 1u]++;
+                                else if (curDst & 0x200000u)
+                                    core->memory.vramBgGen[1]++;
+                                else
+                                    core->memory.markEngABgDirty(curDst, chunk);
+                            }
                         } else if (!cpu && (curDst & 0xFF800000u) == 0x06000000u) {
                             if (std::memcmp(dp, sp, chunk) != 0) {
                                 std::memmove(dp, sp, chunk);
