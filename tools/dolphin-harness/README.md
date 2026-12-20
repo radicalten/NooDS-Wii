@@ -70,3 +70,9 @@ Findings (diff of the 1150 and 1500 dumps):
   Nitro SDK byte-store LZ77 routine (it only ran once in this run: the loop at `0x0214D4xx` is a different routine).
 * Next lead: why those return paths (`bx lr` after a BLX into Thumb, and the block after the call) are entered through
   the dispatcher every time instead of the dynamic link stub; fixing that is worth up to ~2-3 ms/frame here.
+
+Also tried on the load stretch, no gain: inlining ARM `BLX label` (treated as BLX Rm with a constant target; framebuffer
+hashes identical, 19.73 vs 19.67 ms/frame). `JIT_POLL_SKIP=1` cannot be used for this game: the build rejects it together
+with `MPU_PURE_JIT`, which restricted-MPU titles need. The ~5900 dispatcher entries per frame in this stretch (about 0.9 us
+each) remain the main cost; RAM at 0x0214xxxx is overlay-dependent, so disassemble from a dump taken at the same frame
+as the profile.
