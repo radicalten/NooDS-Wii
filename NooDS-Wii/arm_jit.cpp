@@ -9221,6 +9221,13 @@ static inline uint32_t writtenGuestRegsMask(uint32_t op, bool thumb) {
     return 1u << ((op >> 12) & 0xFu);
 }
 
+// v1p192: blocks compiled in strict MPU mode carry this tail hash and are never re-adopted
+// after a page-epoch bump (see compileBlock).
+#ifndef NOODS_STRICT_NO_READOPT
+#define NOODS_STRICT_NO_READOPT 1
+#endif
+static constexpr uint32_t STRICT_TAIL_MARK = 0x5717C7EDu;
+
 bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode0, bool thumb, BlockEntry &entry) {
     g_evCnt[5]++;
     s_psrCpu = cpu;
@@ -10688,6 +10695,14 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
     entry.opcode0 = opcode0;
     entry.opcode1 = opcode1;
     entry.tailHash = computeTailHash(pcData0, count, thumb);
+#if NOODS_STRICT_NO_READOPT
+    // A block compiled while the MPU forces strict mode (user mode, or a moment when some
+    // region denies privileged access) stops before every memory access and branch. It is
+    // correct in any mode but slow, so it must not outlive that mode: the sentinel keeps the
+    // re-adopt path in tryExecuteBlock from validating it again after the next MPU change
+    // bumps the page epoch, and it is compiled afresh in whatever mode is current then.
+    if (strictMpuMode) entry.tailHash = STRICT_TAIL_MARK;
+#endif
     entry.epochAndFlags = (currentEpoch << 2) | (thumb ? 3u : 1u);
     entry.pageEpoch = curPageEpoch;
     bool blockPure = false;
@@ -10771,7 +10786,8 @@ FORCE_INLINE int ArmPpcJit::tryExecuteBlock(Interpreter *cpu, uint32_t instrPC, 
 
     if (__builtin_expect(hit, 1)) {
         if (__builtin_expect((*bp).pageEpoch != curPageEpoch, 0)) {
-            if (BLK_N((*bp).instrCount) <= 2 || computeTailHash(cpu->pcData, BLK_N((*bp).instrCount), thumb) == (*bp).tailHash) {
+            if ((!NOODS_STRICT_NO_READOPT || (*bp).tailHash != STRICT_TAIL_MARK) &&
+                (BLK_N((*bp).instrCount) <= 2 || computeTailHash(cpu->pcData, BLK_N((*bp).instrCount), thumb) == (*bp).tailHash)) {
                 (*bp).pageEpoch = curPageEpoch;
             } else {
                 hit = false;

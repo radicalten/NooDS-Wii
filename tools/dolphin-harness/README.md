@@ -334,3 +334,52 @@ JIT pool, run loop and interpreter handlers together are about 62% of the frame 
 removed, the remaining 38% (GPU3D, 2D, events, SPU, memory slow paths) is still about 8.9 ms against a 10.2 ms budget.
 So 100% in this scene on calibrated timing needs ARM execution about 11 times cheaper than now, or a smaller ARM cut
 combined with large cuts to GPU3D and the render floor. No single item measured here is worth more than about 1.5 ms.
+
+### Nintendogs scene by scene on calibrated timing (Overclock 0.61, frameskip up to 63)
+
+Limiter off, `FRAMESKIP=63`, scripted taps; wall (VI) ms per emulated frame. 16.67 ms is
+full speed. This is about what the limiter-on build does with its own auto frameskip.
+
+| frames | scene | before | after |
+|---|---|---|---|
+| 100-300 | boot / logos | 16.92 | 17.00 |
+| 300-800 | title, menus | 18.93 | **16.20** |
+| 800-1400 | menus | 14.25 | 14.10 |
+| 1400-2000 | kennel | 19.58 | 17.97 |
+| 2000-2400 | kennel | 19.29 | 19.13 |
+| 2400-2750 | kennel | 19.29 | 19.10 |
+| 2750-3000 | puppy select | 20.20 | 19.93 |
+
+Two changes made the difference:
+
+- **Display capture fast path** (`gpu.cpp`, `NOODS_CAPTURE_LINE_FAST`). Capture source A to
+  VRAM wrote each pixel through `memory.write<uint16_t>`, about 25 PPC instructions per pixel,
+  even on skipped frames. A captured line is aligned to its own length and never crosses a
+  4 KB page, so when the page is directly mapped, has no JIT code and no MPU check is active,
+  the line is now stored straight into the page. The Nintendogs f3300 framebuffer and the
+  Mario Kart DS checkpoint hashes are unchanged.
+- **Strict-mode blocks are not re-adopted** (`arm_jit.cpp`, `NOODS_STRICT_NO_READOPT`). A
+  block compiled while the MPU forces strict mode stops before every memory access, so the
+  SDK `CpuFill32` loop became a 1-instruction block. MPU writes bump page epochs, but the
+  re-adopt path accepted the same block again because its tail hash still matched (blocks of
+  2 or fewer instructions are always re-adopted). Such blocks now carry a sentinel tail hash,
+  so they are compiled afresh in the current mode. In 300-800 this removed most of the
+  ~7.8k chain breaks per frame.
+
+Tried and dropped: letting a conditional `BX` close a fused same-condition tail
+(`popne {..., lr}; bxne lr`, common in the IRQ path). It hung at boot until the register
+cache was flushed before the condition test, and with that fix every kennel window got
+slower (19.9-22.7 ms), so it was reverted.
+
+Where the rest goes, from a fastDispatch histogram in 1400-3000: ARM9 still returns to C++
+about 5k times a frame and ARM7 about 3.5-3.9k. The ARM9 hot spots are the BIOS IRQ vector
+and the SDK interrupt dispatcher (about 220-280 IRQs a frame), where `msr`/`mrs` mode
+switches and conditional returns end blocks.
+
+### Exact interpreter-mode PC sampler (Dolphin patch, not in this tree)
+
+The JIT sampler only sees block entries. With `DOLPHIN_PCS_INTERP=1` and
+`-C Dolphin.Core.CPUCore=0` (passed through `DOLPHIN_EXTRA` in `run2.sh`), the Dolphin
+interpreter's inner loop samples the PC every 200 cycles. It is exact but slow, about 90 s per
+310 emulated frames. `DOLPHIN_PCS_MEM1=1` also dumps MEM1 next to the sample file, so JIT
+pool addresses can be disassembled afterwards.

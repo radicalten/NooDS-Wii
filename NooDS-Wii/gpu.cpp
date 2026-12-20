@@ -622,6 +622,9 @@ static void pcSampleRecord(uint32_t pc) {
     }
 }
 #endif
+#ifndef NOODS_CAPTURE_LINE_FAST
+#define NOODS_CAPTURE_LINE_FAST 1
+#endif
 void Gpu::scanline256() {
 #if NOODS_CMD_PROFILE
     pcSampleRecord(core->interpreter[0].getPC() - 8);
@@ -670,6 +673,30 @@ void Gpu::scanline256() {
                 uint32_t *source = (dispCapCnt & BIT(24)) ? core->gpu3DRenderer.getLine(vCount) : core->gpu2D[0].getRawLine();
                 bool resShift = (Settings::highRes3D && (dispCapCnt & BIT(24)));
 
+#if NOODS_CAPTURE_LINE_FAST
+                // The line (width * 2 bytes) starts on a multiple of its own length, so it never
+                // crosses a 4 KB page: look the page up once and store the converted pixels
+                // directly, as memory.write would one by one. Anything memory.write treats
+                // specially (MPU data checks, unmapped pages, pages holding JIT code) keeps the
+                // per-pixel path below.
+                const uint32_t dst = base + (writeOffset & 0x1FFFF);
+                uint8_t *page = (uint8_t *)((uintptr_t)core->memory.writeMap9A[dst >> 12] & ~(uintptr_t)1u);
+                if (page && !core->memory.mpuDataCheckActive && (dst & 0xFFFu) + width * 2u <= 0x1000u
+#if NOODS_JIT
+                    && !ArmPpcJit::pageHasCode(dst >> 12)
+#endif
+                    ) {
+                    uint16_t *out = (uint16_t *)(page + (dst & 0xFFFu));
+                    for (int i = 0; i < width; i++) {
+#ifdef ENDIAN_BIG
+                        out[i] = __builtin_bswap16(rgb6ToRgb5(source[i << resShift]));
+#else
+                        out[i] = rgb6ToRgb5(source[i << resShift]);
+#endif
+                    }
+                    break;
+                }
+#endif
                 for (int i = 0; i < width; i++)
                     core->memory.write<uint16_t>(0, base + ((writeOffset + i * 2) & 0x1FFFF), rgb6ToRgb5(source[i << resShift]));
                 break;
