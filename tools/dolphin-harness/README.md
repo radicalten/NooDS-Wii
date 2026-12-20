@@ -18,3 +18,7 @@ out-of-memory and heap state to the script.
 
 Known: Mario Kart DS exits at DS frame ~1545 in this harness (Noods_FatalOom allocating the software 3D
 renderer's stencil buffer, ~69 KB MEM2 and ~0.7 MB MEM1 arena left).
+
+Reaching the race window: `INPUT_A_REPEAT_FROM=300` / `INPUT_A_REPEAT_TO=<n>` in autoboot.txt (needs a
+`G2_SCRIPTED_INPUT=1` build) mashes A through the menus. `analyze.py bench_out.txt 1400 2000` prints core
+ms/frame per window from NooDS's own accumFrameUs. Baseline (speed branch @ a863a43): f1400-2000 = 17.85 ms/f.

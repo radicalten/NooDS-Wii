@@ -92,6 +92,20 @@ void Noods_MEM2_Free(void* ptr) {
     free(ptr);
 }
 
+#if NOODS_ALLOC_TRACE
+extern "C" void *__real_malloc(size_t);
+extern "C" void *__real_memalign(size_t, size_t);
+struct AllocRec { uint32_t size; uint32_t caller; };
+__attribute__((used)) AllocRec g_allocRec[96]; __attribute__((used)) volatile uint32_t g_allocRecN;
+static inline void allocNote(size_t n, void *caller) {
+    if (n >= 65536u && g_allocRecN < 96u) { g_allocRec[g_allocRecN].size = (uint32_t)n; g_allocRec[g_allocRecN].caller = (uint32_t)(uintptr_t)caller; g_allocRecN = g_allocRecN + 1; }
+}
+extern "C" void *__wrap_malloc(size_t n) { allocNote(n, __builtin_return_address(0)); return __real_malloc(n); }
+extern "C" void *__wrap_memalign(size_t a, size_t n) { allocNote(n, __builtin_return_address(0)); return __real_memalign(a, n); }
+#endif
+__attribute__((used)) volatile uint32_t g_ms[10];
+static void msMark(int i){ struct mallinfo mi = mallinfo(); g_ms[i] = (uint32_t)((uintptr_t)SYS_GetArena2Hi() - (uintptr_t)SYS_GetArena2Lo()); g_ms[i+5] = (uint32_t)mi.fordblks; }
+__attribute__((used)) volatile uint32_t g_setGx3D, g_setThr3D, g_setHi3D;
 volatile uint32_t g_a2Hi, g_a2Lo, g_a1Hi, g_a1Lo, g_heapUsed, g_heapArena, g_heapFree, g_a2Free;
 char g_oomWhat[48]; volatile uint32_t g_oomReq; volatile uint32_t g_oomA1; volatile uint32_t g_oomA2;
 [[noreturn]] void Noods_FatalOom(const char *what, size_t reqBytes) {
@@ -962,7 +976,7 @@ struct NoodsTestHarness {
     }
 
     static void onFrameEnd(Core* core, uint64_t frameTicks) {
-        { struct mallinfo mi = mallinfo(); g_heapUsed = (uint32_t)mi.uordblks; g_heapArena = (uint32_t)mi.arena; g_heapFree = (uint32_t)mi.fordblks; g_a2Hi = (uint32_t)(uintptr_t)SYS_GetArena2Hi(); g_a2Lo = (uint32_t)(uintptr_t)SYS_GetArena2Lo(); g_a1Hi = (uint32_t)(uintptr_t)SYS_GetArena1Hi(); g_a1Lo = (uint32_t)(uintptr_t)SYS_GetArena1Lo(); g_a2Free = (uint32_t)((uintptr_t)SYS_GetArena2Hi() - (uintptr_t)SYS_GetArena2Lo()); }
+        { g_setGx3D = (uint32_t)Settings::gx3D; g_setThr3D = (uint32_t)Settings::threaded3D; g_setHi3D = (uint32_t)Settings::highRes3D; struct mallinfo mi = mallinfo(); g_heapUsed = (uint32_t)mi.uordblks; g_heapArena = (uint32_t)mi.arena; g_heapFree = (uint32_t)mi.fordblks; g_a2Hi = (uint32_t)(uintptr_t)SYS_GetArena2Hi(); g_a2Lo = (uint32_t)(uintptr_t)SYS_GetArena2Lo(); g_a1Hi = (uint32_t)(uintptr_t)SYS_GetArena1Hi(); g_a1Lo = (uint32_t)(uintptr_t)SYS_GetArena1Lo(); g_a2Free = (uint32_t)((uintptr_t)SYS_GetArena2Hi() - (uintptr_t)SYS_GetArena2Lo()); }
         currentFrame++;
         if (currentFrame == 1) startTick = PPCGetTickCount();
         uint64_t frameUs = PPCTicksToUs(frameTicks);
@@ -2415,12 +2429,16 @@ static void ScanWiiInputs() {
 int main(int /*argc*/, char** /*argv*/) {
     PPCExcptCurPanicFn = NoodsPanicHandler;
     Wii_VideoInit();
+    msMark(0);
     InitializeMem2Arena();
 
     PAD_Init();
+    msMark(1);
     WPAD_Init();
+    msMark(2);
 
     InitializeNDS();
+    msMark(3);
 
     while (true) {
 #if NOODS_BENCH_HW
