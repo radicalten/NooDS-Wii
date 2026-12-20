@@ -2827,6 +2827,9 @@ void Memory::writeVramCnt(int index, uint8_t value)
 void Memory::writeWramCnt(uint8_t value)
 {
     // Write to the WRAMCNT register and update WRAM mappings
+    // A write of the value already in effect cannot change any mapping, so do not rebuild the maps or
+    // discard JIT code on shared WRAM (some games rewrite WRAMCNT every frame).
+    if ((value & 0x3) == wramCnt) return;
     wramCnt = value & 0x3;
     g_evCnt[2]++;
     updateMap9(0x3000000, 0x4000000);
