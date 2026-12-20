@@ -280,3 +280,14 @@ and a dump of emitted JIT blocks.
 - The IRQ dispatcher in ITCM (`0x01FFDCC0`, indirect `bx` + `msr CPSR_c`) costs ~1.2 us per entry, about 5x the average block.
 - Remaining ideas, none individually sufficient: lazy flags, cheaper block exits, a multi-light fast path for `normalCmdSlow`,
   cheaper IRQ entry/exit.
+
+### Feasibility bound for 100% in the puppy-select scene (default harness timing)
+
+- Interpreter only (`ARM_JIT=0`): 76.5 ms/frame. JIT: 23.5 ms/frame. The non-ARM part of the frame (software 2D/3D draw ~2.5,
+  event tasks ~2.3, geometry ~1.5) is about 6.4 ms, so JIT ARM execution is ~17 ms, 4x faster than the interpreter.
+- 100% on calibrated timing (Overclock 0.61) needs about 10.2 ms/frame. After the ~6.4 ms non-ARM floor that leaves ~3.8 ms for
+  ~312k guest instructions across both CPUs (~12 ns, ~9 host cycles each, including memory, IRQ and event overhead) while the JIT
+  currently spends ~54 ns per guest instruction. Pinning 6 GPRs instead of 4 changed nothing, so instruction bodies are not the
+  limiter; halving the ARM time alone would still give ~15 ms.
+- Conclusion: 100% in this scene needs a ~4x further ARM-side speedup together with cuts to the render and event costs. It is not
+  reachable by tuning this JIT.
