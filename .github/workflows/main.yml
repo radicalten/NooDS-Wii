@@ -18,4 +18,4 @@ jobs:
       with:
         name: NooDS-Wii
         path: |
-          *.dol
+          NooDS-Wii.dol
