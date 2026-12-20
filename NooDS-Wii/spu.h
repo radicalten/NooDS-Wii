@@ -48,6 +48,8 @@ public:
     // No heap allocation is performed inside this call.
     // ---------------------------------------------------------------------------
     bool getSamples(uint32_t *dst, int count);
+    // True while the audio ring is more than 1024 samples below its target level.
+    bool ringLow() const { return (ringWrite - ringRead) + 1024u < SPU_TARGET_LATENCY; }
     int  drainSamples(uint32_t *dst, int maxCount, uint32_t *availAfter = nullptr, int minCount = 1);
 
     void runGbaSample();
@@ -117,9 +119,9 @@ private:
     //   2. Copy from buffers[readIdx] (the buffer NOT currently being written).
     //   3. Clear ready under lock.
     // ---------------------------------------------------------------------------
-    static constexpr uint32_t SPU_RING_SIZE      = 4096;
+    static constexpr uint32_t SPU_RING_SIZE      = 8192;
     static constexpr uint32_t SPU_RING_MASK      = SPU_RING_SIZE - 1;
-    static constexpr uint32_t SPU_TARGET_LATENCY = 2048; // ~62 ms max buffered ahead
+    static constexpr uint32_t SPU_TARGET_LATENCY = 5120; // ~156 ms max buffered ahead: rides out frames that spike past 50 ms
     static const int          SPU_BUF_FRAMES     = 699;
 
     uint32_t          ringBuf[SPU_RING_SIZE];

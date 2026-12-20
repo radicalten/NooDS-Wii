@@ -560,9 +560,6 @@ static void *jitAllocMem2(size_t bytes) {
     PPCIrqUnlockByMsr(st);
     if (ptr) {
         std::memset(ptr, 0, bytes);
-#if NOODS_MODEL_COUNTERS
-        if (bytes >= 16384) ModelCounters::noteRegion("alloc", ptr, bytes, __builtin_return_address(0));
-#endif
         return ptr;
     }
     void *fb = Noods_MEM2_Alloc(bytes);
@@ -825,16 +822,6 @@ void ArmPpcJit::ensureTables() {
     const size_t candHitsBytes = sizeof(uint8_t) * CAND_CONTEXTS * ArmPpcJit::BLOCK_TABLE_SIZE;
     s_candHits = static_cast<uint8_t (*)[ArmPpcJit::BLOCK_TABLE_SIZE]>(jitAllocMem2(candHitsBytes));
     if (!s_candHits) Noods_FatalOom("jit_candHits", candHitsBytes);
-#if NOODS_MODEL_COUNTERS
-    ModelCounters::noteRegion("jit.blockTable0", ArmPpcJit::blockTable[0], blkBytes);
-    ModelCounters::noteRegion("jit.blockTable1(arm7)", ArmPpcJit::blockTable[1], blkBytes);
-    ModelCounters::noteRegion("jit.blockTable2(arm9)", ArmPpcJit::blockTable[2], blkBytes);
-    ModelCounters::noteRegion("jit.candPc", s_candPc, candPcBytes);
-    ModelCounters::noteRegion("jit.candHits", s_candHits, candHitsBytes);
-    ModelCounters::noteRegion("jit.dynCache", s_dynCache, sizeof(s_dynCache));
-    ModelCounters::noteRegion("jit.bucketSpilled", ArmPpcJit::bucketSpilled, sizeof(ArmPpcJit::bucketSpilled));
-    ModelCounters::noteRegion("jit.pageEpoch", ArmPpcJit::pageEpoch, sizeof(ArmPpcJit::pageEpoch));
-#endif
 #if NOODS_DIRECT_CHAIN
     ensureDirectChainTables();
 #endif
@@ -3592,7 +3579,13 @@ void ArmPpcJit::ensureSlowTramp(Interpreter *cpu) {
     }
 
     // ARM9 32-bit aligned MMIO fast-read leaf: preserves R3, R20..R31; out R0=hit, R8=val.
+#ifndef NOODS_LAZY_CART_LEAF
+#define NOODS_LAZY_CART_LEAF 1
+#endif
     {
+        const uint32_t gAddrL = (uint32_t)(uintptr_t)&cpu->core->globalCycles;
+        const int16_t gLoL = (int16_t)(gAddrL & 0xFFFFu);
+        const int16_t gHiL = (int16_t)((gAddrL - (uint32_t)(int32_t)gLoL) >> 16);
         alignCodePool();
         start = codePool + poolWordsUsed;
         p = start;
@@ -3710,6 +3703,38 @@ void ArmPpcJit::ensureSlowTramp(Interpreter *cpu) {
 
         // Out-of-line low IO reads (< 0x0280): DMA0-3CNT & DMA3FILL (R4 = Core*, R5 = ioOff)
         uint32_t *lowIoLbl = p;
+#if NOODS_LAZY_CART_LEAF
+        // ROMCTRL (0x1A4): the cartridge's ready bit is derived from the time it is read at (R11 = time shift).
+        {
+            static_assert(offsetof(CartridgeNds, romCtrl) < 32000 && offsetof(CartridgeNds, lazyAt) < 32000, "cartridge field offsets");
+            *p++ = JitPpc::cmplwi(0, JitPpc::R5, 0x01A4u);
+            uint32_t *nRomCtrl = p++;
+            emitLoadImm32(p, JitPpc::R6, (uint32_t)offsetof(Core, cartridgeNds));
+            *p++ = JitPpc::add(JitPpc::R4, JitPpc::R4, JitPpc::R6); // R4 = &core->cartridgeNds
+            *p++ = JitPpc::lbz(JitPpc::R6, JitPpc::R4, (int16_t)offsetof(CartridgeNds, lazyPending));
+            *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
+            uint32_t *bNoLazy = p++; // beq noLazy
+            *p++ = JitPpc::lwz(JitPpc::R7, JitPpc::R4, (int16_t)offsetof(CartridgeNds, lazyAt));
+            *p++ = JitPpc::lis(JitPpc::R9, gHiL);
+            *p++ = JitPpc::lwz(JitPpc::R9, JitPpc::R9, gLoL);
+            *p++ = JitPpc::add(JitPpc::R9, JitPpc::R9, JitPpc::R11);
+            *p++ = JitPpc::subf(JitPpc::R9, JitPpc::R7, JitPpc::R9); // now - lazyAt
+            *p++ = JitPpc::cmpwi(0, JitPpc::R9, 0);
+            uint32_t *bNotYet = p++; // blt noLazy
+            *p++ = JitPpc::lwz(JitPpc::R7, JitPpc::R4, (int16_t)offsetof(CartridgeNds, romCtrl));
+            *p++ = JitPpc::oris(JitPpc::R7, JitPpc::R7, 0x0080u);
+            *p++ = JitPpc::stw(JitPpc::R7, JitPpc::R4, (int16_t)offsetof(CartridgeNds, romCtrl));
+            *p++ = JitPpc::li(JitPpc::R6, 0);
+            *p++ = JitPpc::stb(JitPpc::R6, JitPpc::R4, (int16_t)offsetof(CartridgeNds, lazyPending));
+            *bNoLazy = JitPpc::beq((int16_t)((p - bNoLazy) * 4));
+            *bNotYet = JitPpc::blt((int16_t)((p - bNotYet) * 4));
+            *p++ = JitPpc::lwz(JitPpc::R8, JitPpc::R4, (int16_t)offsetof(CartridgeNds, romCtrl));
+            hits[hcnt++] = p++;
+            *nRomCtrl = JitPpc::bne((int16_t)((p - nRomCtrl) * 4));
+            // R4 was advanced only on the taken path; restore Core* for the DMA checks below
+            *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R31, (int16_t)offsetof(Interpreter, core));
+        }
+#endif
         static const uint16_t kDmaCntOff[4] = { 0x00B8u, 0x00C4u, 0x00D0u, 0x00DCu };
         for (int ch = 3; ch >= 0; --ch) {
             *p++ = JitPpc::cmplwi(0, JitPpc::R5, kDmaCntOff[ch]);
@@ -3764,6 +3789,7 @@ void ArmPpcJit::ensureSlowTramp(Interpreter *cpu) {
         int phcnt = 0;
         uint32_t *gxMisses[12];
         int gmcnt = 0;
+        uint32_t *gxRawMiss[2] = {nullptr, nullptr};
 
         static_assert(sizeof(Entry) == 8, "Entry size mismatch");
         static_assert(offsetof(Entry, command) == 0 && offsetof(Entry, param) == 4, "Entry layout mismatch");
@@ -3776,7 +3802,10 @@ void ArmPpcJit::ensureSlowTramp(Interpreter *cpu) {
 
         // GXFIFO (0x04000400..0x0400043C): native PPC fast-write leaf (zero s_slowTramp / regcache flush!)
         *p++ = JitPpc::rlwinm(JitPpc::R6, JitPpc::R5, 0, 0, 25); // clear low 6 bits (& ~0x3F)
-        *p++ = JitPpc::cmplwi(0, JitPpc::R6, 0x0400u);
+#ifndef NOODS_JIT_GXFIFO_LEAF
+#define NOODS_JIT_GXFIFO_LEAF 1
+#endif
+        *p++ = JitPpc::cmplwi(0, JitPpc::R6, (NOODS_JIT_GXFIFO_LEAF != 0) ? 0x0400u : 0x7FC0u);
         uint32_t *nGxFifo = p++; // bne notGxFifo
         {
             const uint32_t offGpu3d = (uint32_t)offsetof(Core, gpu3D);
@@ -3790,11 +3819,26 @@ void ArmPpcJit::ensureSlowTramp(Interpreter *cpu) {
             const int16_t offFHead = (int16_t)(offsetof(Gpu3D, fifo) + offsetof(Gpu3D::EntryFifo, head));
             const int16_t offFCnt  = (int16_t)(offsetof(Gpu3D, fifo) + offsetof(Gpu3D::EntryFifo, count));
 
+            static_assert(offsetof(Gpu3D, state) < 32000 && offsetof(Gpu3D, pipeSize) < 32000 && offsetof(Gpu3D, fifo) + sizeof(Gpu3D::EntryFifo) < 32000, "gpu3D fields used by the GXFIFO leaf need 16-bit displacements");
+            static_assert((ptrdiff_t)offsetof(Gpu3D, gxStat) - (ptrdiff_t)offsetof(Gpu3D, gxFifo) < 32000 && (ptrdiff_t)offsetof(Gpu3D, gxStat) - (ptrdiff_t)offsetof(Gpu3D, gxFifo) > -32000 && (ptrdiff_t)offsetof(Gpu3D, gxFifoCount) - (ptrdiff_t)offsetof(Gpu3D, gxFifo) > -32000 && (ptrdiff_t)offsetof(Gpu3D, gxFifoCount) - (ptrdiff_t)offsetof(Gpu3D, gxFifo) < 32000, "gxStat/gxFifoCount displacement");
             *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R31, (int16_t)offsetof(Interpreter, core));
             emitLoadImm32(p, JitPpc::R6, offGpu3d);
             *p++ = JitPpc::add(JitPpc::R4, JitPpc::R4, JitPpc::R6);      // R4 = &core->gpu3D
             emitLoadImm32(p, JitPpc::R6, offGxFifo);
             *p++ = JitPpc::add(JitPpc::R9, JitPpc::R4, JitPpc::R6);      // R9 = &gpu3D.gxFifo
+            // Gpu3D::writeGxFifo flushes the raw (bulk) FIFO into the entry FIFO before touching
+            // either; pushing entries behind a non-empty raw FIFO would reorder commands.
+            {
+                static_assert(offsetof(Gpu3D, rawFifo) + offsetof(Gpu3D::RawFifo, decCmds) < 32000, "rawFifo offset must fit a 16-bit displacement");
+                const int16_t offRawWC  = (int16_t)(offsetof(Gpu3D, rawFifo) + offsetof(Gpu3D::RawFifo, wordCount));
+                const int16_t offRawDec = (int16_t)(offsetof(Gpu3D, rawFifo) + offsetof(Gpu3D::RawFifo, decCmds));
+                *p++ = JitPpc::lwz(JitPpc::R6, JitPpc::R4, offRawWC);
+                *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
+                gxRawMiss[0] = p++; // bne miss
+                *p++ = JitPpc::lwz(JitPpc::R6, JitPpc::R4, offRawDec);
+                *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
+                gxRawMiss[1] = p++; // bne miss
+            }
             *p++ = JitPpc::lwz(JitPpc::R5, JitPpc::R9, 0);               // R5 = gxFifo
             emitLoadImm32(p, JitPpc::R10, (uint32_t)(uintptr_t)&Gpu3D::paramCounts[0]);
 
@@ -4025,6 +4069,8 @@ void ArmPpcJit::ensureSlowTramp(Interpreter *cpu) {
             int16_t disp = (int16_t)((missLbl - gxMisses[i]) * 4);
             *gxMisses[i] = (i == 6) ? JitPpc::blt(disp) : ((i == 2 || i == 5 || i == 7) ? JitPpc::bge(disp) : JitPpc::beq(disp));
         }
+        for (int i = 0; i < 2; ++i)
+            if (gxRawMiss[i]) *gxRawMiss[i] = JitPpc::bne((int16_t)((missLbl - gxRawMiss[i]) * 4));
         *mIfGx    = JitPpc::bne((int16_t)((missLbl - mIfGx) * 4));
         *mIePend  = JitPpc::beq((int16_t)((missLbl - mIePend) * 4));
         *mImePend = JitPpc::bne((int16_t)((missLbl - mImePend) * 4));
@@ -5987,9 +6033,17 @@ bool ArmPpcJit::emitInlineBxArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode,
 
 bool ArmPpcJit::emitInlineBxThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcode, uint32_t instrPC,
                                   int32_t totalDelta, int32_t prefixCycles, bool helperInBlock) {
-    if ((opcode & 0xFF00u) != 0x4700u) return false;
-    bool isBlx = (opcode & 0x0080u) != 0u;
-    if (isBlx && cpu->arm7) return false;
+#ifndef NOODS_INLINE_THUMB_BL
+#define NOODS_INLINE_THUMB_BL 1
+#endif
+    // BL / BLX suffix (second halfword of a call): the target is LR + offset, LR becomes the return address.
+    // Handled like BLX Rs with the target computed from LR, so it shares the page refill and block linking.
+    const bool isBlSfx  = NOODS_INLINE_THUMB_BL && (opcode & 0xF800u) == 0xF800u;
+    const bool isBlxSfx = NOODS_INLINE_THUMB_BL && !cpu->arm7 && (opcode & 0xF800u) == 0xE800u;
+    const bool isSfx = isBlSfx || isBlxSfx;
+    if (!isSfx && (opcode & 0xFF00u) != 0x4700u) return false;
+    bool isBlx = isSfx || (opcode & 0x0080u) != 0u;
+    if (isBlx && cpu->arm7 && !isBlSfx) return false;
 
     const uint8_t rs = (uint8_t)((opcode >> 3) & 0xFu);
     const uint32_t brAddr = instrPC + (uint32_t)totalDelta;
@@ -6007,7 +6061,12 @@ bool ArmPpcJit::emitInlineBxThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcod
         emitExitReturn(p, helperInBlock);
     };
 
-    if (rs == 15) emitLoadImm32(p, JitPpc::R8, (brAddr + 4u) & ~3u); // Thumb BX PC reads aligned PC!
+    if (isSfx) {
+        emitLoadGuestReg(p, JitPpc::R8, 14);
+        *p++ = JitPpc::addi(JitPpc::R8, JitPpc::R8, (int16_t)((opcode & 0x7FFu) << 1));
+        if (isBlSfx) *p++ = JitPpc::ori(JitPpc::R8, JitPpc::R8, 1u);       // stay in Thumb
+        else *p++ = JitPpc::rlwinm(JitPpc::R8, JitPpc::R8, 0, 0, 29);      // BLX: ARM target, word aligned
+    } else if (rs == 15) emitLoadImm32(p, JitPpc::R8, (brAddr + 4u) & ~3u); // Thumb BX PC reads aligned PC!
     else emitLoadGuestReg(p, JitPpc::R8, rs);
     if (isBlx) {
         emitLoadImm32(p, JitPpc::R5, (brAddr + 2u) | 1u);
@@ -7003,6 +7062,9 @@ bool ArmPpcJit::emitNativeStoreThumb(uint32_t *&p, Interpreter *cpu, uint16_t op
         emitLoadImm32(p, JitPpc::R12, (uint32_t)helper);
     }
     emitSlowCall(p); // v1.121: shared trampoline (R12 = helper)
+    // An MMIO leaf hit lands here too: the leaves use R10 as scratch, and R10 is hoist slot 0's host
+    // pointer, so skipping the invalidate lets the next hoisted access write through a stale pointer.
+    uint32_t *invAll = p;
     emitInvalidateAllHoist(p);
 
     uint32_t *join = p;
@@ -7011,7 +7073,7 @@ bool ArmPpcJit::emitNativeStoreThumb(uint32_t *&p, Interpreter *cpu, uint16_t op
     *bBusy   = JitPpc::bne((int16_t)((slow - bBusy) * 4));
     if (!coldSlowOnly) *bSlow   = JitPpc::beq((int16_t)((slow - bSlow) * 4));
     if (bOver) *bOver   = JitPpc::b((int32_t)((join - bOver) * 4));
-    if (ioHitJump) *ioHitJump = JitPpc::b((int32_t)((join - ioHitJump) * 4));
+    if (ioHitJump) *ioHitJump = JitPpc::b((int32_t)((invAll - ioHitJump) * 4));
     if (savedHotP) {
         emitColdJumpBack(p, hotJoinHoist);
         s_coldP = p;
@@ -7728,6 +7790,9 @@ bool ArmPpcJit::emitNativeStoreArm(uint32_t *&p, Interpreter *cpu, uint32_t opco
         emitLoadImm32(p, JitPpc::R12, (uint32_t)helper);
     }
     emitSlowCall(p); // v1.121: shared trampoline (R12 = helper)
+    // An MMIO leaf hit lands here too: the leaves use R10 as scratch, and R10 is hoist slot 0's host
+    // pointer, so skipping the invalidate lets the next hoisted access write through a stale pointer.
+    uint32_t *invAll = p;
     emitInvalidateAllHoist(p);
 
     uint32_t *join = p;
@@ -7736,7 +7801,7 @@ bool ArmPpcJit::emitNativeStoreArm(uint32_t *&p, Interpreter *cpu, uint32_t opco
     *bBusy   = JitPpc::bne((int16_t)((slow - bBusy) * 4));
     if (!coldSlowOnly) *bSlow   = JitPpc::beq((int16_t)((slow - bSlow) * 4));
     if (bOver) *bOver   = JitPpc::b((int32_t)((join - bOver) * 4));
-    if (ioHitJump) *ioHitJump = JitPpc::b((int32_t)((join - ioHitJump) * 4));
+    if (ioHitJump) *ioHitJump = JitPpc::b((int32_t)((invAll - ioHitJump) * 4));
     if (savedHotP) {
         emitColdJumpBack(p, hotJoinHoist);
         s_coldP = p;
@@ -9181,6 +9246,8 @@ static inline uint8_t armWrittenFlagsMask(bool arm7, uint32_t opcode) {
         uint8_t rot = (uint8_t)((opcode >> 7) & 0x1Eu);
         return rot ? 0xEu : 0xCu;
     } else {
+        // Register shift only updates C when (Rs & 0xFF) != 0, so it cannot kill C liveness.
+        if ((opcode & (1u << 4)) != 0) return 0xCu;
         uint8_t shiftType = (uint8_t)((opcode >> 5) & 0x3);
         uint8_t shiftImm  = (uint8_t)((opcode >> 7) & 0x1F);
         return (shiftType == 0 && shiftImm == 0) ? 0xCu : 0xEu;
@@ -9737,6 +9804,8 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         if (thumb && ((uint16_t)opM & 0xFC00u) == 0x4000u) {
             uint8_t tAlu = (uint8_t)(((uint16_t)opM >> 6) & 0xFu);
             if (tAlu == 0x2u || tAlu == 0x3u || tAlu == 0x4u || tAlu == 0x7u) wTouch = 0xEu;
+        } else if (!thumb && (opM & 0x0E000010u) == 0x00000010u && w == 0xCu) {
+            wTouch = 0xEu; // register-shifted logical S-op may update C when (Rs & 0xFF) != 0
         }
         emitFlagsList[m] = ((wTouch & liveFlags) != 0);
 #if NOODS_V181_COND
@@ -9749,7 +9818,11 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         {
         liveFlags &= (uint8_t)~w;
         }
-        if (!thumb && armReadsCarry(opM)) {
+        // MRS Rd, CPSR reads N,Z,C,V directly; MSR CPSR_c can exit via slow path.
+        if (!thumb && ((isNativeMrsAllArm(opM) && (opM & (1u << 22)) == 0u) ||
+                       (isNativeMsrCpsrRegArm(opM) && (opM & (1u << 16)) != 0u))) {
+            liveFlags = 0xFu;
+        } else if (!thumb && armReadsCarry(opM)) {
             liveFlags |= 0x2u;
         } else if (thumb && ((uint16_t)opM & 0xFC00u) == 0x4000u) {
             uint8_t tAlu = (uint8_t)(((uint16_t)opM >> 6) & 0xFu);
@@ -10181,7 +10254,10 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
 
     // Detect ARM9 4-instr GXFIFO copy loop: CMP Rn, Rm; LDM<c>IA Rn!, {Rt} (or LDR<c> Rt,[Rn],#4); STR<c> Rt,[Rd]; B<c> instrPC
     uint32_t *gxCopyCycPatch = nullptr;
-    if (!loopTop && !cpu->arm7 && !thumb && !cpu->core->gbaMode && !firstIsLoad &&
+#ifndef NOODS_JIT_GXFIFO_LOOP
+#define NOODS_JIT_GXFIFO_LOOP 1
+#endif
+    if (NOODS_JIT_GXFIFO_LOOP && !loopTop && !cpu->arm7 && !thumb && !cpu->core->gbaMode && !firstIsLoad &&
         hasBranchTerm && !hasPcLoadTerm && !anySideExit && !anyInlinedJump &&
         nativeStart == 0 && nativeCount == 3 && count == 4 && isInlineSamePageBr &&
         (((instrPC + 20u) ^ instrPC) >> 12) == 0 &&

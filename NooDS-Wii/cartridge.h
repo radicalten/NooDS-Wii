@@ -59,6 +59,9 @@ protected:
 
     FILE *romFile = nullptr;
     uint8_t *rom = nullptr, *save = nullptr;
+    // Read-ahead for loadRomSection: card commands fetch small blocks, and one file read per block is slow on an SD card
+    uint8_t *romCache = nullptr;
+    size_t romCacheOff = 0, romCacheLen = 0;
     int romSize = 0, saveSize = -1;
     bool saveDirty = false;
 
@@ -85,8 +88,12 @@ public:
 
     uint16_t readAuxSpiCnt(bool cpu) { return auxSpiCnt[cpu]; }
     uint8_t readAuxSpiData(bool cpu) { return auxSpiData[cpu]; }
-    uint32_t readRomCtrl(bool cpu) { return romCtrl[cpu]; }
+    uint32_t readRomCtrl(bool cpu) { syncWordReady(cpu); return romCtrl[cpu]; }
     uint32_t readRomDataIn(bool cpu);
+    void armWordReady(bool cpu);
+    void syncWordReady(bool cpu);
+    void materializeWordReady(bool cpu);
+    void resetCycles(uint32_t base);
 
     void writeAuxSpiCnt(bool cpu, uint16_t mask, uint16_t value);
     void writeAuxSpiData(bool cpu, uint8_t value);
@@ -105,6 +112,8 @@ private:
     uint32_t romAddrReal[2] = {}, romAddrVirt[2] = {};
     uint16_t blockSize[2] = {}, readCount[2] = {};
     uint32_t wordCycles[2] = {};
+    uint32_t lazyAt[2] = {};
+    bool lazyPending[2] = {};
     bool encrypted[2] = {};
 
     uint8_t auxCommand[2] = {};

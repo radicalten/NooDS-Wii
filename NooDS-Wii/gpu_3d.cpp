@@ -18,23 +18,12 @@
     along with NooDS-Wii. If not, see <https://www.gnu.org/licenses/>.
 */
 
+#include <cmath>
 #include <cstring>
 #include "core.h"
 #if NOODS_GX_HW_TNL
 extern void *Noods_MEM2_Alloc(size_t size);
 [[noreturn]] void Noods_FatalOom(const char *what, size_t reqBytes);
-#ifndef NOODS_HWTNL_LIST_HASH
-#define NOODS_HWTNL_LIST_HASH 0
-#endif
-#if NOODS_HWTNL_LIST_HASH
-// Test builds: a running hash of every finished vertex, batch and matrix list. They go to GX
-// only, so the state hashes of the bench do not cover them.
-uint64_t g_hwTnlListHash = 0xCBF29CE484222325ull;
-static void hashHwList(const void *data, size_t bytes) {
-    const uint8_t *p = static_cast<const uint8_t *>(data);
-    for (size_t i = 0; i < bytes; i++) g_hwTnlListHash = (g_hwTnlListHash ^ p[i]) * 0x100000001B3ull;
-}
-#endif
 uint32_t g_gxHwTnlStats[8] = {}; // [0]=hwFrames, [1]=fallbacks, [2]=batches, [3]=verts, [4]=skinnedBatches, [5]=fallbackMask, [6]=posMtx, [7]=projMtx
 #endif
 #ifndef NOODS_GX_NORMAL_MATH
@@ -1331,6 +1320,9 @@ bool Gpu3D::snapshotHwPos() {
     return true;
 }
 
+#ifndef NOODS_GX_HWTNL_GENERAL_PROJ
+#define NOODS_GX_HWTNL_GENERAL_PROJ 1
+#endif
 bool Gpu3D::snapshotHwProj() {
     if (hwProjCountIn >= HW_MAX_PROJ_MTX) {
         hwTnlFailed = true;
@@ -1384,6 +1376,32 @@ bool Gpu3D::snapshotHwProj() {
         dst.m[1][0] = (float)p[1] * s; dst.m[1][1] = (float)p[5] * s; dst.m[1][2] = (float)p[9] * s;  dst.m[1][3] = (float)p[13] * s;
         dst.m[2][0] = 0.5f * (float)p[2] * s; dst.m[2][1] = 0.5f * (float)p[6] * s; dst.m[2][2] = 0.5f * (float)p[10] * s; dst.m[2][3] = 0.5f * ((float)p[14] * s - 1.0f);
         dst.m[3][3] = 1.0f;
+    } else if (NOODS_GX_HWTNL_GENERAL_PROJ && p[15] != 0 && (p[3] | p[7] | p[11]) != 0) {
+        // A game that loads a combined view-projection matrix: clip = M * (x,y,z,1) with a general W row.
+        // GX can express this when the Z row is a W row multiple plus a constant (a perspective projection times an
+        // affine view): Z = a*W + b. Fold M into the position matrix as eye = (X, Y, -W) and load a plain GX
+        // perspective projection (m00 = m11 = 1) whose m22/m23 reproduce Z (GX z runs 0.5*(Z - W) over [-1, 0]).
+        const double w0 = p[3], w1 = p[7], w2 = p[11];
+        const double den = w0 * w0 + w1 * w1 + w2 * w2;
+        const double a = ((double)p[2] * w0 + (double)p[6] * w1 + (double)p[10] * w2) / den;
+        const double tol = 3.0; // fixed-point rounding of a product of two 12-bit matrices
+        const bool zOk = std::fabs((double)p[2] - a * w0) <= tol && std::fabs((double)p[6] - a * w1) <= tol &&
+                         std::fabs((double)p[10] - a * w2) <= tol;
+        if (!zOk) {
+            hwTnlFailed = true;
+            hwFallbackNextFrames = 4;
+            g_gxHwTnlStats[5] |= (1u << 1);
+            return false;
+        }
+        const double b = ((double)p[14] - a * (double)p[15]) * (1.0 / 4096.0);
+        dst.type = 0;
+        dst.foldIntoPos = 2; // general: m[0..2] = X, Y, -W rows; m[3][0..1] = GX m22, m23
+        const float k = 1.0f / 4096.0f;
+        dst.m[0][0] = (float)p[0]  * k; dst.m[0][1] = (float)p[4] * k; dst.m[0][2] = (float)p[8]  * k; dst.m[0][3] = (float)p[12] * k;
+        dst.m[1][0] = (float)p[1]  * k; dst.m[1][1] = (float)p[5] * k; dst.m[1][2] = (float)p[9]  * k; dst.m[1][3] = (float)p[13] * k;
+        dst.m[2][0] = -(float)p[3] * k; dst.m[2][1] = -(float)p[7] * k; dst.m[2][2] = -(float)p[11] * k; dst.m[2][3] = -(float)p[15] * k;
+        dst.m[3][0] = (float)(0.5 * (1.0 - a));
+        dst.m[3][1] = (float)(0.5 * b);
     } else {
         hwTnlFailed = true;
         hwFallbackNextFrames = 4;
@@ -1477,16 +1495,28 @@ void Gpu3D::splitHwBatchIfActive() {
     const uint8_t prevVp = prev.vpIdx;
     startHwBatch();
     if (hwTnlFailed) return;
-    if ((ptype == 2 || ptype == 3) && prevCount >= 2 && hwVertCountIn + 2 <= HW_MAX_VERTS) {
+    const bool oddTriRestart = (ptype == 2 && (prevCount & 1u) != 0);
+    const uint32_t needVerts = oddTriRestart ? 3u : 2u;
+    if ((ptype == 2 || ptype == 3) && prevCount >= 2 && hwVertCountIn + needVerts <= HW_MAX_VERTS) {
         HwBatch &nb = hwBatchesIn[hwBatchCountIn - 1];
         nb.posMtxIdx = prevPos;
         nb.projMtxIdx = prevProj;
         nb.vpIdx = prevVp;
-        *appendHwVert() = hwVertsIn[prevFirst + prevCount - 2];
-        *appendHwVert() = hwVertsIn[prevFirst + prevCount - 1];
-        nb.vertCount = 2;
-        if (hwVertsIn[nb.firstVert].mtxIdx != nb.posMtxIdx || hwVertsIn[nb.firstVert + 1].mtxIdx != nb.posMtxIdx)
-            nb.flags |= HW_FLAG_SKINNED;
+        if (oddTriRestart) {
+            // Insert one degenerate vertex so triangle winding stays identical across the strip split.
+            *appendHwVert() = hwVertsIn[prevFirst + prevCount - 2];
+            *appendHwVert() = hwVertsIn[prevFirst + prevCount - 2];
+            *appendHwVert() = hwVertsIn[prevFirst + prevCount - 1];
+            nb.vertCount = 3;
+            if (hwVertsIn[nb.firstVert].mtxIdx != nb.posMtxIdx || hwVertsIn[nb.firstVert + 2].mtxIdx != nb.posMtxIdx)
+                nb.flags |= HW_FLAG_SKINNED;
+        } else {
+            *appendHwVert() = hwVertsIn[prevFirst + prevCount - 2];
+            *appendHwVert() = hwVertsIn[prevFirst + prevCount - 1];
+            nb.vertCount = 2;
+            if (hwVertsIn[nb.firstVert].mtxIdx != nb.posMtxIdx || hwVertsIn[nb.firstVert + 1].mtxIdx != nb.posMtxIdx)
+                nb.flags |= HW_FLAG_SKINNED;
+        }
     }
 }
 
@@ -1570,16 +1600,28 @@ void Gpu3D::swapBuffers() {
             hwVpCountOut = hwVpCountIn;
             hwWBufferOut = hwWBufferIn;
             hwTnlOut = true;
-#if NOODS_HWTNL_LIST_HASH
-            hashHwList(hwVertsOut, hwVertCountOut * sizeof(HwVertex));
-            hashHwList(hwBatchesOut, hwBatchCountOut * sizeof(HwBatch));
-            hashHwList(hwPosMtxOut, hwPosCountOut * sizeof(HwPosMtx));
-#endif
             g_gxHwTnlStats[0]++;
             g_gxHwTnlStats[2] += hwBatchCountOut;
             g_gxHwTnlStats[3] += hwVertCountOut;
             g_gxHwTnlStats[6] += hwPosCountOut;
             g_gxHwTnlStats[7] += hwProjCountOut;
+#if NOODS_V161_GX_OVERLAY
+            // Keep large commercial frames on HW T&L. For small untextured frames
+            // (e.g. polygon accuracy suites, wireframe/edge/AA/line tests), route
+            // the next few frames through the geometry engine so prepareGxOverlay()
+            // and NOODS_GX_SPAN_COVERAGE can execute on GX.
+            if (hwBatchCountOut > 0 && hwBatchCountOut <= NOODS_GX_OVERLAY_MAX_POLYS) {
+                bool allUntextured = true;
+                for (int bi = 0; bi < hwBatchCountOut; ++bi) {
+                    if (hwBatchesOut[bi].textureFmt != 0) {
+                        allUntextured = false;
+                        break;
+                    }
+                }
+                if (allUntextured && hwFallbackNextFrames < 16)
+                    hwFallbackNextFrames = 16;
+            }
+#endif
         } else {
             hwTnlOut = false;
             g_gxHwTnlStats[1]++;
@@ -1649,6 +1691,19 @@ void Gpu3D::swapBuffers() {
     SWAP(polygonsOut, polygonsIn);
     polygonCountOut = polygonCountIn;
     polygonCountIn = 0;
+#if NOODS_GX_HW_TNL && NOODS_V161_GX_OVERLAY
+    if (polygonCountOut > 0 && polygonCountOut <= NOODS_GX_OVERLAY_MAX_POLYS) {
+        bool allUntextured = true;
+        for (int pi = 0; pi < polygonCountOut; ++pi) {
+            if (polygonsOut[pi].textureFmt != 0) {
+                allUntextured = false;
+                break;
+            }
+        }
+        if (allUntextured && hwFallbackNextFrames < 16)
+            hwFallbackNextFrames = 16;
+    }
+#endif
 #if NOODS_GX_HW_TNL
     if (hwVerts1) {
         hwVertsIn   = reinterpret_cast<HwVertex*>(verticesIn);
@@ -1835,7 +1890,9 @@ void Gpu3D::addPolygon() {
         cull = true;
     }
 #if NOODS_HW3D && !NOODS_GX_ACCURACY_FALLBACK
-    else if (__builtin_expect(renderFront && renderBack, 0)) {
+    else if (__builtin_expect(renderFront && renderBack &&
+                              Settings::gx3D && !Settings::highRes3D && !Settings::threaded3D &&
+                              polygonCountIn > NOODS_GX_OVERLAY_MAX_POLYS, 0)) {
         // Pure-GX hardware renderer never reads savedPolygon.clockwise; skip cross+dot on double-sided polygons
         if (polygonType == 2) clockwise = !clockwise;
     }
@@ -2529,11 +2586,22 @@ void Gpu3D::rebuildLightCache() {
     lightCacheDirty = false;
 }
 
+#ifndef NOODS_NORMAL_HASH_MUL
+#define NOODS_NORMAL_HASH_MUL 1
+#endif
+#ifndef NOODS_NORMAL_HASH
+#if NOODS_NORMAL_HASH_MUL
+#define NOODS_NORMAL_HASH(k) (((k) * 0x9E3779B1u) >> (32 - NOODS_NORMAL_CACHE_BITS))
+#else
+#define NOODS_NORMAL_HASH(k) ((((k) ^ ((k) >> 10) ^ ((k) >> 20))) & (kNormalCacheSize - 1u))
+#endif
+#endif
+
 void Gpu3D::normalCmd(uint32_t param) {
 #if NOODS_GX_NORMAL_MATH
     if (__builtin_expect(textureCoordMode != 2, 1)) {
         const uint32_t key = param & 0x3FFFFFFFu;
-        NormalCacheEntry &ce = normalCache[(key ^ (key >> 10) ^ (key >> 20)) & 63u];
+        NormalCacheEntry &ce = normalCache[NOODS_NORMAL_HASH(key)];
         if (__builtin_expect(ce.epoch == normalCacheEpoch && ce.key == key, 1)) {
             savedVertex.color = ce.color;
 #if NOODS_GX_HW_TNL

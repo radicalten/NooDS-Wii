@@ -31,6 +31,13 @@ public:
     Dma(Core *core, bool cpu): core(core), cpu(cpu) {}
     void saveState(FILE *file);
     void loadState(FILE *file);
+    // True when an enabled channel starts on a cartridge word (ARM9 mode 5, ARM7 mode 2).
+    bool cartDmaArmed() const {
+        const uint32_t m = cpu ? 4u : 5u;
+        for (int i = 0; i < 4; i++)
+            if ((dmaCnt[i] & 0x80000000u) && ((dmaCnt[i] >> 27) & 7u) == m) return true;
+        return false;
+    }
 
     void transfer(int channel);
     void trigger(int mode, uint8_t channels = 0xF);

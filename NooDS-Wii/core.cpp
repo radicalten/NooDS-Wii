@@ -61,6 +61,12 @@ static void shim_gpuGbaHblankDma(void* obj, int /*arg*/) {
     static_cast<Gpu*>(obj)->gbaHblankDma();
 }
 
+// v1p240-v8: frame limiter spin margin (FPS_SPIN_US autoboot key).
+// A pure KThreadSleepTicks sleep of the whole remainder overshoots the deadline
+// by 1-2 ms per frame (scheduler wake-up latency). Sleep all but this margin,
+// then wait for the exact deadline on the timebase. 0 = pure sleep.
+int g_fpsSpinUs = 1000;
+
 // ---------------------------------------------------------------------------
 // Constructor
 // ---------------------------------------------------------------------------
@@ -287,6 +293,8 @@ Core::Core(std::string ndsRom, std::string gbaRom, int id,
 // State save / load
 // ---------------------------------------------------------------------------
 void Core::saveState(FILE* file) {
+    cartridgeNds.materializeWordReady(0);
+    cartridgeNds.materializeWordReady(1);
     fwrite(&arm7Hle,      sizeof(arm7Hle),      1, file);
     fwrite(&dsiMode,      sizeof(dsiMode),      1, file);
     fwrite(&gbaMode,      sizeof(gbaMode),      1, file);
@@ -364,6 +372,7 @@ void Core::updateRun() {
 void Core::resetCycles() {
     spu.wakeSpuSchedule();
     divSqrt.resetCycles(globalCycles);
+    cartridgeNds.resetCycles(globalCycles);
     const size_t n = events.size();
     for (size_t i = 0; i < n; i++)
         events[i].cycles = (events[i].cycles > globalCycles) ? (events[i].cycles - globalCycles) : 0;
@@ -444,15 +453,27 @@ void Core::endFrame() {
 
 #if !NOODS_TEST_FAST
     if (Settings::fpsLimiter) {
+#ifndef NOODS_REFILL_PERIOD_US
+#define NOODS_REFILL_PERIOD_US 16200
+#endif
+        // While the audio ring is below its target the schedule runs about 2.8% fast (if the host has headroom),
+        // rebuilding the cushion that rides out heavy-frame bursts instead of staying drained after the last burst.
         const uint64_t framePeriodTicks = PPCUsToTicks(16667);
+        const uint64_t schedPeriodTicks = (Settings::emulateAudio && spu.ringLow()) ? PPCUsToTicks(NOODS_REFILL_PERIOD_US) : framePeriodTicks;
         uint64_t frameNow = PPCGetTickCount();
         if (nextFrameDeadlineTicks == 0)
             nextFrameDeadlineTicks = frameNow + framePeriodTicks;
         if (frameNow < nextFrameDeadlineTicks) {
-            KThreadSleepTicks(nextFrameDeadlineTicks - frameNow);
-            nextFrameDeadlineTicks += framePeriodTicks;
+            const uint64_t remaining = nextFrameDeadlineTicks - frameNow;
+            const uint64_t spinTicks = PPCUsToTicks((uint64_t)g_fpsSpinUs);
+            if (remaining > spinTicks)
+                KThreadSleepTicks(remaining - spinTicks);
+            while (PPCGetTickCount() < nextFrameDeadlineTicks) {
+                // busy wait to hit the frame deadline accurately
+            }
+            nextFrameDeadlineTicks += schedPeriodTicks;
         } else {
-            nextFrameDeadlineTicks += framePeriodTicks;
+            nextFrameDeadlineTicks += schedPeriodTicks;
             if (frameNow > nextFrameDeadlineTicks + framePeriodTicks)
                 nextFrameDeadlineTicks = frameNow + framePeriodTicks;
         }
@@ -464,7 +485,9 @@ void Core::endFrame() {
     uint64_t now     = PPCGetTickCount();
     uint64_t elapsed = now - lastFpsTimeTicks;
     if (elapsed >= PPCMsToTicks(1000)) {
+        uint64_t elapsedUs = PPCTicksToUs(elapsed);
         fps              = fpsCount;
+        fpsFloat         = elapsedUs ? (float)fpsCount * 1000000.0f / (float)elapsedUs : 0.0f;
         fpsCount         = 0;
         lastFpsTimeTicks = now;
     }

@@ -20,7 +20,6 @@
 
 #pragma once
 
-#include "model_counters.h"
 #include <cstdint>
 #include <queue>
 #include <vector>
@@ -178,14 +177,7 @@ public:
     bool hwWBufferOut = false;
 #endif
 
-    Gpu3D(Core *core): core(core) {
-#if NOODS_MODEL_COUNTERS
-        ModelCounters::noteRegion("gpu3D.vertices1", vertices1, sizeof(vertices1));
-        ModelCounters::noteRegion("gpu3D.vertices2", vertices2, sizeof(vertices2));
-        ModelCounters::noteRegion("gpu3D.polygons1", polygons1, sizeof(polygons1));
-        ModelCounters::noteRegion("gpu3D.polygons2", polygons2, sizeof(polygons2));
-#endif
-    }
+    Gpu3D(Core *core): core(core) {}
     void saveState(FILE *file);
     void loadState(FILE *file);
 
@@ -333,7 +325,11 @@ private:
         uint32_t color;
         uint32_t rgb8;
     };
-    NormalCacheEntry normalCache[64] = {};
+#ifndef NOODS_NORMAL_CACHE_BITS
+#define NOODS_NORMAL_CACHE_BITS 8
+#endif
+    static constexpr uint32_t kNormalCacheSize = 1u << NOODS_NORMAL_CACHE_BITS;
+    NormalCacheEntry normalCache[kNormalCacheSize] = {};
     uint32_t normalCacheEpoch = 1;
     inline void invalidateNormalCache() {
         if (++normalCacheEpoch == 0u) {
@@ -426,7 +422,7 @@ private:
     uint32_t hwCurST = 0;
     HwBatch *hwCurBatch = nullptr;
     uint8_t hwBatchAlpha8 = 0xFF;
-    uint8_t hwFallbackNextFrames = 0;
+    uint8_t hwFallbackNextFrames = 1;
     uint8_t hwFastVtx = 0;
     bool hwTnlActive = false;
     bool hwTnlFailed = false;

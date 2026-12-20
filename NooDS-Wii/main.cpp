@@ -936,6 +936,9 @@ struct NoodsTestHarness {
                         firstLine = false;
                     } else if (line.rfind("FPS_LIMITER=", 0) == 0) {
                         testFpsLimiter = strtoul(line.c_str() + 12, nullptr, 10) ? 1 : 0;
+                    } else if (line.rfind("FPS_SPIN_US=", 0) == 0) {
+                        extern int g_fpsSpinUs;
+                        g_fpsSpinUs = (int)strtoul(line.c_str() + 12, nullptr, 10);
                     } else if (line.rfind("MAX_FRAMES=", 0) == 0) {
                         maxFrames = (uint32_t)strtoul(line.c_str() + 11, nullptr, 10);
                     } else if (line.rfind("CHECKPOINTS=", 0) == 0) {
@@ -2763,9 +2766,9 @@ int main(int /*argc*/, char** /*argv*/) {
             }
             else {
                 // Present FPS excludes frames skipped by the GPU; Core::fps counts
-                // every emulated video frame. Show both to avoid conflating them.
-                Wii_MenuHud("%4.1f FPS  EMU %d   B+PLUS MENU", perf.fps,
-                            ndsCore ? ndsCore->fps : 0);
+                // every emulated video frame. Show both with 1 decimal place.
+                Wii_MenuHud("%4.1f FPS  EMU %4.1f  B+PLUS MENU", perf.fps,
+                            ndsCore ? ndsCore->fpsFloat : 0.0f);
             }
         }
 

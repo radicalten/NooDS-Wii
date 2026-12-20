@@ -20,10 +20,14 @@
 
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 
 // Control how many cycles of 3D GPU commands are batched
-#define GPU3D_BATCH 128
+#ifndef GPU3D_BATCH
+#define GPU3D_BATCH 512
+#endif
 
 // Cycles between a command reaching an idle geometry engine and the engine starting on it
 #ifndef GPU3D_IDLE_DELAY

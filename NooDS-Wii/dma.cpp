@@ -587,6 +587,10 @@ void Dma::writeDmaCnt(int channel, uint32_t mask, uint32_t value) {
         mask &= (channel == 3) ? 0xF7E0FFFF : 0xF7E03FFF;
     dmaCnt[channel] = (dmaCnt[channel] & ~mask) | (value & mask);
 
+    // A cartridge-triggered channel needs the real word-ready event from now on
+    if ((dmaCnt[channel] & BIT(31)) && ((dmaCnt[channel] >> 27) & 7u) == (cpu ? 4u : 5u))
+        core->cartridgeNds.materializeWordReady(cpu);
+
     // In GXFIFO mode, schedule a transfer on the channel immediately if the FIFO is already half empty
     // All other modes are only triggered at the moment when the event happens
     // For example, if a word from the DS cart is ready before starting a DMA, the DMA will not be triggered

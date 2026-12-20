@@ -65,16 +65,6 @@ Memory::Memory(Core *core, bool gbaOnly): core(core) {
         std::memset(readMap9B,  0, 0x100000 * sizeof(uint8_t*));
         std::memset(writeMap9B, 0, 0x100000 * sizeof(uint8_t*));
     }
-#if NOODS_MODEL_COUNTERS
-    ModelCounters::noteRegion("ram", ram, ramAllocBytes);
-    if (readMap9B) ModelCounters::noteRegion("readMap9B", readMap9B, 0x100000 * sizeof(uint8_t*));
-    if (writeMap9B) ModelCounters::noteRegion("writeMap9B", writeMap9B, 0x100000 * sizeof(uint8_t*));
-#define NOODS_NOTE(array) ModelCounters::noteRegion(#array, array, sizeof(array));
-    NOODS_NOTE(wram) NOODS_NOTE(instrTcm) NOODS_NOTE(dataTcm) NOODS_NOTE(wram7) NOODS_NOTE(palette) NOODS_NOTE(oam)
-    NOODS_NOTE(vramA) NOODS_NOTE(vramB) NOODS_NOTE(vramC) NOODS_NOTE(vramD) NOODS_NOTE(vramE)
-    NOODS_NOTE(vramF) NOODS_NOTE(vramG) NOODS_NOTE(vramH) NOODS_NOTE(vramI)
-#undef NOODS_NOTE
-#endif
 }
 
 Memory::~Memory() {

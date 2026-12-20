@@ -168,6 +168,9 @@ Gpu3DRenderer::~Gpu3DRenderer() {
     }
     if (stencilBuffer) { free(stencilBuffer); stencilBuffer = nullptr; }
     if (linePolyIndices) { free(linePolyIndices); linePolyIndices = nullptr; }
+    swFb0Cap = 0;
+    swRestCap = 0;
+    swRestLines = 0;
 #if NOODS_V161_GX_OVERLAY
     s_gxOverlayValid = false;
     s_gxOverlayCachedRuns = 0;
@@ -176,29 +179,56 @@ Gpu3DRenderer::~Gpu3DRenderer() {
 #endif
 }
 
-void Gpu3DRenderer::ensureFb0() {
-    if (__builtin_expect(framebuffer[0] != nullptr, 1)) return;
-    framebuffer[0] = (uint32_t*)calloc(SW_PIXEL_COUNT, sizeof(uint32_t));
-    if (!framebuffer[0]) Noods_FatalOom("gpu3d_fb0", SW_PIXEL_COUNT * sizeof(uint32_t));
+template <typename T>
+static void allocOrGrowSwBuf(T *&ptr, size_t curBytes, size_t newBytes, const char *tag) {
+    void *next = calloc(1, newBytes);
+    if (!next) Noods_FatalOom(tag, newBytes);
+    if (ptr) {
+        if (curBytes) memcpy(next, ptr, curBytes);
+        free(ptr);
+    }
+    ptr = static_cast<T*>(next);
 }
 
-void Gpu3DRenderer::ensureSwBuffers() {
-    ensureFb0();
-    if (__builtin_expect(depthBuffer[0] != nullptr, 1)) return;
-    framebuffer[1] = (uint32_t*)calloc(SW_PIXEL_COUNT, sizeof(uint32_t));
-    if (!framebuffer[1]) Noods_FatalOom("gpu3d_fb1", SW_PIXEL_COUNT * sizeof(uint32_t));
-    depthBuffer[0] = (int32_t*)calloc(SW_PIXEL_COUNT, sizeof(int32_t));
-    if (!depthBuffer[0]) Noods_FatalOom("gpu3d_depth0", SW_PIXEL_COUNT * sizeof(int32_t));
-    depthBuffer[1] = (int32_t*)calloc(SW_PIXEL_COUNT, sizeof(int32_t));
-    if (!depthBuffer[1]) Noods_FatalOom("gpu3d_depth1", SW_PIXEL_COUNT * sizeof(int32_t));
-    attribBuffer[0] = (uint32_t*)calloc(SW_PIXEL_COUNT, sizeof(uint32_t));
-    if (!attribBuffer[0]) Noods_FatalOom("gpu3d_attrib0", SW_PIXEL_COUNT * sizeof(uint32_t));
-    attribBuffer[1] = (uint32_t*)calloc(SW_PIXEL_COUNT, sizeof(uint32_t));
-    if (!attribBuffer[1]) Noods_FatalOom("gpu3d_attrib1", SW_PIXEL_COUNT * sizeof(uint32_t));
-    stencilBuffer = (uint8_t*)calloc(SW_PIXEL_COUNT, sizeof(uint8_t));
-    if (!stencilBuffer) Noods_FatalOom("gpu3d_stencil", SW_PIXEL_COUNT * sizeof(uint8_t));
-    linePolyIndices = (int(*)[256])calloc(384u * 256u, sizeof(int));
-    if (!linePolyIndices) Noods_FatalOom("gpu3d_linePolyIndices", 384u * 256u * sizeof(int));
+void Gpu3DRenderer::ensureFb0(bool hiRes) {
+    const size_t need = hiRes ? SW_PIXEL_COUNT_HI : SW_PIXEL_COUNT_LO;
+    if (__builtin_expect(framebuffer[0] != nullptr && swFb0Cap >= need, 1)) return;
+    allocOrGrowSwBuf(framebuffer[0], swFb0Cap * sizeof(uint32_t), need * sizeof(uint32_t), "gpu3d_fb0");
+    swFb0Cap = need;
+}
+
+void Gpu3DRenderer::ensureSwBuffers(bool hiRes) {
+    const size_t needPx = hiRes ? SW_PIXEL_COUNT_HI : SW_PIXEL_COUNT_LO;
+    const size_t needLines = hiRes ? SW_LINE_COUNT_HI : SW_LINE_COUNT_LO;
+    if (__builtin_expect(framebuffer[0] != nullptr && depthBuffer[0] != nullptr &&
+                         swFb0Cap >= needPx && swRestCap >= needPx, 1))
+        return;
+    // Join any active workers before reallocating buffers underneath them.
+    for (int i = 0; i < activeThreads; i++) {
+        KThreadJoin(&threads[i]);
+        if (threadStacks[i]) {
+            free(threadStacks[i]);
+            threadStacks[i] = nullptr;
+        }
+    }
+    activeThreads = 0;
+    ensureFb0(hiRes);
+    if (swRestCap >= needPx) return;
+    const size_t curPxBytes4  = swRestCap * sizeof(uint32_t);
+    const size_t newPxBytes4  = needPx * sizeof(uint32_t);
+    const size_t curPxBytes1  = swRestCap * sizeof(uint8_t);
+    const size_t newPxBytes1  = needPx * sizeof(uint8_t);
+    const size_t curLineBytes = swRestLines * 256u * sizeof(int);
+    const size_t newLineBytes = needLines * 256u * sizeof(int);
+    allocOrGrowSwBuf(framebuffer[1],   curPxBytes4,  newPxBytes4,  "gpu3d_fb1");
+    allocOrGrowSwBuf(depthBuffer[0],   curPxBytes4,  newPxBytes4,  "gpu3d_depth0");
+    allocOrGrowSwBuf(depthBuffer[1],   curPxBytes4,  newPxBytes4,  "gpu3d_depth1");
+    allocOrGrowSwBuf(attribBuffer[0],  curPxBytes4,  newPxBytes4,  "gpu3d_attrib0");
+    allocOrGrowSwBuf(attribBuffer[1],  curPxBytes4,  newPxBytes4,  "gpu3d_attrib1");
+    allocOrGrowSwBuf(stencilBuffer,    curPxBytes1,  newPxBytes1,  "gpu3d_stencil");
+    allocOrGrowSwBuf(linePolyIndices,  curLineBytes, newLineBytes, "gpu3d_linePolyIndices");
+    swRestCap = needPx;
+    swRestLines = needLines;
 }
 
 void Gpu3DRenderer::saveState(FILE *file) {
@@ -299,7 +329,7 @@ uint32_t Gpu3DRenderer::rgba5ToRgba6(uint32_t color) {
 uint32_t *Gpu3DRenderer::getLine(int line) {
     if (hwFrame && activeThreads == 0 && !resShift) {
         ensureCpuUnpacked();
-        ensureFb0();
+        ensureFb0(Settings::highRes3D != 0);
         return &framebuffer[0][line * 512];
     }
     if (resShift) {
@@ -360,7 +390,7 @@ uint32_t *Gpu3DRenderer::getLine1(int line) {
         currentReady = ready[line];
         PPCIrqUnlockByMsr(st);
     }
-    ensureFb0();
+    ensureFb0(resShift);
     return &framebuffer[0][line * 256 * 2];
 }
 
@@ -429,14 +459,14 @@ void Gpu3DRenderer::drawScanline(int line) {
         return;
     }
     // If 3D is first enabled mid-frame (line > 0) before line 0 has run with
-    // GX hardware 3D enabled, avoid allocating the 4.31 MiB software 3D buffers
-    // for uninitialized pre-frame scanlines.
+    // GX hardware 3D enabled, avoid allocating the software 3D buffers
+    // (~2.16 MiB at 1x, ~4.31 MiB at highRes3D) for uninitialized pre-frame scanlines.
     if (line > 0 && depthBuffer[0] == nullptr &&
         Settings::gx3D && !Settings::highRes3D && activeThreads == 0 && !Settings::threaded3D) {
         return;
     }
     if (line == 0) {
-        ensureSwBuffers();
+        ensureSwBuffers(Settings::highRes3D != 0);
         hwDirectTex = nullptr;
         hwCpuUnpacked = true;
         // Calculate the scanline bounds for each polygon
@@ -517,6 +547,7 @@ void Gpu3DRenderer::drawScanline(int line) {
         }
 
         resShift = Settings::highRes3D;
+        if (resShift && swRestCap < SW_PIXEL_COUNT_HI) ensureSwBuffers(true);
         // v1.73: build per-scanline active polygon lists (single pass, O(poly*height) once vs per-line scan)
         {
             int h = 192 << resShift;
@@ -554,13 +585,13 @@ void Gpu3DRenderer::drawScanline(int line) {
 
             // Launch Tuxedo workers
             for (uint8_t i = 0; i < activeThreads; i++) {
-                threadStacks[i] = (uint8_t*)malloc(16384);
-                if (!threadStacks[i]) Noods_FatalOom("gpu3d_threadStack", 16384);
+                threadStacks[i] = (uint8_t*)malloc(32768);
+                if (!threadStacks[i]) Noods_FatalOom("gpu3d_threadStack", 32768);
                 RendererThreadArg* args = (RendererThreadArg*)malloc(sizeof(RendererThreadArg));
                 if (!args) Noods_FatalOom("gpu3d_threadArg", sizeof(RendererThreadArg));
                 args->renderer = this;
                 args->threadId = i;
-                KThreadPrepare(&threads[i], drawThreadedEntryPoint, args, threadStacks[i] + 16384, KTHR_MAIN_PRIO);
+                KThreadPrepare(&threads[i], drawThreadedEntryPoint, args, threadStacks[i] + 32768, 0x50);
                 KThreadResume(&threads[i]);
             }
         }
@@ -663,8 +694,8 @@ void Gpu3DRenderer::applyGxDelta() {
     const int draw1 = (y1 < 192) ? y1 + 1 : 192; // exclusive
     ++g_gxDeltaStats[0];
     g_gxDeltaStats[2] += (uint32_t)criticalPolys;
-    ensureSwBuffers();
-    memcpy(s_gxDeltaBackup, framebuffer[0], sizeof(s_gxDeltaBackup));
+    ensureSwBuffers(false);
+    memcpy(s_gxDeltaBackup, framebuffer[0], SW_PIXEL_COUNT_LO * sizeof(uint32_t));
 
     // Prepare the same immutable polygon list for the reference rasterizer.
     // Settings are switched only for preparation; GX stays the primary path.
@@ -848,7 +879,7 @@ void Gpu3DRenderer::drawThreaded(int thread) {
 }
 
 void Gpu3DRenderer::drawScanline1(int line) {
-    ensureSwBuffers();
+    ensureSwBuffers(resShift);
     V180_PROFILE_SCOPE(3);
     uint32_t color = BIT(26) | rgba5ToRgba6(((clearColor & 0x001F0000) >> 1) | (clearColor & 0x00007FFF));
     int32_t depth = (clearDepth == 0x7FFF) ? 0xFFFFFF : (clearDepth << 9);
@@ -3054,6 +3085,7 @@ void Gpu3DRenderer::prepareGxOverlay() {
         }
         bool polyCritical = p.alpha == 0 || p.mode >= 2 || p.crossed ||
             (p.fog && (disp3DCnt & BIT(7))) ||
+            (p.alpha < 0x3F && !(disp3DCnt & BIT(3))) ||
             (p.alpha < 0x3F && (p.textureFmt == 1 || p.textureFmt == 6));
         if (p.size >= 3) {
             const Vertex *v = &core->gpu3D.verticesOut[p.vertices];
