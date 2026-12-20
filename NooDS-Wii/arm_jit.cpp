@@ -10912,6 +10912,16 @@ FORCE_INLINE int ArmPpcJit::tryExecuteBlock(Interpreter *cpu, uint32_t instrPC, 
     if (!cpu->arm7 && cpu->core->cp15.mpuRestricted &&
         (!cpu->core->cp15.mpuFastPriv || !cpu->isPrivileged())) MPU_PATH_STAT(++g_mpuPureJitStats[2]);
 #endif
+#if NOODS_CMD_PROFILE
+    {
+        extern void hostTimeRecord(uint32_t pc, uint32_t dt);
+        uint32_t t0, t1; asm volatile("mftb %0" : "=r"(t0));
+        int rr = jit_enter((*bp).code, cpu, maxIters, cpu->core->memory.ram);
+        asm volatile("mftb %0" : "=r"(t1));
+        hostTimeRecord(instrPC | (cpu->arm7 ? 1u : 0u), t1 - t0);
+        return rr;
+    }
+#endif
     return jit_enter((*bp).code, cpu, maxIters, cpu->core->memory.ram);
 }
 

@@ -1192,6 +1192,14 @@ struct NoodsTestHarness {
 #if NOODS_CMD_PROFILE
             { extern uint32_t g_p2d[12], g_p2dN[12]; for (int i = 0; i < 12; i++) if (g_p2dN[i]) fprintf(f, "P2D id=%d count=%u us=%llu\n", i, g_p2dN[i], (unsigned long long)PPCTicksToUs(g_p2d[i])); }
 #endif
+#if NOODS_CMD_PROFILE
+            { struct HostTimeEnt { uint32_t pc, n; uint64_t t; }; extern HostTimeEnt g_hostTime[8192];
+              for (int i = 0; i < 8192; i++) if (g_hostTime[i].pc) fprintf(f, "HT %08X %u %llu\n", g_hostTime[i].pc, g_hostTime[i].n, (unsigned long long)g_hostTime[i].t); }
+#endif
+#if NOODS_CMD_PROFILE
+            { struct PcSample { uint32_t pc, n; }; extern PcSample g_pcSamples[4096];
+              for (int i = 0; i < 4096; i++) if (g_pcSamples[i].pc) fprintf(f, "PCS %08X %u\n", g_pcSamples[i].pc, g_pcSamples[i].n); }
+#endif
 #if NOODS_NDS_TASK_PROFILE
             Interpreter::dumpNdsTaskProfile(f);
 #endif

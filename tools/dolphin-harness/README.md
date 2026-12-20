@@ -55,3 +55,18 @@ CMD_PROFILE=1 also times the 2D renderer components (P2D lines in the checkpoint
 drawScanline costs ~3.4 ms/frame: text layers 0.8, objects 0.65, extended 0.08, the rest (~1.8 ms) is compositing.
 Further ideas not done: dead-flag elimination across JIT block exits (needs the CR6 compare/branch fusion decoupled
 from the r24 flag write; successor look-ahead is covered by the 4 KB page epoch), cheaper 2D compositing.
+
+## Where the slow load stretch (f1150-1500, ~19.7 ms/frame) goes
+
+`CMD_PROFILE=1` also prints, at each checkpoint, `HT <pc> <entries> <ticks>` (host timebase ticks spent inside
+JIT chains entered at each guest PC, bit 0 = ARM7) and `PCS <pc> <n>` (ARM9 PC at each scanline event).
+Findings (diff of the 1150 and 1500 dumps):
+
+* About a third of ARM9 host time is two tiny blocks, `0x02146424` (and/add/ldm) and `0x02146430` (`bx lr`),
+  each entered ~1500 times per frame from the dispatcher, ~55 ticks (~0.9 us) per entry: a call-based polling
+  loop (a wrapper that BLXes a Thumb status routine). Another ~25% is a decompression loop around `0x0214D48C-0x0214D520`.
+* Tried and measured as no change on this stretch (all with identical framebuffer hashes where they were lossless):
+  raising `NOODS_LINK_BUDGET` to 12; dead-flag elimination across block exits (-0.09 ms/frame); a native version of the
+  Nitro SDK byte-store LZ77 routine (it only ran once in this run: the loop at `0x0214D4xx` is a different routine).
+* Next lead: why those return paths (`bx lr` after a BLX into Thumb, and the block after the call) are entered through
+  the dispatcher every time instead of the dynamic link stub; fixing that is worth up to ~2-3 ms/frame here.

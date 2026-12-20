@@ -297,6 +297,16 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
     if (!arm7 && core->cp15.mpuRestricted &&
         (!core->cp15.mpuFastPriv || ((cpsr & 0x1Fu) == 0x10u))) MPU_PATH_STAT(++g_mpuPureJitStats[1]);
 #endif
+#if NOODS_CMD_PROFILE
+    {
+        extern void hostTimeRecord(uint32_t pc, uint32_t dt);
+        uint32_t t0, t1; asm volatile("mftb %0" : "=r"(t0));
+        int rr = jit_enter(e.code, cpu, maxIters, core->memory.ram);
+        asm volatile("mftb %0" : "=r"(t1));
+        hostTimeRecord(instrPC | (arm7 ? 1u : 0u), t1 - t0);
+        return rr;
+    }
+#endif
     return jit_enter(e.code, cpu, maxIters, core->memory.ram);
 }
 

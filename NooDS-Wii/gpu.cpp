@@ -602,7 +602,30 @@ void Gpu::gbaScanline308() {
     core->schedule(GBA_SCANLINE308, 308 * 4);
 }
 
+#if NOODS_CMD_PROFILE
+struct HostTimeEnt { uint32_t pc, n; uint64_t t; };
+HostTimeEnt g_hostTime[8192];
+void hostTimeRecord(uint32_t pc, uint32_t dt) {
+    uint32_t h = (pc >> 2) * 0x9E3779B1u >> 19;
+    for (int i = 0; i < 8192; i++, h = (h + 1) & 8191) {
+        if (g_hostTime[h].pc == pc) { g_hostTime[h].n++; g_hostTime[h].t += dt; return; }
+        if (g_hostTime[h].pc == 0) { g_hostTime[h].pc = pc; g_hostTime[h].n = 1; g_hostTime[h].t = dt; return; }
+    }
+}
+struct PcSample { uint32_t pc, n; };
+PcSample g_pcSamples[4096];
+static void pcSampleRecord(uint32_t pc) {
+    uint32_t h = (pc >> 2) * 0x9E3779B1u >> 20;
+    for (int i = 0; i < 4096; i++, h = (h + 1) & 4095) {
+        if (g_pcSamples[h].pc == pc) { g_pcSamples[h].n++; return; }
+        if (g_pcSamples[h].pc == 0) { g_pcSamples[h].pc = pc; g_pcSamples[h].n = 1; return; }
+    }
+}
+#endif
 void Gpu::scanline256() {
+#if NOODS_CMD_PROFILE
+    pcSampleRecord(core->interpreter[0].getPC() - 8);
+#endif
     if (vCount < 192) {
         if (gpuThreadStack) {
             while (drawing == 1)
