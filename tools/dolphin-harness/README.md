@@ -116,3 +116,13 @@ event (`materializeWordReady`). Build with `-DNOODS_LAZY_CART=0` for the old beh
 
 Framebuffer hashes are identical to `final1` through f1600; from f2000 they differ because ARM9 slices are no longer cut
 at every card word (same effect as the larger `NDS_DUAL_SLICE`).
+
+The poll itself is also answered in the JIT's ARM9 word-read leaf now (ROMCTRL at 0x040001A4: sync the lazy ready bit
+against `globalCycles + prefix` and return it, no helper call; `-DNOODS_LAZY_CART_LEAF=0` disables). Same hashes as the
+previous step. Limiter off, f1150-1500: 18.51 -> 17.51 ms/frame. Limiter on (wall(VI) ms/frame, auto frameskip active):
+
+| window | wall(VI) | speed |
+|---|---|---|
+| f1150-1450 (race load) | 16.89 | 98.7% |
+| f1400-2100 | 16.74 | 99.6% |
+| f1450-2100 | 16.69 | 99.9% |

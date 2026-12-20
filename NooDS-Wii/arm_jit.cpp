@@ -3486,7 +3486,13 @@ void ArmPpcJit::ensureSlowTramp(Interpreter *cpu) {
     }
 
     // ARM9 32-bit aligned MMIO fast-read leaf: preserves R3, R20..R31; out R0=hit, R8=val.
+#ifndef NOODS_LAZY_CART_LEAF
+#define NOODS_LAZY_CART_LEAF 1
+#endif
     {
+        const uint32_t gAddrL = (uint32_t)(uintptr_t)&cpu->core->globalCycles;
+        const int16_t gLoL = (int16_t)(gAddrL & 0xFFFFu);
+        const int16_t gHiL = (int16_t)((gAddrL - (uint32_t)(int32_t)gLoL) >> 16);
         alignCodePool();
         start = codePool + poolWordsUsed;
         p = start;
@@ -3604,6 +3610,38 @@ void ArmPpcJit::ensureSlowTramp(Interpreter *cpu) {
 
         // Out-of-line low IO reads (< 0x0280): DMA0-3CNT & DMA3FILL (R4 = Core*, R5 = ioOff)
         uint32_t *lowIoLbl = p;
+#if NOODS_LAZY_CART_LEAF
+        // ROMCTRL (0x1A4): the cartridge's ready bit is derived from the time it is read at (R11 = time shift).
+        {
+            static_assert(offsetof(CartridgeNds, romCtrl) < 32000 && offsetof(CartridgeNds, lazyAt) < 32000, "cartridge field offsets");
+            *p++ = JitPpc::cmplwi(0, JitPpc::R5, 0x01A4u);
+            uint32_t *nRomCtrl = p++;
+            emitLoadImm32(p, JitPpc::R6, (uint32_t)offsetof(Core, cartridgeNds));
+            *p++ = JitPpc::add(JitPpc::R4, JitPpc::R4, JitPpc::R6); // R4 = &core->cartridgeNds
+            *p++ = JitPpc::lbz(JitPpc::R6, JitPpc::R4, (int16_t)offsetof(CartridgeNds, lazyPending));
+            *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
+            uint32_t *bNoLazy = p++; // beq noLazy
+            *p++ = JitPpc::lwz(JitPpc::R7, JitPpc::R4, (int16_t)offsetof(CartridgeNds, lazyAt));
+            *p++ = JitPpc::lis(JitPpc::R9, gHiL);
+            *p++ = JitPpc::lwz(JitPpc::R9, JitPpc::R9, gLoL);
+            *p++ = JitPpc::add(JitPpc::R9, JitPpc::R9, JitPpc::R11);
+            *p++ = JitPpc::subf(JitPpc::R9, JitPpc::R7, JitPpc::R9); // now - lazyAt
+            *p++ = JitPpc::cmpwi(0, JitPpc::R9, 0);
+            uint32_t *bNotYet = p++; // blt noLazy
+            *p++ = JitPpc::lwz(JitPpc::R7, JitPpc::R4, (int16_t)offsetof(CartridgeNds, romCtrl));
+            *p++ = JitPpc::oris(JitPpc::R7, JitPpc::R7, 0x0080u);
+            *p++ = JitPpc::stw(JitPpc::R7, JitPpc::R4, (int16_t)offsetof(CartridgeNds, romCtrl));
+            *p++ = JitPpc::li(JitPpc::R6, 0);
+            *p++ = JitPpc::stb(JitPpc::R6, JitPpc::R4, (int16_t)offsetof(CartridgeNds, lazyPending));
+            *bNoLazy = JitPpc::beq((int16_t)((p - bNoLazy) * 4));
+            *bNotYet = JitPpc::blt((int16_t)((p - bNotYet) * 4));
+            *p++ = JitPpc::lwz(JitPpc::R8, JitPpc::R4, (int16_t)offsetof(CartridgeNds, romCtrl));
+            hits[hcnt++] = p++;
+            *nRomCtrl = JitPpc::bne((int16_t)((p - nRomCtrl) * 4));
+            // R4 was advanced only on the taken path; restore Core* for the DMA checks below
+            *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R31, (int16_t)offsetof(Interpreter, core));
+        }
+#endif
         static const uint16_t kDmaCntOff[4] = { 0x00B8u, 0x00C4u, 0x00D0u, 0x00DCu };
         for (int ch = 3; ch >= 0; --ch) {
             *p++ = JitPpc::cmplwi(0, JitPpc::R5, kDmaCntOff[ch]);
