@@ -32,6 +32,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <vector>
+#include <array>
 #include <string>
 #include <algorithm>
 
@@ -703,6 +704,7 @@ struct NoodsTestHarness {
     static std::vector<uint32_t> checkpoints;
 #if NOODS_G2_SCRIPTED_INPUT
     static int16_t g_touchX[4], g_touchY[4];
+    static std::vector<std::array<int32_t, 3>> g_taps; // harness: TAPS=frame:x:y,... (each held 6 frames)
     static uint32_t g_touchFrom[4], g_touchTo[4];
 #endif
     static uint32_t poolLimitWords;
@@ -850,6 +852,16 @@ struct NoodsTestHarness {
                         inputStartRepeatFrom = (uint32_t)strtoul(line.c_str() + 24, nullptr, 10);
                     } else if (line.rfind("INPUT_START_REPEAT_TO=", 0) == 0) {
                         inputStartRepeatTo = (uint32_t)strtoul(line.c_str() + 22, nullptr, 10);
+                    } else if (line.rfind("TAPS=", 0) == 0) {
+                        const char *q = line.c_str() + 5;
+                        while (*q) {
+                            char *e;
+                            int32_t fr = (int32_t)strtol(q, &e, 10); if (*e != ':') break; q = e + 1;
+                            int32_t tx = (int32_t)strtol(q, &e, 10); if (*e != ':') break; q = e + 1;
+                            int32_t ty = (int32_t)strtol(q, &e, 10);
+                            g_taps.push_back({fr, tx, ty});
+                            q = e; if (*q == ',') q++; else break;
+                        }
                     } else if (line.rfind("INPUT_TOUCH0_FROM=", 0) == 0) {
                         g_touchFrom[0] = (uint32_t)atoi(line.c_str() + 18);
                     } else if (line.rfind("INPUT_TOUCH0_TO=", 0) == 0) {
@@ -1270,6 +1282,7 @@ struct NoodsTestHarness {
 };
 
 #if NOODS_G2_SCRIPTED_INPUT
+std::vector<std::array<int32_t, 3>> NoodsTestHarness::g_taps;
 int16_t NoodsTestHarness::g_touchX[4] = { 128, 128, 128, 128 };
 int16_t NoodsTestHarness::g_touchY[4] = { 96, 96, 96, 96 };
 uint32_t NoodsTestHarness::g_touchFrom[4] = {};
@@ -1448,6 +1461,9 @@ static sptr EmulatorThreadMain(void* /*arg*/) {
                     touching = true;
                     touchX = 128;
                     touchY = 96;
+                }
+                for (const auto &tp : NoodsTestHarness::g_taps) {
+                    if ((int32_t)f >= tp[0] && (int32_t)f < tp[0] + 6) { touching = true; touchX = (int16_t)tp[1]; touchY = (int16_t)tp[2]; }
                 }
                 // Scriptable touch points: INPUT_TOUCH<n>_FROM/TO plus _X/_Y.
                 for (int t = 0; t < 4; t++) {

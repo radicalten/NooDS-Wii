@@ -215,3 +215,23 @@ soon as it catches up), so the cost only appears during bursts. Limiter on, wall
 
 Windows f1100-1200 16.50, f1200-1400 16.58, f1500-2100 16.56, f2100-2700 16.56, f2700-3200 16.57. Every 100-frame window is
 at or above 100%; the 50-frame split of the burst still shows the 17.33 / 16.00 pair (one VI of quantisation in each).
+
+## Nintendogs (nintendogs.nds): scripted taps, and an open JIT-only hang
+
+`autoboot.txt` gained `TAPS=frame:x:y,frame:x:y,...` (each tap held 6 frames, any number of taps). A run that reaches the
+breed list is `TAPS=1400:128:96,1440:128:96,1480:128:96,2000:208:166,2200:208:166,2400:208:166,2750:34:80` (Buy at 2750);
+tapping the first breed at f3000 (`3000:100:60`) is where it breaks.
+
+With the limiter on, Nintendogs runs at about 100% from boot to the breed list (f100-3600: 16.63 ms/frame); the one dip is the
+load burst at f350-400 (22 ms/frame, then the lag bank repays it).
+
+After a breed is picked the top screen goes white and the bottom list stays blank, **only with the JIT on** (`ARM_JIT=0` reaches
+the "Which dog would you like?" screen). The JIT and the interpreter are bit-identical until f3053, where the game reads the clip
+matrix (CLIPMTX_RESULT) and the JIT sees a different projection matrix: GXFIFO commands arrive in a different order. Building
+with `-DNOODS_JIT_GXFIFO_LEAF=0` (the native GXFIFO write leaf in `arm_jit.cpp`) removes the hang. The leaf now also misses when
+the raw bulk FIFO is non-empty, as `Gpu3D::writeGxFifo` flushes it first, but that alone did not cure it, so the root cause is
+still open. `-DNOODS_JIT_GXFIFO_LOOP=0` disables the GXFIFO copy-loop fusion (not involved here). Even with the leaf off the JIT run
+ends up in a different state than the interpreter (both screens black) after about f3058, not yet explained.
+Debugging method: a per-dispatch ARM9 trace (pc, cycles, register checksum) for a one-frame window in each mode, matched on (pc, cycles);
+the JIT's chained blocks only show up at dispatch, so compare JIT entries against the interpreter trace.
+The JIT leaves junk in CPSR bit 26 (0x04000000); an `mrs` copies it into registers (harmless so far).

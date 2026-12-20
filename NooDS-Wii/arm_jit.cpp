@@ -3696,6 +3696,7 @@ void ArmPpcJit::ensureSlowTramp(Interpreter *cpu) {
         int phcnt = 0;
         uint32_t *gxMisses[12];
         int gmcnt = 0;
+        uint32_t *gxRawMiss[2] = {nullptr, nullptr};
 
         static_assert(sizeof(Entry) == 8, "Entry size mismatch");
         static_assert(offsetof(Entry, command) == 0 && offsetof(Entry, param) == 4, "Entry layout mismatch");
@@ -3708,7 +3709,10 @@ void ArmPpcJit::ensureSlowTramp(Interpreter *cpu) {
 
         // GXFIFO (0x04000400..0x0400043C): native PPC fast-write leaf (zero s_slowTramp / regcache flush!)
         *p++ = JitPpc::rlwinm(JitPpc::R6, JitPpc::R5, 0, 0, 25); // clear low 6 bits (& ~0x3F)
-        *p++ = JitPpc::cmplwi(0, JitPpc::R6, 0x0400u);
+#ifndef NOODS_JIT_GXFIFO_LEAF
+#define NOODS_JIT_GXFIFO_LEAF 1
+#endif
+        *p++ = JitPpc::cmplwi(0, JitPpc::R6, NOODS_JIT_GXFIFO_LEAF ? 0x0400u : 0x7FC0u);
         uint32_t *nGxFifo = p++; // bne notGxFifo
         {
             const uint32_t offGpu3d = (uint32_t)offsetof(Core, gpu3D);
@@ -3727,6 +3731,18 @@ void ArmPpcJit::ensureSlowTramp(Interpreter *cpu) {
             *p++ = JitPpc::add(JitPpc::R4, JitPpc::R4, JitPpc::R6);      // R4 = &core->gpu3D
             emitLoadImm32(p, JitPpc::R6, offGxFifo);
             *p++ = JitPpc::add(JitPpc::R9, JitPpc::R4, JitPpc::R6);      // R9 = &gpu3D.gxFifo
+            // Gpu3D::writeGxFifo flushes the raw (bulk) FIFO into the entry FIFO before touching
+            // either; pushing entries behind a non-empty raw FIFO would reorder commands.
+            {
+                const int16_t offRawWC  = (int16_t)(offsetof(Gpu3D, rawFifo) + offsetof(Gpu3D::RawFifo, wordCount));
+                const int16_t offRawDec = (int16_t)(offsetof(Gpu3D, rawFifo) + offsetof(Gpu3D::RawFifo, decCmds));
+                *p++ = JitPpc::lwz(JitPpc::R6, JitPpc::R4, offRawWC);
+                *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
+                gxRawMiss[0] = p++; // bne miss
+                *p++ = JitPpc::lwz(JitPpc::R6, JitPpc::R4, offRawDec);
+                *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
+                gxRawMiss[1] = p++; // bne miss
+            }
             *p++ = JitPpc::lwz(JitPpc::R5, JitPpc::R9, 0);               // R5 = gxFifo
             emitLoadImm32(p, JitPpc::R10, (uint32_t)(uintptr_t)&Gpu3D::paramCounts[0]);
 
@@ -3957,6 +3973,8 @@ void ArmPpcJit::ensureSlowTramp(Interpreter *cpu) {
             int16_t disp = (int16_t)((missLbl - gxMisses[i]) * 4);
             *gxMisses[i] = (i == 6) ? JitPpc::blt(disp) : ((i == 2 || i == 5 || i == 7) ? JitPpc::bge(disp) : JitPpc::beq(disp));
         }
+        for (int i = 0; i < 2; ++i)
+            if (gxRawMiss[i]) *gxRawMiss[i] = JitPpc::bne((int16_t)((missLbl - gxRawMiss[i]) * 4));
         *mIfGx    = JitPpc::bne((int16_t)((missLbl - mIfGx) * 4));
         *mIePend  = JitPpc::beq((int16_t)((missLbl - mIePend) * 4));
         *mImePend = JitPpc::bne((int16_t)((missLbl - mImePend) * 4));
@@ -10038,7 +10056,10 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
 
     // Detect ARM9 4-instr GXFIFO copy loop: CMP Rn, Rm; LDM<c>IA Rn!, {Rt} (or LDR<c> Rt,[Rn],#4); STR<c> Rt,[Rd]; B<c> instrPC
     uint32_t *gxCopyCycPatch = nullptr;
-    if (!loopTop && !cpu->arm7 && !thumb && !cpu->core->gbaMode && !firstIsLoad &&
+#ifndef NOODS_JIT_GXFIFO_LOOP
+#define NOODS_JIT_GXFIFO_LOOP 1
+#endif
+    if (NOODS_JIT_GXFIFO_LOOP && !loopTop && !cpu->arm7 && !thumb && !cpu->core->gbaMode && !firstIsLoad &&
         hasBranchTerm && !hasPcLoadTerm && !anySideExit && !anyInlinedJump &&
         nativeStart == 0 && nativeCount == 3 && count == 4 && isInlineSamePageBr &&
         (((instrPC + 20u) ^ instrPC) >> 12) == 0 &&
