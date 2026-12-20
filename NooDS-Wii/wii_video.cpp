@@ -38,11 +38,13 @@ extern bool  g_cursorShow;
 #define FIFO_SIZE (1024 * 1024) // v1.111: was 256 KB; a full DS scene with shadows did not fit
 
 static WiiVideoSystem  wiiVid;
-static WiiDebugOverlay wiiDbg;
 static void*           gp_fifo = nullptr;
 static Mtx44           perspective;
 static Mtx             modelView;
 static GXRModeObj*     rmode   = nullptr;
+static GXRModeObj*     s_prefMode = nullptr;   // the Wii's own TV mode from the system menu
+static GXRModeObj      s_mode240;              // the same TV standard at 240 progressive lines
+static bool            s_is240p   = false;
 
 [[noreturn]] void Noods_FatalOom(const char *what, size_t reqBytes);
 static void* hw_mem2_align(size_t size, u32 alignment) {
@@ -152,36 +154,6 @@ static const u8 debugFont[95][8] = {
     {0x07,0x0C,0x0C,0x38,0x0C,0x0C,0x07,0x00}, // '}'
     {0x6E,0x3B,0x00,0x00,0x00,0x00,0x00,0x00}, // '~'
 };
-
-#define FONT_CHAR_W  8
-#define FONT_CHAR_H  8
-#define OVERLAY_COLS (DEBUG_OVERLAY_WIDTH  / FONT_CHAR_W)
-#define OVERLAY_ROWS (DEBUG_OVERLAY_HEIGHT / FONT_CHAR_H)
-
-static uint32_t overlayStaging[DEBUG_OVERLAY_WIDTH * DEBUG_OVERLAY_HEIGHT];
-static bool overlayRowDirty[OVERLAY_ROWS];
-static char overlayLastText[OVERLAY_ROWS][OVERLAY_COLS + 1];
-
-
-static void DrawCharToStaging(int col, int row, char c,
-                               uint32_t fgColor, uint32_t bgColor) {
-    if (c < 0x20 || c > 0x7E) c = '?';
-    const u8* glyph = debugFont[c - 0x20];
-
-    for (int py = 0; py < FONT_CHAR_H; py++) {
-        u8 bits = glyph[py];
-        uint32_t* dst = overlayStaging + (row * FONT_CHAR_H + py) * DEBUG_OVERLAY_WIDTH
-                      + (col * FONT_CHAR_W);
-        dst[0] = (bits & 0x01) ? fgColor : bgColor;
-        dst[1] = (bits & 0x02) ? fgColor : bgColor;
-        dst[2] = (bits & 0x04) ? fgColor : bgColor;
-        dst[3] = (bits & 0x08) ? fgColor : bgColor;
-        dst[4] = (bits & 0x10) ? fgColor : bgColor;
-        dst[5] = (bits & 0x20) ? fgColor : bgColor;
-        dst[6] = (bits & 0x40) ? fgColor : bgColor;
-        dst[7] = (bits & 0x80) ? fgColor : bgColor;
-    }
-}
 
 static void TileImageRGBA8_fromABGR(const uint32_t* __restrict__ src,
                                      u8* __restrict__ dest,
@@ -308,6 +280,65 @@ void Wii_GxRestoreDisplayState() {
     GX_InvalidateTexAll();
 }
 
+// Program the copy from the EFB to the XFB for the current mode.
+static void ApplyDisplayCopy() {
+    GX_SetViewport(0, 0, rmode->fbWidth, rmode->efbHeight, 0, 1);
+    GX_SetScissor(0, 0, rmode->fbWidth, rmode->efbHeight);
+    f32 yscale = GX_GetYScaleFactor(rmode->efbHeight, rmode->xfbHeight);
+    GX_SetDispCopyYScale(yscale);
+    GX_SetDispCopySrc(0, 0, rmode->fbWidth, rmode->efbHeight);
+    GX_SetDispCopyDst(rmode->fbWidth, rmode->xfbHeight);
+    GX_SetCopyFilter(rmode->aa, rmode->sample_pattern, GX_TRUE, rmode->vfilter);
+    GX_SetFieldMode(rmode->field_rendering,
+        ((rmode->viHeight == 2 * rmode->xfbHeight) ? GX_ENABLE : GX_DISABLE));
+}
+
+// 240 progressive lines in the TV standard the Wii is set to: every line is drawn on every
+// field, so nothing flickers and each DS line lands on its own CRT line at the Auto size.
+static void Build240Mode() {
+    const u32 fmt = s_prefMode->viTVMode >> 2;
+    if (fmt == VI_PAL) {
+        s_mode240 = TVPal264Ds;
+        s_mode240.efbHeight = s_mode240.xfbHeight = 240;
+        s_mode240.viHeight  = 480;
+        s_mode240.viYOrigin = (VI_MAX_HEIGHT_PAL - 480) / 4;
+    } else {
+        s_mode240 = TVNtsc240Ds;
+        if (fmt == VI_EURGB60 || fmt == VI_MPAL)
+            s_mode240.viTVMode = VI_TVMODE(fmt, VI_NON_INTERLACE);
+    }
+    // Keep the picture width and position the Wii is already set up for.
+    s_mode240.viWidth   = s_prefMode->viWidth;
+    s_mode240.viXOrigin = s_prefMode->viXOrigin;
+}
+
+// Switch between the Wii's own mode and 240p. Runs on the display thread with GX held,
+// between frames, so nothing is drawing while the VI changes.
+static void ApplyVideoMode(bool want240) {
+    if (want240 == s_is240p) return;
+    GX_DrawDone();
+    if (want240) Build240Mode();
+    rmode = want240 ? &s_mode240 : s_prefMode;
+
+    VIDEO_SetBlack(TRUE);
+    VIDEO_Configure(rmode);
+    // The framebuffers were sized for the larger mode; clear all of it so no old lines show.
+    VIDEO_ClearFrameBuffer(s_prefMode, wiiVid.xfbList[0], 0x00800080);
+    VIDEO_ClearFrameBuffer(s_prefMode, wiiVid.xfbList[1], 0x00800080);
+    VIDEO_SetNextFramebuffer(wiiVid.xfbList[wiiVid.currentXfb]);
+    VIDEO_Flush();
+    VIDEO_WaitVSync();
+    // Let the TV lock onto the new timing before showing a picture.
+    VIDEO_WaitVSync();
+    VIDEO_SetBlack(FALSE);
+    VIDEO_Flush();
+
+    ApplyDisplayCopy();
+    s_is240p = want240;
+}
+
+bool Wii_Is240p() { return s_is240p; }
+
 void Wii_VideoInit() {
     s_displayThread = KThreadGetSelf();
     VIDEO_Init();
@@ -315,7 +346,7 @@ void Wii_VideoInit() {
     PAD_Init();
 
     rmode = VIDEO_GetPreferredMode(nullptr);
-
+    s_prefMode = rmode;
     wiiVid.xfbList[0] = MEM_K0_TO_K1(SYS_AllocateFramebuffer(rmode));
     wiiVid.xfbList[1] = MEM_K0_TO_K1(SYS_AllocateFramebuffer(rmode));
     wiiVid.currentXfb = 0;
@@ -336,21 +367,15 @@ void Wii_VideoInit() {
     GXColor background = { 0x18, 0x18, 0x18, 0xFF };
     GX_SetCopyClear(background, GX_MAX_Z24);
 
-    GX_SetViewport(0, 0, rmode->fbWidth, rmode->efbHeight, 0, 1);
-    f32 yscale = GX_GetYScaleFactor(rmode->efbHeight, rmode->xfbHeight);
-    GX_SetDispCopyYScale(yscale);
-    GX_SetDispCopySrc(0, 0, rmode->fbWidth, rmode->efbHeight);
-    GX_SetDispCopyDst(rmode->fbWidth, rmode->xfbHeight);
-    GX_SetCopyFilter(rmode->aa, rmode->sample_pattern, GX_TRUE, rmode->vfilter);
-    GX_SetFieldMode(rmode->field_rendering,
-        ((rmode->viHeight == 2 * rmode->xfbHeight) ? GX_ENABLE : GX_DISABLE));
+    ApplyDisplayCopy();
 
     GX_SetPixelFmt(GX_PF_RGB8_Z24, GX_ZC_LINEAR);
     GX_SetCullMode(GX_CULL_NONE);
     GX_SetClipMode(GX_CLIP_ENABLE);
     GX_SetZMode(GX_FALSE, GX_ALWAYS, GX_FALSE);
 
-    guOrtho(perspective, 0, rmode->efbHeight, 0, rmode->fbWidth, 0, 300);
+    // Draw in a 640x480 space on every TV mode; the viewport maps it onto the EFB's lines.
+    guOrtho(perspective, 0, VIRTUAL_HEIGHT, 0, VIRTUAL_WIDTH, 0, 300);
     GX_LoadProjectionMtx(perspective, GX_ORTHOGRAPHIC);
 
     guMtxIdentity(modelView);
@@ -392,128 +417,300 @@ void Wii_VideoInit() {
 
     wiiVid.lastGbaMode = false;
 
-    Wii_DebugOverlayInit();
+    Wii_MenuInit();
 }
 
-void Wii_DebugOverlayInit() {
-    const size_t bufSize = DEBUG_OVERLAY_WIDTH * DEBUG_OVERLAY_HEIGHT * 4;
-    wiiDbg.texData = (u8*)hw_mem2_align(bufSize, 32);
-    if (!wiiDbg.texData) wiiDbg.texData = (u8*)memalign(32, bufSize);
-    if (!wiiDbg.texData) Noods_FatalOom("wiiDbg_texData", bufSize);
+// ---------------------------------------------------------------------------
+// Menu text layer
+//
+// The menus are a grid of MENU_COLS x MENU_ROWS cells, each 8x12 texels, kept in
+// one RGB5A3 texture and drawn at twice its size in the middle of the 640x480
+// space, inside a CRT's safe area. At twice the size every texel covers two lines
+// in 480i, one on each field, so the thin parts of letters don't flicker; in 240p
+// every texel is exactly one line. Letters get a dark shadow down and to the right
+// so they hold up over a blurry composite picture.
+// ---------------------------------------------------------------------------
+#define MENU_TEX_W (MENU_COLS * MENU_CELL_W)
+#define MENU_TEX_H (MENU_ROWS * MENU_CELL_H)
 
-    memset(wiiDbg.texData,   0, bufSize);
-    memset(overlayStaging,   0, sizeof(overlayStaging));
-    memset(overlayRowDirty,  0, sizeof(overlayRowDirty));
-    memset(overlayLastText,  0, sizeof(overlayLastText));
-    DCFlushRange(wiiDbg.texData, bufSize);
-
-    GX_InitTexObj(&wiiDbg.texObj,
-                  wiiDbg.texData,
-                  DEBUG_OVERLAY_WIDTH, DEBUG_OVERLAY_HEIGHT,
-                  GX_TF_RGBA8, GX_CLAMP, GX_CLAMP, GX_FALSE);
-    GX_InitTexObjFilterMode(&wiiDbg.texObj, GX_NEAR, GX_NEAR);
-
-    wiiDbg.enabled = true;
+static constexpr u16 MenuOpaque(u8 r, u8 g, u8 b) {
+    return (u16)(0x8000 | ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3));
+}
+static constexpr u16 MenuSeeThrough(u8 a3, u8 r, u8 g, u8 b) {
+    return (u16)((a3 << 12) | ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4));
 }
 
-void Wii_DebugOverlaySetEnabled(bool enabled) {
-    wiiDbg.enabled = enabled;
+static constexpr u16 kMenuNone    = 0x0000;
+static constexpr u16 kMenuPanel   = MenuSeeThrough(6, 0x10, 0x1C, 0x40);
+static constexpr u16 kMenuTitleBg = MenuOpaque(0x28, 0x48, 0x90);
+static constexpr u16 kMenuSelBg   = MenuOpaque(0xF8, 0xD0, 0x30);
+static constexpr u16 kMenuText    = MenuOpaque(0xF0, 0xF0, 0xF0);
+static constexpr u16 kMenuValue   = MenuOpaque(0x78, 0xE0, 0xFF);
+static constexpr u16 kMenuYellow  = MenuOpaque(0xF8, 0xD0, 0x30);
+static constexpr u16 kMenuHint    = MenuOpaque(0xA8, 0xBC, 0xE0);
+static constexpr u16 kMenuDim     = MenuOpaque(0x78, 0x84, 0xA0);
+static constexpr u16 kMenuDark    = MenuOpaque(0x10, 0x1C, 0x40);
+static constexpr u16 kMenuShadow  = MenuOpaque(0x00, 0x00, 0x00);
+
+static u8*      s_menuTex     = nullptr;
+static GXTexObj s_menuTexObj;
+static bool     s_menuEnabled = false;
+static bool     s_menuHud     = false;
+static char     s_menuChars[MENU_ROWS][MENU_COLS];
+static u16      s_menuFg[MENU_ROWS][MENU_COLS];
+static u16      s_menuBg[MENU_ROWS][MENU_COLS];
+static bool     s_menuDirty[MENU_ROWS];
+
+void Wii_MenuInit() {
+    const size_t bytes = MENU_TEX_W * MENU_TEX_H * 2;
+    s_menuTex = (u8*)hw_mem2_align(bytes, 32);
+    if (!s_menuTex) s_menuTex = (u8*)memalign(32, bytes);
+    if (!s_menuTex) Noods_FatalOom("wii_menu_tex", bytes);
+    memset(s_menuTex, 0, bytes);
+    DCFlushRange(s_menuTex, bytes);
+    memset(s_menuChars, ' ', sizeof(s_menuChars));
+    memset(s_menuFg, 0, sizeof(s_menuFg));
+    memset(s_menuBg, 0, sizeof(s_menuBg));
+    memset(s_menuDirty, 0, sizeof(s_menuDirty));
+    GX_InitTexObj(&s_menuTexObj, s_menuTex, MENU_TEX_W, MENU_TEX_H,
+                  GX_TF_RGB5A3, GX_CLAMP, GX_CLAMP, GX_FALSE);
+    GX_InitTexObjFilterMode(&s_menuTexObj, GX_NEAR, GX_NEAR);
+    s_menuEnabled = true;
 }
 
-bool Wii_DebugOverlayHasDirty() {
-    if (!wiiDbg.enabled) return false;
-    for (int row = 0; row < OVERLAY_ROWS; row++) {
-        if (overlayRowDirty[row]) return true;
+void Wii_MenuSetEnabled(bool enabled, bool hud) {
+    s_menuEnabled = enabled;
+    s_menuHud     = hud;
+}
+
+// Replace one row; only rows that really changed are redrawn into the texture.
+static void MenuSetRow(int row, const char* chars, const u16* fg, const u16* bg) {
+    if (row < 0 || row >= MENU_ROWS) return;
+    if (memcmp(s_menuChars[row], chars, MENU_COLS) == 0 &&
+        memcmp(s_menuFg[row], fg, sizeof(s_menuFg[row])) == 0 &&
+        memcmp(s_menuBg[row], bg, sizeof(s_menuBg[row])) == 0)
+        return;
+    memcpy(s_menuChars[row], chars, MENU_COLS);
+    memcpy(s_menuFg[row], fg, sizeof(s_menuFg[row]));
+    memcpy(s_menuBg[row], bg, sizeof(s_menuBg[row]));
+    s_menuDirty[row] = true;
+}
+
+static void MenuPut(char* chars, u16* fg, int col, const char* text, u16 color, int maxCol) {
+    for (; *text && col < maxCol; ++text, ++col) {
+        if (col < 0) continue;
+        chars[col] = *text;
+        fg[col]    = color;
     }
-    return false;
 }
 
-void Wii_DebugOverlayPrint(int line, const char* fmt, ...) {
-    if (!wiiDbg.enabled || line < 0 || line >= OVERLAY_ROWS) return;
+static u16 MenuStyleColor(int style) {
+    switch (style) {
+        case MENU_HEADER: return kMenuYellow;
+        case MENU_NOTICE: return kMenuYellow;
+        case MENU_HINT:   return kMenuHint;
+        case MENU_DIM:    return kMenuDim;
+        case MENU_VALUE:  return kMenuValue;
+        default:          return kMenuText;
+    }
+}
 
-    char buf[OVERLAY_COLS + 1];
+void Wii_MenuText(int row, int style, const char* fmt, ...) {
+    char text[MENU_COLS * 2];
     va_list args;
     va_start(args, fmt);
-    vsnprintf(buf, sizeof(buf), fmt, args);
+    vsnprintf(text, sizeof(text), fmt, args);
     va_end(args);
 
-    int len = (int)strlen(buf);
-    while (len < OVERLAY_COLS) buf[len++] = ' ';
-    buf[OVERLAY_COLS] = '\0';
-
-    if (memcmp(buf, overlayLastText[line], OVERLAY_COLS) == 0)
-        return;
-    memcpy(overlayLastText[line], buf, OVERLAY_COLS + 1);
-
-    const uint32_t fg = 0xFFFFFFFF;
-    const uint32_t bg = 0xC0000000;
-
-    for (int col = 0; col < OVERLAY_COLS; col++)
-        DrawCharToStaging(col, line, buf[col], fg, bg);
-
-    overlayRowDirty[line] = true;
+    char chars[MENU_COLS];
+    u16  fg[MENU_COLS], bg[MENU_COLS];
+    memset(chars, ' ', sizeof(chars));
+    for (int i = 0; i < MENU_COLS; i++) { fg[i] = kMenuText; bg[i] = kMenuPanel; }
+    MenuPut(chars, fg, 1, text, MenuStyleColor(style), MENU_COLS - 1);
+    MenuSetRow(row, chars, fg, bg);
 }
 
-static void Wii_DebugOverlayFlush() {
-    if (!wiiDbg.enabled || !wiiDbg.texData) return;
+void Wii_MenuTitle(int row, const char* left, const char* right) {
+    char chars[MENU_COLS];
+    u16  fg[MENU_COLS], bg[MENU_COLS];
+    memset(chars, ' ', sizeof(chars));
+    for (int i = 0; i < MENU_COLS; i++) { fg[i] = kMenuText; bg[i] = kMenuTitleBg; }
+    const int rlen = right ? (int)strlen(right) : 0;
+    MenuPut(chars, fg, 1, left ? left : "", kMenuText, MENU_COLS - 2 - (rlen ? rlen + 1 : 0));
+    if (rlen) MenuPut(chars, fg, MENU_COLS - 1 - rlen, right, kMenuYellow, MENU_COLS - 1);
+    MenuSetRow(row, chars, fg, bg);
+}
 
-    bool anyDirty = false;
-    for (int row = 0; row < OVERLAY_ROWS; row++) {
-        if (!overlayRowDirty[row]) continue;
-        anyDirty = true;
+// One line of a list: the label on the left, its value against the right edge.
+// The selected line is a yellow bar with dark letters and arrows round the value.
+void Wii_MenuItem(int row, bool selected, bool dim, const char* label, const char* value) {
+    char chars[MENU_COLS];
+    u16  fg[MENU_COLS], bg[MENU_COLS];
+    memset(chars, ' ', sizeof(chars));
+    const u16 back  = selected ? kMenuSelBg : kMenuPanel;
+    const u16 lcol  = selected ? kMenuDark  : (dim ? kMenuDim : kMenuText);
+    const u16 vcol  = selected ? kMenuDark  : (dim ? kMenuDim : kMenuValue);
+    for (int i = 0; i < MENU_COLS; i++) { fg[i] = lcol; bg[i] = back; }
 
-        int py0 = row * FONT_CHAR_H;
-        int py1 = py0 + FONT_CHAR_H;
+    char shown[MENU_COLS + 1];
+    if (value && *value) {
+        if (selected) snprintf(shown, sizeof(shown), "<%s>", value);
+        else          snprintf(shown, sizeof(shown), " %s ", value);
+    } else {
+        shown[0] = '\0';
+    }
+    const int vlen  = (int)strlen(shown);
+    const int vcol0 = MENU_COLS - 1 - vlen;
+    MenuPut(chars, fg, 1, label ? label : "", lcol, vlen ? vcol0 - 1 : MENU_COLS - 1);
+    if (vlen) MenuPut(chars, fg, vcol0, shown, vcol, MENU_COLS - 1);
+    MenuSetRow(row, chars, fg, bg);
+}
 
-        int tileRow0 = py0 >> 2;
-        int tileRow1 = (py1 + 3) >> 2;
+// A row of tabs on the title colour; the open tab is a yellow block with dark letters.
+void Wii_MenuTabs(int row, const char* const* names, int count, int active) {
+    char chars[MENU_COLS];
+    u16  fg[MENU_COLS], bg[MENU_COLS];
+    memset(chars, ' ', sizeof(chars));
+    for (int i = 0; i < MENU_COLS; i++) { fg[i] = kMenuHint; bg[i] = kMenuTitleBg; }
+    int col = 1;
+    for (int t = 0; t < count && col < MENU_COLS; t++) {
+        const int w = (int)strlen(names[t]) + 2;
+        const bool on = (t == active);
+        for (int k = 0; k < w && col + k < MENU_COLS; k++) {
+            bg[col + k] = on ? kMenuSelBg : kMenuTitleBg;
+            fg[col + k] = on ? kMenuDark  : kMenuHint;
+        }
+        MenuPut(chars, fg, col + 1, names[t], on ? kMenuDark : kMenuHint, MENU_COLS);
+        col += w;
+    }
+    MenuSetRow(row, chars, fg, bg);
+}
 
-        for (int ty = tileRow0; ty < tileRow1; ty++) {
-            for (int tx = 0; tx < (DEBUG_OVERLAY_WIDTH >> 2); tx++) {
-                u8* tile = wiiDbg.texData + ((ty * (DEBUG_OVERLAY_WIDTH >> 2) + tx) << 6);
-                u8* ar   = tile;
-                u8* gb   = tile + 32;
+// The in-game line: no panel, just a dark strip behind the words themselves.
+void Wii_MenuHud(const char* fmt, ...) {
+    char text[MENU_COLS * 2];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(text, sizeof(text), fmt, args);
+    va_end(args);
 
-                for (int tpy = 0; tpy < 4; tpy++) {
-                    int srcY = ty * 4 + tpy;
-                    if (srcY >= DEBUG_OVERLAY_HEIGHT) break;
-                    const uint32_t* srcRow = overlayStaging
-                        + srcY * DEBUG_OVERLAY_WIDTH + tx * 4;
+    char chars[MENU_COLS];
+    u16  fg[MENU_COLS], bg[MENU_COLS];
+    memset(chars, ' ', sizeof(chars));
+    for (int i = 0; i < MENU_COLS; i++) { fg[i] = kMenuText; bg[i] = kMenuNone; }
+    MenuPut(chars, fg, 1, text, kMenuText, MENU_COLS - 1);
+    int first = -1, last = -1;
+    for (int i = 0; i < MENU_COLS; i++)
+        if (chars[i] != ' ') { if (first < 0) first = i; last = i; }
+    if (first >= 0) {
+        for (int i = first - 1; i <= last + 1; i++)
+            if (i >= 0 && i < MENU_COLS) bg[i] = kMenuPanel;
+    }
+    MenuSetRow(0, chars, fg, bg);
+    for (int r = 1; r < MENU_ROWS; r++) {
+        char blank[MENU_COLS];
+        u16  none[MENU_COLS];
+        memset(blank, ' ', sizeof(blank));
+        for (int i = 0; i < MENU_COLS; i++) none[i] = kMenuNone;
+        MenuSetRow(r, blank, none, none);
+    }
+}
 
-                    for (int tpx = 0; tpx < 4; tpx++) {
-                        uint32_t p = srcRow[tpx];
-                        u8 a = (u8)((p >> 24) & 0xFF);
-                        u8 r = (u8)((p >> 16) & 0xFF);
-                        u8 g = (u8)((p >>  8) & 0xFF);
-                        u8 b = (u8)( p        & 0xFF);
+static inline void MenuTexel(int x, int y, u16 color) {
+    u16* tex = (u16*)s_menuTex;
+    const int tile = (y >> 2) * (MENU_TEX_W >> 2) + (x >> 2);
+    tex[(tile << 4) + ((y & 3) << 2) + (x & 3)] = color;
+}
 
-                        int idx         = (tpy << 2) + tpx;
-                        ar[idx * 2 + 0] = a;
-                        ar[idx * 2 + 1] = r;
-                        gb[idx * 2 + 0] = g;
-                        gb[idx * 2 + 1] = b;
-                    }
+static bool MenuFlush() {
+    if (!s_menuTex) return false;
+    bool any = false;
+    for (int row = 0; row < MENU_ROWS; row++) {
+        if (!s_menuDirty[row]) continue;
+        s_menuDirty[row] = false;
+        any = true;
+        for (int col = 0; col < MENU_COLS; col++) {
+            char c = s_menuChars[row][col];
+            if (c < 0x20 || c > 0x7E) c = '?';
+            const u8* glyph = debugFont[c - 0x20];
+            const u16 fg = s_menuFg[row][col];
+            const u16 bg = s_menuBg[row][col];
+            // Shadows only where they help: light letters on the panel or in the HUD.
+            const bool shadow = (bg != kMenuSelBg);
+            for (int py = 0; py < MENU_CELL_H; py++) {
+                const int gy = py - 2;                     // the 8-line glyph sits 2 lines down
+                const u8 bits   = (gy >= 0 && gy < 8) ? glyph[gy] : 0;
+                const u8 above  = (gy >= 1 && gy < 9) ? glyph[gy - 1] : 0;
+                for (int px = 0; px < MENU_CELL_W; px++) {
+                    u16 color = bg;
+                    if ((bits >> px) & 1)                                   color = fg;
+                    else if (shadow && px > 0 && ((above >> (px - 1)) & 1)) color = kMenuShadow;
+                    MenuTexel(col * MENU_CELL_W + px, row * MENU_CELL_H + py, color);
                 }
             }
         }
-
-        int byteOffset = tileRow0 * (DEBUG_OVERLAY_WIDTH >> 2) * 64;
-        int byteCount  = (tileRow1 - tileRow0) * (DEBUG_OVERLAY_WIDTH >> 2) * 64;
-        DCFlushRange(wiiDbg.texData + byteOffset, byteCount);
-
-        overlayRowDirty[row] = false;
+        const int bytesPerTileRow = (MENU_TEX_W >> 2) * 32;
+        const int tileRow0 = (row * MENU_CELL_H) >> 2;
+        DCFlushRange(s_menuTex + tileRow0 * bytesPerTileRow, (MENU_CELL_H >> 2) * bytesPerTileRow);
     }
+    if (any) {
+        // Flip an unseen bit in the first texel so texture caches that sample the start
+        // of a texture notice the change.
+        static u8 s_gen = 0;
+        u16* first = (u16*)s_menuTex;
+        *first = (u16)((*first & ~1u) | (++s_gen & 1u));
+        DCFlushRange(s_menuTex, 32);
+    }
+    return any;
+}
 
-    if (anyDirty) {
-        static u8 s_overlayTexGen = 0;
-        wiiDbg.texData[0] = (u8)(0xC0u | (++s_overlayTexGen & 1u));
-        DCFlushRange(wiiDbg.texData, 32);
+static void DrawMenuQuad(f32 x1, f32 y1, f32 x2, f32 y2, f32 t2) {
+    GX_LoadTexObj(&s_menuTexObj, GX_TEXMAP0);
+    GX_SetNumChans(1);
+    GX_SetChanCtrl(GX_COLOR0A0,
+                   GX_DISABLE, GX_SRC_REG, GX_SRC_VTX,
+                   GX_LIGHTNULL, GX_DF_NONE, GX_AF_NONE);
+    GX_SetNumTexGens(1);
+    GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
+    GX_SetNumTevStages(1);
+    GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
+    GX_SetTevOp(GX_TEVSTAGE0, GX_REPLACE);
+    GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+    GX_Begin(GX_QUADS, GX_VTXFMT0, 4);
+        GX_Position3f32(x1, y1, 0.0f); GX_Color4u8(0xFF,0xFF,0xFF,0xFF); GX_TexCoord2f32(0.0f, 0.0f);
+        GX_Position3f32(x2, y1, 0.0f); GX_Color4u8(0xFF,0xFF,0xFF,0xFF); GX_TexCoord2f32(1.0f, 0.0f);
+        GX_Position3f32(x2, y2, 0.0f); GX_Color4u8(0xFF,0xFF,0xFF,0xFF); GX_TexCoord2f32(1.0f, t2);
+        GX_Position3f32(x1, y2, 0.0f); GX_Color4u8(0xFF,0xFF,0xFF,0xFF); GX_TexCoord2f32(0.0f, t2);
+    GX_End();
+}
+
+static void DrawMenu() {
+    if (!s_menuEnabled || !s_menuTex) return;
+    const f32 w = (f32)(MENU_TEX_W * MENU_SCALE);
+    const f32 h = (f32)(MENU_TEX_H * MENU_SCALE);
+    const f32 x1 = (VIRTUAL_WIDTH - w) * 0.5f;
+    if (s_menuHud) {
+        // Just the first row, near the top of the safe area.
+        const f32 y1 = 28.0f;
+        DrawMenuQuad(x1, y1, x1 + w, y1 + MENU_CELL_H * MENU_SCALE, 1.0f / MENU_ROWS);
+    } else {
+        const f32 y1 = (VIRTUAL_HEIGHT - h) * 0.5f;
+        DrawMenuQuad(x1, y1, x1 + w, y1 + h, 1.0f);
     }
 }
 
+// Texture corners for the quad's top-left, top-right, bottom-right and bottom-left,
+// for each rotation (0 none, 1 a quarter turn clockwise, 2 half a turn, 3 a quarter turn back).
+static const f32 kRotTex[4][4][2] = {
+    { {0,0}, {1,0}, {1,1}, {0,1} },
+    { {0,1}, {0,0}, {1,0}, {1,1} },
+    { {1,1}, {0,1}, {0,0}, {1,0} },
+    { {1,0}, {1,1}, {0,1}, {0,0} },
+};
+
 static void DrawScreenQuad(GXTexObj* texObj,
                             f32 x1, f32 y1, f32 x2, f32 y2,
-                            bool isOverlay) {
+                            bool isOverlay, int rotation = 0) {
     GX_LoadTexObj(texObj, GX_TEXMAP0);
 
     GX_SetNumChans(1);
@@ -532,18 +729,62 @@ static void DrawScreenQuad(GXTexObj* texObj,
         GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
     }
 
+    const f32 (*t)[2] = kRotTex[rotation & 3];
     GX_Begin(GX_QUADS, GX_VTXFMT0, 4);
-        GX_Position3f32(x1, y1, 0.0f); GX_Color4u8(0xFF,0xFF,0xFF,0xFF); GX_TexCoord2f32(0.0f, 0.0f);
-        GX_Position3f32(x2, y1, 0.0f); GX_Color4u8(0xFF,0xFF,0xFF,0xFF); GX_TexCoord2f32(1.0f, 0.0f);
-        GX_Position3f32(x2, y2, 0.0f); GX_Color4u8(0xFF,0xFF,0xFF,0xFF); GX_TexCoord2f32(1.0f, 1.0f);
-        GX_Position3f32(x1, y2, 0.0f); GX_Color4u8(0xFF,0xFF,0xFF,0xFF); GX_TexCoord2f32(0.0f, 1.0f);
+        GX_Position3f32(x1, y1, 0.0f); GX_Color4u8(0xFF,0xFF,0xFF,0xFF); GX_TexCoord2f32(t[0][0], t[0][1]);
+        GX_Position3f32(x2, y1, 0.0f); GX_Color4u8(0xFF,0xFF,0xFF,0xFF); GX_TexCoord2f32(t[1][0], t[1][1]);
+        GX_Position3f32(x2, y2, 0.0f); GX_Color4u8(0xFF,0xFF,0xFF,0xFF); GX_TexCoord2f32(t[2][0], t[2][1]);
+        GX_Position3f32(x1, y2, 0.0f); GX_Color4u8(0xFF,0xFF,0xFF,0xFF); GX_TexCoord2f32(t[3][0], t[3][1]);
+    GX_End();
+}
+
+// A flat colour rectangle (used for the frame round a screen in a corner).
+static void DrawColorQuad(f32 x1, f32 y1, f32 x2, f32 y2, u8 r, u8 g, u8 b, u8 a) {
+    GX_SetNumChans(1);
+    GX_SetChanCtrl(GX_COLOR0A0,
+                   GX_DISABLE, GX_SRC_REG, GX_SRC_VTX,
+                   GX_LIGHTNULL, GX_DF_NONE, GX_AF_NONE);
+    GX_SetNumTexGens(0);
+    GX_SetNumTevStages(1);
+    GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+    GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+    if (a == 0xFF) GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+    else           GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+    GX_Begin(GX_QUADS, GX_VTXFMT0, 4);
+        GX_Position3f32(x1, y1, 0.0f); GX_Color4u8(r,g,b,a); GX_TexCoord2f32(0.0f, 0.0f);
+        GX_Position3f32(x2, y1, 0.0f); GX_Color4u8(r,g,b,a); GX_TexCoord2f32(0.0f, 0.0f);
+        GX_Position3f32(x2, y2, 0.0f); GX_Color4u8(r,g,b,a); GX_TexCoord2f32(0.0f, 0.0f);
+        GX_Position3f32(x1, y2, 0.0f); GX_Color4u8(r,g,b,a); GX_TexCoord2f32(0.0f, 0.0f);
     GX_End();
 }
 
 static struct {
     f32  left, top, right, bottom;
     bool visible;
-} s_lastTouchRect = { 192.0f, 241.0f, 448.0f, 433.0f, true };
+    // Upper screen drawn over the lower one (corner layouts); touches there don't reach it.
+    f32  occLeft, occTop, occRight, occBottom;
+    bool occluded;
+    int  rotation;
+} s_lastTouchRect = { 192.0f, 241.0f, 448.0f, 433.0f, true, 0, 0, 0, 0, false, 0 };
+
+bool Wii_TouchOccluded(float x, float y) {
+    return s_lastTouchRect.occluded &&
+           x >= s_lastTouchRect.occLeft && x <= s_lastTouchRect.occRight &&
+           y >= s_lastTouchRect.occTop  && y <= s_lastTouchRect.occBottom;
+}
+
+// u, v: 0..1 across and down the lower screen as drawn. Out: 0..1 across and down the DS screen.
+void Wii_TouchToDS(float u, float v, float* outS, float* outT) {
+    float s = u, t = v;
+    switch (s_lastTouchRect.rotation & 3) {
+        case 1: s = v;        t = 1.0f - u; break;
+        case 2: s = 1.0f - u; t = 1.0f - v; break;
+        case 3: s = 1.0f - v; t = u;        break;
+        default: break;
+    }
+    *outS = s;
+    *outT = t;
+}
 
 bool Wii_GetTouchScreenRect(float* outLeft, float* outTop,
                             float* outRight, float* outBottom) {
@@ -559,7 +800,20 @@ struct WiiScreenRects {
     bool topVis;
     f32  botX1, botY1, botX2, botY2;
     bool botVis;
+    int  rotation;   // both DS screens turn the same way
+    bool topLast;    // draw the upper screen after the lower one (it sits on top of it)
+    bool frame;      // dark frame under the screen in a corner
+    f32  frX1, frY1, frX2, frY2;
 };
+
+// Safe-area insets for things placed at the edge of the picture: most CRTs hide about 5% of
+// each side, so a screen in a corner stays this far in from the edge of the 640x480 space.
+static const float kSafeX = 32.0f;
+static const float kSafeY = 24.0f;
+
+// Scale for a screen shown alone at "Auto": fills the picture in 480i; in 240p it stays at 2x,
+// so every DS line lands on exactly one TV line.
+static float AutoFullScale(bool lowRes) { return lowRes ? 2.0f : 2.5f; }
 
 static void Wii_ComputeScreenRects(int fbW, int fbH, bool gbaMode, WiiScreenRects* out) {
     static const float kSizeScales[10] = {
@@ -574,13 +828,15 @@ static void Wii_ComputeScreenRects(int fbW, int fbH, bool gbaMode, WiiScreenRect
         2.50f, // 8: 2.50x
         -1.0f  // 9: Off
     };
-    static const int kGapPixels[5] = { 0, 2, 8, 16, 32 };
+    static const int   kGapPixels[5]    = { 0, 2, 8, 16, 32 };
+    static const float kCornerScales[3] = { 0.50f, 0.75f, 1.00f };
 
     int s1     = (Settings::screen1Size  >= 0 && Settings::screen1Size  <= 9) ? Settings::screen1Size  : 0;
     int s2     = (Settings::screen2Size  >= 0 && Settings::screen2Size  <= 9) ? Settings::screen2Size  : 0;
-    int layout = (Settings::screenLayout >= 0 && Settings::screenLayout <= 5) ? Settings::screenLayout : 0;
+    int layout = (Settings::screenLayout >= 0 && Settings::screenLayout <= 7) ? Settings::screenLayout : 0;
     int swap   = (Settings::screenSwap != 0) ? 1 : 0;
     int gap    = kGapPixels[(Settings::wiiScreenGap >= 0 && Settings::wiiScreenGap <= 4) ? Settings::wiiScreenGap : 1];
+    int rot    = Settings::screenRotate & 3;
 
     memset(out, 0, sizeof(*out));
 
@@ -602,6 +858,47 @@ static void Wii_ComputeScreenRects(int fbW, int fbH, bool gbaMode, WiiScreenRect
         return;
     }
 
+    // A screen turned a quarter is 192 wide and 256 tall.
+    const float SW = (rot & 1) ? (float)NDS_SCREEN_HEIGHT : (float)NDS_SCREEN_WIDTH;
+    const float SH = (rot & 1) ? (float)NDS_SCREEN_WIDTH  : (float)NDS_SCREEN_HEIGHT;
+    out->rotation = rot;
+
+    // Corner layouts: one screen as big as it fits, the other small in a corner on top of it.
+    // Swap trades which one is big.
+    if (layout == 6 || layout == 7) {
+        bool bigIsTop = ((layout == 6) != (swap != 0));
+        float big = (float)fbW / SW;
+        if ((float)fbH / SH < big) big = (float)fbH / SH;
+        if (!(rot & 1) && big > AutoFullScale(s_is240p)) big = AutoFullScale(s_is240p);
+        float bw = SW * big, bh = SH * big;
+        f32 bx = ((float)fbW - bw) * 0.5f, by = ((float)fbH - bh) * 0.5f;
+
+        int cs = (Settings::cornerSize >= 0 && Settings::cornerSize <= 2) ? Settings::cornerSize : 1;
+        float sw = SW * kCornerScales[cs], sh = SH * kCornerScales[cs];
+        int cp = Settings::cornerPos & 3;            // 0 BR, 1 BL, 2 TR, 3 TL
+        bool right  = (cp == 0 || cp == 2);
+        bool bottom = (cp == 0 || cp == 1);
+        float left  = (bx > kSafeX) ? bx : kSafeX;
+        float top   = (by > kSafeY) ? by : kSafeY;
+        float rEdge = (bx + bw < (float)fbW - kSafeX) ? bx + bw : (float)fbW - kSafeX;
+        float bEdge = (by + bh < (float)fbH - kSafeY) ? by + bh : (float)fbH - kSafeY;
+        f32 sx = right  ? rEdge - sw : left;
+        f32 sy = bottom ? bEdge - sh : top;
+
+        f32 *bigR   = bigIsTop ? &out->topX1 : &out->botX1;
+        f32 *smallR = bigIsTop ? &out->botX1 : &out->topX1;
+        bigR[0] = bx;   bigR[1] = by;   bigR[2] = bx + bw; bigR[3] = by + bh;
+        smallR[0] = sx; smallR[1] = sy; smallR[2] = sx + sw; smallR[3] = sy + sh;
+        out->topVis  = true;
+        out->botVis  = true;
+        out->topLast = !bigIsTop;
+        // Frame thick enough to cover two lines even in 240p.
+        out->frame = true;
+        out->frX1 = sx - 4.0f;      out->frY1 = sy - 4.0f;
+        out->frX2 = sx + sw + 4.0f; out->frY2 = sy + sh + 4.0f;
+        return;
+    }
+
     bool vis1 = (s1 != 9) && (layout != 5);
     bool vis2 = (s2 != 9) && (layout != 4);
     if (!vis1 && !vis2) {
@@ -618,9 +915,9 @@ static void Wii_ComputeScreenRects(int fbW, int fbH, bool gbaMode, WiiScreenRect
             sOpt    = onlyTop ? s1 : s2;
             if (sOpt == 9) sOpt = 0;
         }
-        float sc = (sOpt == 0) ? 2.50f : kSizeScales[sOpt];
-        float w  = (float)NDS_SCREEN_WIDTH  * sc;
-        float h  = (float)NDS_SCREEN_HEIGHT * sc;
+        float sc = (sOpt == 0) ? AutoFullScale(s_is240p) : kSizeScales[sOpt];
+        float w  = SW * sc;
+        float h  = SH * sc;
         float fit = 1.0f;
         if (w > (float)fbW) fit = (float)fbW / w;
         if (h * fit > (float)fbH) fit = (float)fbH / h;
@@ -641,7 +938,7 @@ static void Wii_ComputeScreenRects(int fbW, int fbH, bool gbaMode, WiiScreenRect
     // Dual-screen modes: compute desired scales for Screen 1 (Top) and Screen 2 (Bottom).
     float auto1 = 1.0f, auto2 = 1.0f;
     if (layout == 1) { // Side-by-Side
-        auto1 = auto2 = ((float)fbW - (float)gap) / (2.0f * (float)NDS_SCREEN_WIDTH);
+        auto1 = auto2 = ((float)fbW - (float)gap) / (2.0f * SW);
     } else if (layout == 2) { // Hybrid (Big Screen 1 on Left, Compact Screen 2 on Right)
         auto1 = 1.75f;
         auto2 = 0.70f;
@@ -653,13 +950,16 @@ static void Wii_ComputeScreenRects(int fbW, int fbH, bool gbaMode, WiiScreenRect
     float sc1 = (s1 == 0) ? auto1 : kSizeScales[s1];
     float sc2 = (s2 == 0) ? auto2 : kSizeScales[s2];
 
-    float w1 = (float)NDS_SCREEN_WIDTH  * sc1;
-    float h1 = (float)NDS_SCREEN_HEIGHT * sc1;
-    float w2 = (float)NDS_SCREEN_WIDTH  * sc2;
-    float h2 = (float)NDS_SCREEN_HEIGHT * sc2;
+    float w1 = SW * sc1;
+    float h1 = SH * sc1;
+    float w2 = SW * sc2;
+    float h2 = SH * sc2;
 
     // Determine slot order: in HybridBot, Screen 2 starts on the left unless swapped.
+    // Turned a quarter clockwise or upside down, the lower screen comes first, the way a
+    // DS held that way would show them.
     bool firstIsTop = (layout == 3) ? (swap != 0) : (swap == 0);
+    if (rot == 1 || rot == 2) firstIsTop = !firstIsTop;
     float wA = firstIsTop ? w1 : w2;
     float hA = firstIsTop ? h1 : h2;
     float wB = firstIsTop ? w2 : w1;
@@ -744,6 +1044,8 @@ void Wii_VideoSetDirectM5(const WiiDirectM5Info* info) {
 
 void Wii_VideoRender(const uint32_t* srcTop, const uint32_t* srcBottom,
                      bool gbaMode, bool uploadTextures) {
+    ApplyVideoMode(Settings::videoMode == 1);
+
     const int scrW = gbaMode ? GBA_SCREEN_WIDTH  : NDS_SCREEN_WIDTH;
     const int scrH = gbaMode ? GBA_SCREEN_HEIGHT : NDS_SCREEN_HEIGHT;
     const size_t bufSize = (size_t)scrW * scrH * 4;
@@ -844,10 +1146,8 @@ void Wii_VideoRender(const uint32_t* srcTop, const uint32_t* srcBottom,
         anyTexUpdated = true;
     }
 
-    if (Wii_DebugOverlayHasDirty()) {
-        Wii_DebugOverlayFlush();
+    if (s_menuEnabled && MenuFlush())
         anyTexUpdated = true;
-    }
 
     if (anyTexUpdated)
         GX_InvalidateTexAll();
@@ -856,19 +1156,27 @@ void Wii_VideoRender(const uint32_t* srcTop, const uint32_t* srcBottom,
     GX_SetScissor(0, 0, rmode->fbWidth, rmode->efbHeight);
 
     WiiScreenRects rects;
-    Wii_ComputeScreenRects((int)rmode->fbWidth, (int)rmode->efbHeight, gbaMode, &rects);
+    Wii_ComputeScreenRects(VIRTUAL_WIDTH, VIRTUAL_HEIGHT, gbaMode, &rects);
 
-    s_lastTouchRect.left    = rects.botX1;
-    s_lastTouchRect.top     = rects.botY1;
-    s_lastTouchRect.right   = rects.botX2;
-    s_lastTouchRect.bottom  = rects.botY2;
-    s_lastTouchRect.visible = (!gbaMode && rects.botVis);
+    s_lastTouchRect.left     = rects.botX1;
+    s_lastTouchRect.top      = rects.botY1;
+    s_lastTouchRect.right    = rects.botX2;
+    s_lastTouchRect.bottom   = rects.botY2;
+    s_lastTouchRect.visible  = (!gbaMode && rects.botVis);
+    s_lastTouchRect.rotation = rects.rotation;
+    s_lastTouchRect.occluded = (!gbaMode && rects.topVis && rects.topLast);
+    if (s_lastTouchRect.occluded) {
+        s_lastTouchRect.occLeft   = rects.frame ? rects.frX1 : rects.topX1;
+        s_lastTouchRect.occTop    = rects.frame ? rects.frY1 : rects.topY1;
+        s_lastTouchRect.occRight  = rects.frame ? rects.frX2 : rects.topX2;
+        s_lastTouchRect.occBottom = rects.frame ? rects.frY2 : rects.topY2;
+    }
 
-    auto drawDirect3DScreen = [&](GXTexObj *overlayTex, f32 x1, f32 y1, f32 x2, f32 y2) {
+    auto drawDirect3DScreen = [&](GXTexObj *overlayTex, f32 x1, f32 y1, f32 x2, f32 y2, int rotation) {
         ++g_gxDirect3DStats[3];
         if (!s_d3dOpaque) {
             if (s_d3dBehindTex) {
-                DrawScreenQuad(&s_d3dBehindTexObj, x1, y1, x2, y2, false);
+                DrawScreenQuad(&s_d3dBehindTexObj, x1, y1, x2, y2, false, rotation);
             } else {
             const u8 br = (u8)(((s_d3dBackdrop & 0x3Fu) * 255u) / 63u);
             const u8 bg = (u8)((((s_d3dBackdrop >> 6) & 0x3Fu) * 255u) / 63u);
@@ -888,12 +1196,12 @@ void Wii_VideoRender(const uint32_t* srcTop, const uint32_t* srcBottom,
             GX_End();
             }
         }
-        DrawScreenQuad(&s_d3dTexObj, x1, y1, x2, y2, !s_d3dOpaque);
+        DrawScreenQuad(&s_d3dTexObj, x1, y1, x2, y2, !s_d3dOpaque, rotation);
         GX_SetAlphaCompare(GX_GREATER, 0, GX_AOP_AND, GX_ALWAYS, 0);
-        DrawScreenQuad(overlayTex, x1, y1, x2, y2, true);
+        DrawScreenQuad(overlayTex, x1, y1, x2, y2, true, rotation);
         GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
     };
-    auto drawDirectM5Screen = [&](GXTexObj *overlayTex, f32 x1, f32 y1, f32 x2, f32 y2) {
+    auto drawDirectM5Screen = [&](GXTexObj *overlayTex, f32 x1, f32 y1, f32 x2, f32 y2, int rotation) {
         ++g_gxDirectM5Stats[3];
         // 1. Solid backdrop quad
         const u8 br = (u8)(((s_dm5.backdropRgb6 & 0x3Fu) * 255u) / 63u);
@@ -986,11 +1294,19 @@ void Wii_VideoRender(const uint32_t* srcTop, const uint32_t* srcBottom,
             GX_LoadTexObj(&s_dm5TexObj[k], GX_TEXMAP0);
             const f32 invW = 1.0f / (f32)L.width;
             const f32 invH = 1.0f / (f32)L.height;
-            const f32 sxScale = (x2 - x1) * (1.0f / 256.0f);
-            const f32 syScale = (y2 - y1) * (1.0f / 192.0f);
+            // A point of the DS screen lands where DrawScreenQuad puts it for this rotation.
+            const f32 w = x2 - x1, h = y2 - y1;
             GX_Begin(GX_TRIANGLEFAN, GX_VTXFMT0, (u16)n);
             for (int i = 0; i < n; i++) {
-                GX_Position3f32(x1 + verts[i].cx * sxScale, y1 + verts[i].cy * syScale, 0.0f);
+                const f32 cx = verts[i].cx, cy = verts[i].cy;
+                f32 px, py;
+                switch (rotation & 3) {
+                    default: px = x1 + cx * (w * (1.0f / 256.0f)); py = y1 + cy * (h * (1.0f / 192.0f)); break;
+                    case 1:  px = x2 - cy * (w * (1.0f / 192.0f)); py = y1 + cx * (h * (1.0f / 256.0f)); break;
+                    case 2:  px = x2 - cx * (w * (1.0f / 256.0f)); py = y2 - cy * (h * (1.0f / 192.0f)); break;
+                    case 3:  px = x1 + cy * (w * (1.0f / 192.0f)); py = y2 - cx * (h * (1.0f / 256.0f)); break;
+                }
+                GX_Position3f32(px, py, 0.0f);
                 GX_Color4u8(0xFF, 0xFF, 0xFF, 0xFF);
                 GX_TexCoord2f32(verts[i].u * invW, verts[i].v * invH);
             }
@@ -998,33 +1314,38 @@ void Wii_VideoRender(const uint32_t* srcTop, const uint32_t* srcBottom,
         }
 
         // 3. Front OBJ RGB5A3 overlay
-        DrawScreenQuad(overlayTex, x1, y1, x2, y2, true);
+        DrawScreenQuad(overlayTex, x1, y1, x2, y2, true, rotation);
         GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
     };
-    if (rects.topVis) {
-        if (useDirect3D && s_d3dScreen == 0)
-            drawDirect3DScreen(&wiiVid.texObjTop, rects.topX1, rects.topY1, rects.topX2, rects.topY2);
-        else if (useDirectM5 && s_dm5.screenIdx == 0)
-            drawDirectM5Screen(&wiiVid.texObjTop, rects.topX1, rects.topY1, rects.topX2, rects.topY2);
-        else
-            DrawScreenQuad(&wiiVid.texObjTop, rects.topX1, rects.topY1, rects.topX2, rects.topY2, false);
-    }
-    if (!gbaMode && rects.botVis) {
-        if (useDirect3D && s_d3dScreen == 1)
-            drawDirect3DScreen(&wiiVid.texObjBottom, rects.botX1, rects.botY1, rects.botX2, rects.botY2);
-        else if (useDirectM5 && s_dm5.screenIdx == 1)
-            drawDirectM5Screen(&wiiVid.texObjBottom, rects.botX1, rects.botY1, rects.botX2, rects.botY2);
-        else
-            DrawScreenQuad(&wiiVid.texObjBottom, rects.botX1, rects.botY1, rects.botX2, rects.botY2, false);
+
+    // The screen that sits on top (the small one in a corner layout) is drawn last, on its frame.
+    for (int pass = 0; pass < 2; pass++) {
+        bool drawTop = (pass == 0) != rects.topLast;
+        if (drawTop && rects.topVis) {
+            if (rects.frame && rects.topLast)
+                DrawColorQuad(rects.frX1, rects.frY1, rects.frX2, rects.frY2, 0x00, 0x00, 0x00, 0xFF);
+            const int rotation = gbaMode ? 0 : rects.rotation;
+            if (useDirect3D && s_d3dScreen == 0)
+                drawDirect3DScreen(&wiiVid.texObjTop, rects.topX1, rects.topY1, rects.topX2, rects.topY2, rotation);
+            else if (useDirectM5 && s_dm5.screenIdx == 0)
+                drawDirectM5Screen(&wiiVid.texObjTop, rects.topX1, rects.topY1, rects.topX2, rects.topY2, rotation);
+            else
+                DrawScreenQuad(&wiiVid.texObjTop, rects.topX1, rects.topY1, rects.topX2, rects.topY2, false, rotation);
+        }
+        if (!drawTop && !gbaMode && rects.botVis) {
+            if (rects.frame && !rects.topLast)
+                DrawColorQuad(rects.frX1, rects.frY1, rects.frX2, rects.frY2, 0x00, 0x00, 0x00, 0xFF);
+            if (useDirect3D && s_d3dScreen == 1)
+                drawDirect3DScreen(&wiiVid.texObjBottom, rects.botX1, rects.botY1, rects.botX2, rects.botY2, rects.rotation);
+            else if (useDirectM5 && s_dm5.screenIdx == 1)
+                drawDirectM5Screen(&wiiVid.texObjBottom, rects.botX1, rects.botY1, rects.botX2, rects.botY2, rects.rotation);
+            else
+                DrawScreenQuad(&wiiVid.texObjBottom, rects.botX1, rects.botY1, rects.botX2, rects.botY2,
+                               false, rects.rotation);
+        }
     }
 
-    if (wiiDbg.enabled && wiiDbg.texData) {
-        DrawScreenQuad(&wiiDbg.texObj,
-                       0.0f, 0.0f,
-                       (f32)DEBUG_OVERLAY_WIDTH,
-                       (f32)DEBUG_OVERLAY_HEIGHT,
-                       true);
-    }
+    DrawMenu();
 
     if (!gbaMode && g_cursorShow) {
         Wii_DrawCursor(g_cursorX, g_cursorY);
@@ -1035,8 +1356,8 @@ void Wii_VideoRender(const uint32_t* srcTop, const uint32_t* srcBottom,
     // with zero texture uploads or cache invalidations.
     static u8 s_vsyncBeat = 0;
     const u8 c  = (++s_vsyncBeat & 1u) ? 0x04 : 0x00;
-    const f32 bx = (f32)(rmode->fbWidth  - 2);
-    const f32 by = (f32)(rmode->efbHeight - 2);
+    const f32 bx = (f32)(VIRTUAL_WIDTH  - 2);
+    const f32 by = (f32)(VIRTUAL_HEIGHT - 2);
     GX_SetNumChans(1);
     GX_SetChanCtrl(GX_COLOR0A0,
                    GX_DISABLE, GX_SRC_REG, GX_SRC_VTX,
@@ -1055,8 +1376,8 @@ void Wii_VideoRender(const uint32_t* srcTop, const uint32_t* srcBottom,
 }
 
 void Wii_DrawCursor(float x, float y) {
-    if (x < 0.0f || x > rmode->fbWidth  ||
-        y < 0.0f || y > rmode->efbHeight) return;
+    if (x < 0.0f || x > VIRTUAL_WIDTH  ||
+        y < 0.0f || y > VIRTUAL_HEIGHT) return;
 
     GX_SetNumChans(1);
     GX_SetChanCtrl(GX_COLOR0A0,
@@ -1068,12 +1389,17 @@ void Wii_DrawCursor(float x, float y) {
     GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
     GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
     
-    const float size = 3.0f;
-    GX_Begin(GX_QUADS, GX_VTXFMT0, 4);
-        GX_Position3f32(x - size, y - size, 0.0f); GX_Color4u8(0x00, 0xFF, 0xFF, 0xE0); GX_TexCoord2f32(0.0f, 0.0f);
-        GX_Position3f32(x + size, y - size, 0.0f); GX_Color4u8(0x00, 0xFF, 0xFF, 0xE0); GX_TexCoord2f32(0.0f, 0.0f);
-        GX_Position3f32(x + size, y + size, 0.0f); GX_Color4u8(0x00, 0xFF, 0xFF, 0xE0); GX_TexCoord2f32(0.0f, 0.0f);
-        GX_Position3f32(x - size, y + size, 0.0f); GX_Color4u8(0x00, 0xFF, 0xFF, 0xE0); GX_TexCoord2f32(0.0f, 0.0f);
+    // Big enough to find on a CRT, with a dark edge so it shows over light and dark games.
+    const float edge = 6.0f, size = 4.0f;
+    GX_Begin(GX_QUADS, GX_VTXFMT0, 8);
+        GX_Position3f32(x - edge, y - edge, 0.0f); GX_Color4u8(0x00, 0x00, 0x00, 0xC0); GX_TexCoord2f32(0.0f, 0.0f);
+        GX_Position3f32(x + edge, y - edge, 0.0f); GX_Color4u8(0x00, 0x00, 0x00, 0xC0); GX_TexCoord2f32(0.0f, 0.0f);
+        GX_Position3f32(x + edge, y + edge, 0.0f); GX_Color4u8(0x00, 0x00, 0x00, 0xC0); GX_TexCoord2f32(0.0f, 0.0f);
+        GX_Position3f32(x - edge, y + edge, 0.0f); GX_Color4u8(0x00, 0x00, 0x00, 0xC0); GX_TexCoord2f32(0.0f, 0.0f);
+        GX_Position3f32(x - size, y - size, 0.0f); GX_Color4u8(0x00, 0xFF, 0xFF, 0xF0); GX_TexCoord2f32(0.0f, 0.0f);
+        GX_Position3f32(x + size, y - size, 0.0f); GX_Color4u8(0x00, 0xFF, 0xFF, 0xF0); GX_TexCoord2f32(0.0f, 0.0f);
+        GX_Position3f32(x + size, y + size, 0.0f); GX_Color4u8(0x00, 0xFF, 0xFF, 0xF0); GX_TexCoord2f32(0.0f, 0.0f);
+        GX_Position3f32(x - size, y + size, 0.0f); GX_Color4u8(0x00, 0xFF, 0xFF, 0xF0); GX_TexCoord2f32(0.0f, 0.0f);
     GX_End();
 }
 
