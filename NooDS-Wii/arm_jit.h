@@ -160,6 +160,11 @@ class Interpreter;
 #ifndef NOODS_JIT_LINK_STATS
 #define NOODS_JIT_LINK_STATS 0 // Instrument s_linkStub / direct-chain / s_dynStub transition counts
 #endif
+// The instructions of a block that did not fit before an event are interpreted straight from
+// the dispatcher, not through the slow path (about 2,700 of them in a Mario Kart race frame).
+#ifndef NOODS_NOFIT_STEP_DIRECT
+#define NOODS_NOFIT_STEP_DIRECT NOODS_NOFIT_CHAIN
+#endif
 // A direct link's trampoline calls one shared copy of its tests. Inline, each trampoline was
 // 15 to 19 instructions in cache lines of its own, a fifth of the generated code a frame touches.
 #ifndef NOODS_LINK_SHARED_CHECK

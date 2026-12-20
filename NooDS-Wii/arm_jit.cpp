@@ -1297,9 +1297,14 @@ int ArmPpcJit::tryBudgetStep(Interpreter *cpu, uint32_t opcode, bool thumb, bool
 #if NOODS_BUDGET_DISPATCH && NOODS_JIT_CODEGEN_KIB > 0
     const bool budgetBlocked = s_codegenBytes >= NOODS_JIT_CODEGEN_KIB * 1024u &&
         s_codegenVi == Wii_VideoRetraceCount();
+    // A miss inside a block that is being stepped up to an event: the slow path would miss
+    // the same lookup and interpret this one instruction (the no-fit test in tryExecuteBlock).
+    const unsigned stepIdx = cpu->arm7 ? 1u : 0u;
+    const bool stepping = NOODS_NOFIT_STEP_DIRECT && lookupMiss && noFitLen[stepIdx] &&
+        (uint32_t)(cpu->registersUsr[15] - (thumb ? 2u : 4u) - noFitStart[stepIdx]) < noFitLen[stepIdx];
 #if NOODS_REJECT_DISPATCH && !NOODS_JIT_ENTRY_ONLY && !NOODS_JIT_POLL_SKIP
     bool rejected = false;
-    if (!budgetBlocked && lookupMiss) {
+    if (!budgetBlocked && lookupMiss && !stepping) {
         const unsigned cpuIdx = cpu->arm7 ? 1u : 0u;
         const uint32_t pc = cpu->registersUsr[15] - (thumb ? 2u : 4u);
         const unsigned bIdx = ((pc >> (thumb ? 1 : 2)) ^ (pc >> 17)) & (BLOCK_TABLE_SIZE - 1);
@@ -1309,10 +1314,9 @@ int ArmPpcJit::tryBudgetStep(Interpreter *cpu, uint32_t opcode, bool thumb, bool
         // block hit must still reach tail-hash validation through the old path.
         rejected = s_candPc[ci][bIdx] == pc && s_candHits[ci][bIdx] == 0xFFu;
     }
-    if (!budgetBlocked && !rejected) return 0;
+    if (!budgetBlocked && !rejected && !stepping) return 0;
 #else
-    (void)lookupMiss;
-    if (!budgetBlocked) return 0;
+    if (!budgetBlocked && !stepping) return 0;
 #endif
     Core *core = cpu->core;
     if (core->gbaMode || core->dsiMode || !cpu->pcData) return 0;
