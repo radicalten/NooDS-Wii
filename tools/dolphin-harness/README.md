@@ -40,3 +40,13 @@ SOLO_TEXT, JIT_HOT_VISITS: no gain.
 
 Profile notes (PROFILE=1 / CMD_PROFILE=1): GPU3D command processing is ~2.7 ms/frame (about 20k commands, ~1100
 scheduler calls), ARM9-only JIT time ~5.6 ms/frame, SPU mixing ~0.6 ms/frame. GPU3D_IDLE_DELAY changes did not help.
+
+## Race-window summary (f1400-2150, the window NOTES.md uses; harness reproduces the HW baseline: 17.15 vs 17.16 ms)
+| build | core ms/f | wall(VI) ms/f | speed with FPS limiter on |
+|---|---|---|---|
+| baseline | 17.15 | 17.31 | 93.9% |
+| this branch | 15.88 | 16.04 | 96.9% (99.5% from f1500) |
+
+Remaining slow stretch: f1150-1500 (race load) runs ~19.7 ms/frame. The ARM9 is ~100% busy in the game's LZ77
+decompressor (RAM->RAM, SWPB writes; native SWP path already used), i.e. JIT code quality, not a scheduler or
+GPU issue. JIT_CODEGEN_KIB (256/1024) and JIT_PIN_GPRS=6 do not change it. From f1500 on the race runs at 12-15 ms/frame.
