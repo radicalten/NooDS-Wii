@@ -596,6 +596,11 @@ static void ResampleContinuous(const uint32_t *pts, int nIntervals, int16_t *dst
 }
 
 volatile bool g_wiiAudioHardwareActive = false;
+// Slices played from a short ring (stretched, slight pitch drop) vs. flat holds.
+static volatile uint32_t g_audStretchSlices = 0, g_audHoldSlices = 0;
+#ifndef NOODS_AUDIO_STRETCH_MIN
+#define NOODS_AUDIO_STRETCH_MIN 256 // fewest SPU samples worth stretching over one slice (0 = off)
+#endif
 
 static void AudioDmaCallback(void)
 {
@@ -646,6 +651,19 @@ static sptr AudioThreadMain(void * /*arg*/)
                                                         WIIAUD_MAX_SPU_FRAMES - WIIAUD_NDS_FRAMES, nullptr, 1);
                         pulled += extra;
                     }
+                } else if (s_audioPrimed && NOODS_AUDIO_STRETCH_MIN > 0) {
+                    // Emulator is running below real time: instead of a flat hold slice (a dropout every
+                    // grain, heard as buzzing), spread whatever the ring holds across this slice. The
+                    // game plays slower, so its audio plays slower with it (pitch follows speed).
+                    pulled = c->spu.drainSamples(&s_spuStaging[1], WIIAUD_NDS_FRAMES, &rem, NOODS_AUDIO_STRETCH_MIN);
+                    // Samples arrive in per-frame batches; if this slice woke just before the next batch,
+                    // wait briefly while a queued slice still covers the output (about 21 ms of slack).
+                    for (int w = 0; pulled == 0 && w < 12 && (uint32_t)(s_dmaWr - s_dmaRd) >= 1; w++) {
+                        KThreadSleepUs(1000);
+                        pulled = c->spu.drainSamples(&s_spuStaging[1], WIIAUD_NDS_FRAMES, &rem,
+                                                     NOODS_AUDIO_STRETCH_MIN);
+                    }
+                    if (pulled > 0) g_audStretchSlices = g_audStretchSlices + 1;
                 }
             }
             PPCCompilerBarrier();
@@ -659,6 +677,7 @@ static sptr AudioThreadMain(void * /*arg*/)
             ResampleContinuous(s_spuStaging, pulled, dst, WIIAUD_FRAMES_PER_BUF, mono);
             s_prevSample = s_spuStaging[pulled];
         } else if (activeGameAudio) {
+            g_audHoldSlices = g_audHoldSlices + 1;
             // Sub-60 FPS hold: hold the last output sample flat (0 Hz DC, zero step click
             // entering AND exiting the hold slice) while the next 699-sample grain finishes.
             int16_t holdL = (int16_t)(s_prevSample & 0xFFFF);
@@ -1016,6 +1035,8 @@ struct NoodsTestHarness {
                         Settings::threaded3D = (int)strtoul(line.c_str() + 12, nullptr, 10);
                     } else if (line.rfind("HID4_SET=", 0) == 0) {
                         setHid4Bits((uint32_t)strtoul(line.c_str() + 9, nullptr, 16));
+                    } else if (line.rfind("EMULATE_AUDIO=", 0) == 0) {
+                        Settings::emulateAudio = strtoul(line.c_str() + 14, nullptr, 10) ? 1 : 0;
                     } else if (line.rfind("ARM_JIT=", 0) == 0) {
                         Settings::armJit = strtoul(line.c_str() + 8, nullptr, 10) ? 1 : 0;
 #if NOODS_G2_SCRIPTED_INPUT
@@ -1550,6 +1571,8 @@ struct NoodsTestHarness {
                         (unsigned long long)g_tex5Verify[1]);
             }
 #endif
+            fprintf(f, "AUDIO stretch_slices=%u hold_slices=%u\n", (unsigned)g_audStretchSlices,
+                    (unsigned)g_audHoldSlices);
             fprintf(f, "PERF frame=%u accum_us=%llu avg_frame_us=%llu\n", currentFrame,
                     (unsigned long long)accumFrameUs, (unsigned long long)(accumFrameUs / currentFrame));
             // Rendered FPS and emulated FPS are different when frameskip is nonzero.

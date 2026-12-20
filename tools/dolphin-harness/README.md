@@ -383,3 +383,23 @@ The JIT sampler only sees block entries. With `DOLPHIN_PCS_INTERP=1` and
 interpreter's inner loop samples the PC every 200 cycles. It is exact but slow, about 90 s per
 310 emulated frames. `DOLPHIN_PCS_MEM1=1` also dumps MEM1 next to the sample file, so JIT
 pool addresses can be disassembled afterwards.
+
+## Wild World (USA) bring-up notes
+
+* `dolphin-nogui-script.patch` makes the fork's NoGUI frontend honour `--script` (it parses the flag but only the Qt
+  frontend ran the script). Configure with `-DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DENABLE_QT=OFF -DENABLE_NOGUI=ON
+  -DENABLE_VULKAN=OFF`; on recent Apple clang also pass `-DCMAKE_CXX_FLAGS=-DFMT_CONSTEVAL=` (bundled fmt 10.2.1 fails to
+  compile its consteval path). Initialise the `Externals` submodules except Qt/FFmpeg-bin/SDL/mGBA.
+* Put `[Interface] UsePanicHandlers = False` in the harness `Dolphin.ini`; otherwise a JitArm64 "discarded value"
+  assertion aborts the run with a modal prompt.
+* `autoboot.txt`: first line is the ROM path (`sd:/noods/roms/<name>.nds`), then `MAX_FRAMES=3000`. `EMULATE_AUDIO=0`
+  turns SPU mixing off to measure its cost (about 1.1 ms/frame on the Wild World title screen at Overclock 0.61).
+* Wild World boots through the logos (f<350), loads (f350-600) and then idles on "TOUCH TO START". Calibrated
+  (Overclock 0.61) it needs about 21 ms/frame there (about 78%), default timing about 16.5 ms (100%). The ARM9 is halted
+  about two thirds of the time; of the busy time roughly a third is the Nitro SDK cartridge read loop at `0x0211DDF0`
+  (polling ROMCTRL/ROMDATAIN, about 7.8 512-byte blocks per frame) and the per-scanline HBlank IRQ (about 308 ARM9 IRQs
+  per frame). `NOODS_CART_SPEED_PCT=250` (faster-than-hardware cart) only gained about 3%, so it stays at 100.
+* Audio: when the SPU ring holds less than one 699-sample grain the audio thread used to play a flat hold slice, which at
+  ~78% speed was a dropout every grain (heard as buzzing). It now spreads what is available over the slice (pitch follows
+  speed) after waiting up to 12 ms while a slice is still queued. Hold slices over a 3000-frame run at Overclock 0.61:
+  1092 before, 191 after (`AUDIO stretch_slices=.. hold_slices=..` in the checkpoint log).

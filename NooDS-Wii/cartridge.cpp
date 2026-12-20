@@ -747,7 +747,17 @@ void CartridgeNds::writeRomCtrl(bool cpu, uint32_t mask, uint32_t value)
     mask &= 0xDF7F7FFF;
     romCtrl[cpu] = (romCtrl[cpu] & ~mask) | (value & mask);
 
-    wordCycles[cpu] = (romCtrl[cpu] & BIT(27)) ? (4 * 8) : (4 * 5);
+    // NOODS_CART_SPEED_PCT scales the cartridge transfer rate (100 = hardware timing). The Nitro SDK reads
+    // the cart in a polling loop, so a faster cart shortens the guest's spinning (less host work) without
+    // changing what is read; it only shortens load waits relative to hardware.
+#ifndef NOODS_CART_SPEED_PCT
+#define NOODS_CART_SPEED_PCT 100
+#endif
+    {
+        const uint32_t base = (romCtrl[cpu] & BIT(27)) ? (4u * 8u) : (4u * 5u);
+        const uint32_t scaled = (base * 100u) / (uint32_t)NOODS_CART_SPEED_PCT;
+        wordCycles[cpu] = scaled ? scaled : 1u;
+    }
 
     if (!transfer) {
         if (!(romCtrl[cpu] & BIT(31))) lazyPending[cpu] = false;

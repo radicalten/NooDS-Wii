@@ -1,0 +1,47 @@
+diff --git a/Source/Core/DolphinNoGUI/MainNoGUI.cpp b/Source/Core/DolphinNoGUI/MainNoGUI.cpp
+index 539bbe7..af77f42 100644
+--- a/Source/Core/DolphinNoGUI/MainNoGUI.cpp
++++ b/Source/Core/DolphinNoGUI/MainNoGUI.cpp
+@@ -7,6 +7,7 @@
+ #include <cstddef>
+ #include <cstdio>
+ #include <cstring>
++#include <memory>
+ #include <signal.h>
+ #include <string>
+ #include <vector>
+@@ -26,6 +27,7 @@
+ #include "Core/Host.h"
+ #include "Core/System.h"
+ 
++#include "Scripting/ScriptingEngine.h"
+ #include "UICommon/CommandLineParse.h"
+ #ifdef USE_DISCORD_PRESENCE
+ #include "UICommon/DiscordPresence.h"
+@@ -274,6 +276,12 @@ int main(int argc, char* argv[])
+     return 0;
+   }
+ 
++  std::string script_filepath;
++  if (options.is_set("script"))
++    script_filepath = static_cast<const char*>(options.get("script"));
++  if (options.get("no_python_subinterpreters"))
++    Scripting::ScriptingBackend::DisablePythonSubinterpreters();
++
+   std::string user_directory;
+   if (options.is_set("user"))
+     user_directory = static_cast<const char*>(options.get("user"));
+@@ -332,8 +340,13 @@ int main(int argc, char* argv[])
+   Discord::UpdateDiscordPresence();
+ #endif
+ 
++  std::unique_ptr<Scripting::ScriptingBackend> script;
++  if (!script_filepath.empty())
++    script = std::make_unique<Scripting::ScriptingBackend>(script_filepath);
++
+   s_platform->MainLoop();
+   Core::Stop(Core::System::GetInstance());
++  script.reset();
+ 
+   Core::Shutdown(Core::System::GetInstance());
+   s_platform.reset();
