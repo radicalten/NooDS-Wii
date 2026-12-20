@@ -291,3 +291,11 @@ and a dump of emitted JIT blocks.
   limiter; halving the ARM time alone would still give ~15 ms.
 - Conclusion: 100% in this scene needs a ~4x further ARM-side speedup together with cuts to the render and event costs. It is not
   reachable by tuning this JIT.
+
+### Frozen-CPU floor (puppy-select scene, default harness timing)
+
+With both CPUs frozen from frame 3000 (temporary switch, not in the tree) the same frames cost 4.1 ms each: scheduler events,
+software 2D/3D draw of the static content, and video. The other ~19.4 ms is ARM execution plus what it triggers.
+Slow-path memory accesses are only ~7.4k per frame (GXFIFO writes 2.7k, ARM7 SPI ~1.5k, the rest I/O), roughly 1-2 ms in total,
+and the `NORMAL` lighting path is mostly served by its result cache (~390 slow calls per frame); the 0.6 us/call seen with
+`NOODS_CMD_PROFILE` is mostly profiler timer overhead.
