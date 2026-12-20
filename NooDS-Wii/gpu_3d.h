@@ -503,9 +503,11 @@ class Gpu3D {
     uint8_t hwFallbackNextFrames = 0;
     uint8_t hwFastVtx = 0;
     bool hwTnlActive = false;
+
   public:
     // Auto frameskip: the next rendered frame is dropped, so skip building vertices/polygons for it.
     bool skipGeometry = false;
+
   private:
     bool hwTnlFailed = false;
     bool hwBatchOpen = false;
