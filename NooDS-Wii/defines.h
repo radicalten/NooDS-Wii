@@ -78,6 +78,7 @@
 // that is written before anything reads it and that holds nothing else.
 // NOODS_CLAIM_LINES=2 (test builds) fills the line with 0xA5 instead: a claim that is not
 // followed by a full overwrite then shows in the frame and list hashes, where zeros can hide.
+// =3 (test builds) stops on an uncached address, where dcbz is an exception on a real Wii.
 #ifndef NOODS_CLAIM_LINES
 #define NOODS_CLAIM_LINES 1
 #endif
@@ -85,6 +86,9 @@ static inline void claimCacheLine(void *line) {
 #if NOODS_CLAIM_LINES == 2
     __builtin_memset(line, 0xA5, 32);
 #elif defined(GEKKO) && NOODS_CLAIM_LINES
+#if NOODS_CLAIM_LINES == 3
+    if ((uintptr_t)line - 0x80000000u >= 0x40000000u) __builtin_trap();
+#endif
     // Names the 32 bytes as the output, so the compiler need not forget everything else it holds.
     struct Line { uint8_t bytes[32]; };
     __asm__ volatile("dcbz %y0" : "=Z"(*static_cast<Line *>(line)));

@@ -1711,6 +1711,7 @@ void Gpu2D::drawScanline(int line) {
         } else if (dispMode == 2) {
             uint32_t addr = 0x6800000 + ((dispCnt >> 1) & 0x60000) + line * 256 * 2;
             uint32_t *dst = &framebuffer[line * 256];
+            claimRow(dst);
             if (uint8_t *vramPtr = core->memory.readMap9A[addr >> 12]) {
                 vramPtr += (addr & 0xFFE);
                 for (int i = 0; i < 256; i++)
@@ -3466,6 +3467,7 @@ bool Gpu2D::soloBitmapLine(int bg, int line, uint32_t backdrop, bool raw) {
         if (!map[a]) return false;
 
     uint32_t *out = &framebuffer[line * 256];
+    claimRow(out);
     const uint32_t back6 = rgb5ToRgb6(backdrop);
     const uint8_t *const pal = palette;
     // The row is walked one 4 KB page at a time (a row crosses at most one page boundary)
@@ -3522,6 +3524,7 @@ bool Gpu2D::soloOpaqueDirectBitmapLine(int bg, int line, bool raw) {
         if (!map[a]) return false;
 
     uint32_t *out = &framebuffer[line * 256];
+    claimRow(out); // the row is written in full even when the line turns out not to be opaque
     uint32_t andMask = 0x80008000u;
     int left = 256;
     while (left > 0) {
