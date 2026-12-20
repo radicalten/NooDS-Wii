@@ -657,6 +657,21 @@ static inline void claimRow(uint32_t *row) { claimRange(row, 256 * sizeof(uint32
 static inline void rowFill(uint32_t *row, int byte) { claimRow(row); memset(row, byte, 256 * sizeof(uint32_t)); }
 static inline void rowCopy(uint32_t *row, const uint32_t *from) { claimRow(row); memcpy(row, from, 256 * sizeof(uint32_t)); }
 
+// Display mode 2: the row comes straight from one of the VRAM blocks A to D.
+void Gpu2D::vramDisplayLine(int line) {
+    const uint32_t addr = 0x6800000 + ((dispCnt >> 1) & 0x60000) + line * 256 * 2;
+    uint32_t *const dst = &framebuffer[line * 256];
+    claimRow(dst);
+    // A row is 512 bytes from a multiple of 512, so it never leaves its 4 KB page.
+    if (const uint8_t *const vram = core->memory.readMap9A[addr >> 12]) {
+        for (int i = 0; i < 256; i++)
+            dst[i] = rgb5ToRgb6(U8TO16(vram + (addr & 0xFFE), i * 2));
+    } else {
+        for (int i = 0; i < 256; i++)
+            dst[i] = rgb5ToRgb6(fastRead16(addr + i * 2));
+    }
+}
+
 bool Gpu2D::soloTextLine(int bg, int line, uint32_t backdrop, bool raw) {
     const uint16_t cnt = bgCnt[bg];
     if ((cnt & BIT(6)) && (mosaic & 15)) return false;
@@ -1709,17 +1724,7 @@ void Gpu2D::drawScanline(int line) {
         if (dispMode == 0) {
             rowFill(&framebuffer[line * 256], 0xFF);
         } else if (dispMode == 2) {
-            uint32_t addr = 0x6800000 + ((dispCnt >> 1) & 0x60000) + line * 256 * 2;
-            uint32_t *dst = &framebuffer[line * 256];
-            claimRow(dst);
-            if (uint8_t *vramPtr = core->memory.readMap9A[addr >> 12]) {
-                vramPtr += (addr & 0xFFE);
-                for (int i = 0; i < 256; i++)
-                    dst[i] = rgb5ToRgb6(U8TO16(vramPtr, i * 2));
-            } else {
-                for (int i = 0; i < 256; i++)
-                    dst[i] = rgb5ToRgb6(fastRead16(addr + i * 2));
-            }
+            vramDisplayLine(line);
         } else {
             LOG_CRIT("Unimplemented engine %c display mode: display FIFO\n", (engine == 0) ? 'A' : 'B');
         }
@@ -2637,13 +2642,9 @@ copy_display_mode:
     case 1:
         rowCopy(&framebuffer[line * 256], layers[0]);
         break;
-    case 2: {
-        uint32_t addr = 0x6800000 + ((dispCnt >> 1) & 0x60000) + line * 256 * 2;
-        uint32_t *dst = &framebuffer[line * 256];
-        for (int i = 0; i < 256; i++)
-            dst[i] = rgb5ToRgb6(fastRead16(addr + i * 2));
+    case 2:
+        vramDisplayLine(line);
         break;
-    }
     default:
         LOG_CRIT("Unimplemented engine %c display mode: display FIFO\n", (engine == 0) ? 'A' : 'B');
         break;

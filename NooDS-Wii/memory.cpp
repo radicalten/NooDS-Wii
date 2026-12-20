@@ -391,6 +391,13 @@ void Memory::updateVramMaps() {
         updateMap7(0x6000000, 0x7000000);
         return;
     }
+    // Every entry of 0x6000000-0x6FFFFFF is rewritten below, eight pages to a cache line: each
+    // line is claimed before its first entry is written. Only safe with the maps on line starts.
+#ifdef GEKKO
+    static_assert(8 * sizeof(uint8_t *) == 32, "eight page-map entries to a cache line");
+#endif
+    const bool claim9 = !(((uintptr_t)readMap9A | (uintptr_t)writeMap9A | (uintptr_t)readMap9B | (uintptr_t)writeMap9B) & 31u);
+    const bool claim7 = !(((uintptr_t)readMap7 | (uintptr_t)writeMap7) & 31u);
     for (uint32_t address = 0x6000000; address < 0x7000000; address += 0x4000) {
         VramMapping *mapping;
         switch (address & 0xFFE00000) {
@@ -403,11 +410,12 @@ void Memory::updateVramMaps() {
         uint8_t *const base = (mapping->count == 1) ? mapping->mappings[0] : nullptr;
         const uint32_t page = address >> 12;
         const bool is2DVram = (address < 0x6800000u);
-        // Every entry of 0x6000000-0x6FFFFFF is rewritten here, eight pages to a cache line:
-        // claim each line before its first entry is written.
-        if (!(page & 7u))
-            for (uint8_t **const map : { readMap9A, writeMap9A, readMap9B, writeMap9B })
-                claimRange(&map[page], 8 * sizeof(uint8_t *));
+        if (claim9 && !(page & 7u)) {
+            claimCacheLine(&readMap9A[page]);
+            claimCacheLine(&writeMap9A[page]);
+            claimCacheLine(&readMap9B[page]);
+            claimCacheLine(&writeMap9B[page]);
+        }
         for (uint32_t k = 0; k < 4; k++) {
             uint8_t *const ptr = base ? base + (k << 12) : nullptr;
             readMap9A[page + k] = ptr;
@@ -424,9 +432,10 @@ void Memory::updateVramMaps() {
     for (uint32_t address = 0x6000000; address < 0x7000000; address += 0x1000) {
         VramMapping *mapping = &vram7[(address & 0x3FFFF) >> 17];
         uint8_t *const ptr = (mapping->count == 1) ? &mapping->mappings[0][address & 0x1FFFF] : nullptr;
-        if (!((address >> 12) & 7u))
-            for (uint8_t **const map : { readMap7, writeMap7 })
-                claimRange(&map[address >> 12], 8 * sizeof(uint8_t *));
+        if (claim7 && !((address >> 12) & 7u)) {
+            claimCacheLine(&readMap7[address >> 12]);
+            claimCacheLine(&writeMap7[address >> 12]);
+        }
         readMap7[address >> 12] = ptr;
 #if NOODS_JIT
         writeMap7[address >> 12] = (ptr && ArmPpcJit::pageHasCode(address >> 12)) ? (uint8_t *)((uintptr_t)ptr | 1u) : ptr;
