@@ -1185,6 +1185,10 @@ struct NoodsTestHarness {
 #else
             fprintf(f, "JIT_STATS enabled=0\n");
 #endif
+#if NOODS_CMD_PROFILE
+            { extern uint32_t g_cmdTicks[128], g_cmdCnt[128], g_nrm[16]; fprintf(f, "NRM hit=%u fast=%u slow=%u fastIdxSet=%u dirNotSmall=%u lights0..4=%u,%u,%u,%u,%u flags(sp/dif)=%u,%u,%u,%u\n", g_nrm[0],g_nrm[1],g_nrm[2],g_nrm[3],g_nrm[4],g_nrm[6],g_nrm[7],g_nrm[8],g_nrm[9],g_nrm[10],g_nrm[11],g_nrm[12],g_nrm[13],g_nrm[14]);
+              for (int i = 0; i < 128; i++) if (g_cmdCnt[i]) fprintf(f, "CMDPROF id=%02X count=%u us=%llu\n", i, g_cmdCnt[i], (unsigned long long)PPCTicksToUs(g_cmdTicks[i])); }
+#endif
 #if NOODS_NDS_TASK_PROFILE
             Interpreter::dumpNdsTaskProfile(f);
 #endif

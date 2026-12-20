@@ -29,3 +29,14 @@ unique EXTRA_DEFS tag; without it, knob changes silently reuse stale objects.
 Results so far (f1400-2000, core ms/frame): base 17.85; GPU3D_BATCH=512 17.07 (output identical to base);
 NDS_DUAL_SLICE=2048 saves ~0.45 more but changes ARM9/ARM7 interleave (output differs); JIT_PIN_GPRS, JIT_LINE_ALIGN,
 SOLO_TEXT, JIT_HOT_VISITS: no gain.
+
+## Results (Dolphin harness, MKDS race start f1400-2000, core ms/frame from accumFrameUs)
+| change | ms/frame | output vs previous |
+|---|---|---|
+| speed branch baseline | 17.85 | - |
+| GPU3D_BATCH 128 -> 512 | 17.07 | bit-identical (FB hashes) |
+| normal-lighting cache 64 -> 256 entries, multiplicative hash | 16.95 | bit-identical |
+| NDS_DUAL_SLICE 512 -> 2048 | 16.54 | differs from f1750 (ARM9/ARM7 interleave is coarser) |
+
+Profile notes (PROFILE=1 / CMD_PROFILE=1): GPU3D command processing is ~2.7 ms/frame (about 20k commands, ~1100
+scheduler calls), ARM9-only JIT time ~5.6 ms/frame, SPU mixing ~0.6 ms/frame. GPU3D_IDLE_DELAY changes did not help.

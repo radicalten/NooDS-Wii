@@ -325,7 +325,11 @@ private:
         uint32_t color;
         uint32_t rgb8;
     };
-    NormalCacheEntry normalCache[64] = {};
+#ifndef NOODS_NORMAL_CACHE_BITS
+#define NOODS_NORMAL_CACHE_BITS 8
+#endif
+    static constexpr uint32_t kNormalCacheSize = 1u << NOODS_NORMAL_CACHE_BITS;
+    NormalCacheEntry normalCache[kNormalCacheSize] = {};
     uint32_t normalCacheEpoch = 1;
     inline void invalidateNormalCache() {
         if (++normalCacheEpoch == 0u) {

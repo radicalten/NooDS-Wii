@@ -702,7 +702,21 @@ do_tail_vtx:
     return true;
 }
 
+#if NOODS_CMD_PROFILE
+uint32_t g_cmdTicks[128], g_cmdCnt[128];
+static uint32_t s_prevCmd, s_lastTick;
+static inline uint32_t cmdTb() { uint32_t t; asm volatile("mftb %0" : "=r"(t)); return t; }
+#define CMD_PROF_HIT(c) do { uint32_t _t = cmdTb(); g_cmdTicks[s_prevCmd & 127] += _t - s_lastTick; g_cmdCnt[(c) & 127]++; s_prevCmd = (c); s_lastTick = _t; } while (0)
+#define CMD_PROF_BEGIN() do { s_prevCmd = 0x41; s_lastTick = cmdTb(); } while (0)
+#define CMD_PROF_END() do { uint32_t _t = cmdTb(); g_cmdTicks[s_prevCmd & 127] += _t - s_lastTick; } while (0)
+#else
+#define CMD_PROF_HIT(c) do {} while (0)
+#define CMD_PROF_BEGIN() do {} while (0)
+#define CMD_PROF_END() do {} while (0)
+#endif
+
 void Gpu3D::runRawCommands() {
+    CMD_PROF_BEGIN();
     uint32_t cycles = 0;
     const uint32_t *const rBuf = rawFifo.buf;
     const uint32_t rCap = rawFifo.cap;
@@ -725,6 +739,7 @@ void Gpu3D::runRawCommands() {
                     if (__builtin_expect(dec == 0, 0)) continue;
                 }
                 const uint8_t cmd = (uint8_t)dec;
+                CMD_PROF_HIT(cmd);
                 switch (cmd) {
                     case 0x22: {
                         const uint32_t p0 = *rPtr++;
@@ -881,6 +896,7 @@ void Gpu3D::runRawCommands() {
         ;
     }
 stop_raw_batch:
+    CMD_PROF_END();
     rawFifo.head = rHead;
     rawFifo.wordCount = rWords;
     rawFifo.entryCount = fCount;
@@ -923,6 +939,7 @@ void Gpu3D::runCommands() {
         return;
     }
 
+    CMD_PROF_BEGIN();
     uint32_t cycles = 0;
     uint32_t params[32];
     const Entry *const fBuf = fifo.buf;
@@ -955,6 +972,7 @@ void Gpu3D::runCommands() {
     while (cycles < GPU3D_BATCH && fCount > 0) {
         const uint8_t cmd = fPtr->command;
         const uint32_t p0 = fPtr->param;
+        CMD_PROF_HIT(cmd + 0x80 * 0);
 
         switch (cmd) {
             case 0x10: popOne(); matrixMode = p0 & 3u; break; // MTX_MODE
@@ -1066,6 +1084,7 @@ void Gpu3D::runCommands() {
         cycles += 2;
     }
 stop_batch:
+    CMD_PROF_END();
     const uint32_t fHead = (uint32_t)(fPtr - fBuf);
     fifo.head = fHead;
     fifo.count = fCount;
@@ -2510,12 +2529,29 @@ void Gpu3D::rebuildLightCache() {
     lightCacheDirty = false;
 }
 
+#ifndef NOODS_NORMAL_HASH_MUL
+#define NOODS_NORMAL_HASH_MUL 1
+#endif
+#ifndef NOODS_NORMAL_HASH
+#if NOODS_NORMAL_HASH_MUL
+#define NOODS_NORMAL_HASH(k) (((k) * 0x9E3779B1u) >> (32 - NOODS_NORMAL_CACHE_BITS))
+#else
+#define NOODS_NORMAL_HASH(k) ((((k) ^ ((k) >> 10) ^ ((k) >> 20))) & (kNormalCacheSize - 1u))
+#endif
+#endif
+#if NOODS_CMD_PROFILE
+uint32_t g_nrm[16];
+#define NRM_CNT(i) (g_nrm[i]++)
+#else
+#define NRM_CNT(i) do {} while (0)
+#endif
 void Gpu3D::normalCmd(uint32_t param) {
 #if NOODS_GX_NORMAL_MATH
     if (__builtin_expect(textureCoordMode != 2, 1)) {
         const uint32_t key = param & 0x3FFFFFFFu;
-        NormalCacheEntry &ce = normalCache[(key ^ (key >> 10) ^ (key >> 20)) & 63u];
+        NormalCacheEntry &ce = normalCache[NOODS_NORMAL_HASH(key)];
         if (__builtin_expect(ce.epoch == normalCacheEpoch && ce.key == key, 1)) {
+            NRM_CNT(0);
             savedVertex.color = ce.color;
 #if NOODS_GX_HW_TNL
             hwCurRgb8 = ce.rgb8;
@@ -2531,6 +2567,7 @@ void Gpu3D::normalCmd(uint32_t param) {
             const int32_t nx = (ix * m[0] + iy * m[4] + iz * m[8]) >> 9;
             const int32_t ny = (ix * m[1] + iy * m[5] + iz * m[9]) >> 9;
             const int32_t nz = (ix * m[2] + iy * m[6] + iz * m[10]) >> 9;
+            NRM_CNT(1);
             int32_t dl = -((fastLvX * nx + fastLvY * ny + fastLvZ * nz) >> 12);
             if (dl <= 0) {
                 savedVertex.color = fastBaseColor;
@@ -2562,6 +2599,7 @@ void Gpu3D::normalCmd(uint32_t param) {
             ce.key = key; ce.epoch = normalCacheEpoch; ce.color = col;
             return;
         }
+        NRM_CNT(2); if (normalFastIdx >= 0) NRM_CNT(3); if (directionSmall != 1) NRM_CNT(4);
         normalCmdSlow(param);
         ce.key = key; ce.epoch = normalCacheEpoch; ce.color = savedVertex.color;
 #if NOODS_GX_HW_TNL
@@ -2631,6 +2669,9 @@ void Gpu3D::normalCmdSlow(uint32_t param) {
         rebuildLightCache();
 
     const uint8_t lflags = lightFlags;
+#if NOODS_CMD_PROFILE
+    NRM_CNT(6 + __builtin_popcount(enabledLights & 15u)); NRM_CNT(11 + (lflags & 3u));
+#endif
 #if NOODS_GX_NORMAL_MATH
     // Populate single-light no-specular fast index when preconditions hold
     if (normalFastIdx < 0 && textureCoordMode != 2 && (enabledLights & (enabledLights - 1)) == 0 && (lflags & 3u) == 2u) {
