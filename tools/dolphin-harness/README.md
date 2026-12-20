@@ -262,3 +262,21 @@ in the harness `Dolphin.ini` (the value from cmyksoda's calibration against real
 
 So on calibrated timing MKDS is about 64% and the Nintendogs puppy-select scene about 43% of full speed. Earlier statements
 of ~100% referred to the uncalibrated harness. Use the 0.61 setting for any claim about real hardware.
+
+### Nintendogs puppy-select scene: where the time goes (default harness timing, f3000-3300)
+
+Measured with temporary instrumentation (not in the tree): an interpreter PC histogram, `NOODS_NDS_TASK_PROFILE`, `NOODS_CMD_PROFILE`
+and a dump of emitted JIT blocks.
+
+- Guest work is small: about 245k ARM9 + 67k ARM7 instructions per frame, with no hot spot (the biggest 64-byte region is ~4% of ARM9).
+- Event tasks total 2.3 ms/frame (GPU3D commands 1.4, scanline 0.5, DMA 0.25); software 2D+3D draw about 2.5 ms; geometry
+  command processing about 3.7 ms (NORMAL 1.8 of it, through `normalCmdSlow`).
+- ARM execution is about 17 ms/frame, i.e. roughly 55 host cycles per guest instruction. Emitted code: a `cmp` is ~12 PPC
+  instructions of eager NZCV packing into r24 plus `mtcrf`; each memory op has a region check and a page-table lookup; each block exit
+  has ~12 instructions of cycle accounting. The JIT is a conventional eager-flag design, so there is no single bug to remove.
+- Things that did not change the timing: NOODS_NDS_DUAL_SLICE 512/2048, NOODS_LINK_BUDGET 12/64, NOODS_JIT_PIN_GPRS=6,
+  NOODS_NORMAL_CACHE_BITS=11. Palette stores are not a cost (a few thousand per run). The `0x206CFE4` copy wrapper only looks hot
+  in the inclusive chain profile.
+- The IRQ dispatcher in ITCM (`0x01FFDCC0`, indirect `bx` + `msr CPSR_c`) costs ~1.2 us per entry, about 5x the average block.
+- Remaining ideas, none individually sufficient: lazy flags, cheaper block exits, a multi-light fast path for `normalCmdSlow`,
+  cheaper IRQ entry/exit.
