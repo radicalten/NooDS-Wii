@@ -148,3 +148,13 @@ Final harness numbers, limiter on (wall(VI) ms/frame, 16.67 = 100% of 60 fps):
 
 Limiter off (pure emulation cost, core ms/frame): f1150-1500 19.70 -> 17.52, f1400-2150 15.88 -> ~15.97 (race content differs
 slightly after f2000 because ARM9 slices are no longer cut at every card word).
+
+Full-length check of the final build (limiter on, f1100-3200, two runs, identical because the harness is deterministic):
+
+| window | wall(VI) ms/frame | speed |
+|---|---|---|
+| f1100-1500 (race load) | 16.83 | 99.0% |
+| f1500-2100 | 16.53 | 100.8% |
+| f2100-2700 | 16.64 | 100.2% |
+| f2700-3200 | 16.67 | 100.0% |
+| f1100-3200 | 16.65 | 100.1% |
