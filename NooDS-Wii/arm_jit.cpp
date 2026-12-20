@@ -3712,7 +3712,7 @@ void ArmPpcJit::ensureSlowTramp(Interpreter *cpu) {
 #ifndef NOODS_JIT_GXFIFO_LEAF
 #define NOODS_JIT_GXFIFO_LEAF 1
 #endif
-        *p++ = JitPpc::cmplwi(0, JitPpc::R6, NOODS_JIT_GXFIFO_LEAF ? 0x0400u : 0x7FC0u);
+        *p++ = JitPpc::cmplwi(0, JitPpc::R6, (NOODS_JIT_GXFIFO_LEAF != 0) ? 0x0400u : 0x7FC0u);
         uint32_t *nGxFifo = p++; // bne notGxFifo
         {
             const uint32_t offGpu3d = (uint32_t)offsetof(Core, gpu3D);
@@ -3726,6 +3726,8 @@ void ArmPpcJit::ensureSlowTramp(Interpreter *cpu) {
             const int16_t offFHead = (int16_t)(offsetof(Gpu3D, fifo) + offsetof(Gpu3D::EntryFifo, head));
             const int16_t offFCnt  = (int16_t)(offsetof(Gpu3D, fifo) + offsetof(Gpu3D::EntryFifo, count));
 
+            static_assert(offsetof(Gpu3D, state) < 32000 && offsetof(Gpu3D, pipeSize) < 32000 && offsetof(Gpu3D, fifo) + sizeof(Gpu3D::EntryFifo) < 32000, "gpu3D fields used by the GXFIFO leaf need 16-bit displacements");
+            static_assert((ptrdiff_t)offsetof(Gpu3D, gxStat) - (ptrdiff_t)offsetof(Gpu3D, gxFifo) < 32000 && (ptrdiff_t)offsetof(Gpu3D, gxStat) - (ptrdiff_t)offsetof(Gpu3D, gxFifo) > -32000 && (ptrdiff_t)offsetof(Gpu3D, gxFifoCount) - (ptrdiff_t)offsetof(Gpu3D, gxFifo) > -32000 && (ptrdiff_t)offsetof(Gpu3D, gxFifoCount) - (ptrdiff_t)offsetof(Gpu3D, gxFifo) < 32000, "gxStat/gxFifoCount displacement");
             *p++ = JitPpc::lwz(JitPpc::R4, JitPpc::R31, (int16_t)offsetof(Interpreter, core));
             emitLoadImm32(p, JitPpc::R6, offGpu3d);
             *p++ = JitPpc::add(JitPpc::R4, JitPpc::R4, JitPpc::R6);      // R4 = &core->gpu3D
@@ -3734,6 +3736,7 @@ void ArmPpcJit::ensureSlowTramp(Interpreter *cpu) {
             // Gpu3D::writeGxFifo flushes the raw (bulk) FIFO into the entry FIFO before touching
             // either; pushing entries behind a non-empty raw FIFO would reorder commands.
             {
+                static_assert(offsetof(Gpu3D, rawFifo) + offsetof(Gpu3D::RawFifo, decCmds) < 32000, "rawFifo offset must fit a 16-bit displacement");
                 const int16_t offRawWC  = (int16_t)(offsetof(Gpu3D, rawFifo) + offsetof(Gpu3D::RawFifo, wordCount));
                 const int16_t offRawDec = (int16_t)(offsetof(Gpu3D, rawFifo) + offsetof(Gpu3D::RawFifo, decCmds));
                 *p++ = JitPpc::lwz(JitPpc::R6, JitPpc::R4, offRawWC);
@@ -6878,6 +6881,9 @@ bool ArmPpcJit::emitNativeStoreThumb(uint32_t *&p, Interpreter *cpu, uint16_t op
         emitLoadImm32(p, JitPpc::R12, (uint32_t)helper);
     }
     emitSlowCall(p); // v1.121: shared trampoline (R12 = helper)
+    // An MMIO leaf hit lands here too: the leaves use R10 as scratch, and R10 is hoist slot 0's host
+    // pointer, so skipping the invalidate lets the next hoisted access write through a stale pointer.
+    uint32_t *invAll = p;
     emitInvalidateAllHoist(p);
 
     uint32_t *join = p;
@@ -6886,7 +6892,7 @@ bool ArmPpcJit::emitNativeStoreThumb(uint32_t *&p, Interpreter *cpu, uint16_t op
     *bBusy   = JitPpc::bne((int16_t)((slow - bBusy) * 4));
     if (!coldSlowOnly) *bSlow   = JitPpc::beq((int16_t)((slow - bSlow) * 4));
     if (bOver) *bOver   = JitPpc::b((int32_t)((join - bOver) * 4));
-    if (ioHitJump) *ioHitJump = JitPpc::b((int32_t)((join - ioHitJump) * 4));
+    if (ioHitJump) *ioHitJump = JitPpc::b((int32_t)((invAll - ioHitJump) * 4));
     if (savedHotP) {
         emitColdJumpBack(p, hotJoinHoist);
         s_coldP = p;
@@ -7603,6 +7609,9 @@ bool ArmPpcJit::emitNativeStoreArm(uint32_t *&p, Interpreter *cpu, uint32_t opco
         emitLoadImm32(p, JitPpc::R12, (uint32_t)helper);
     }
     emitSlowCall(p); // v1.121: shared trampoline (R12 = helper)
+    // An MMIO leaf hit lands here too: the leaves use R10 as scratch, and R10 is hoist slot 0's host
+    // pointer, so skipping the invalidate lets the next hoisted access write through a stale pointer.
+    uint32_t *invAll = p;
     emitInvalidateAllHoist(p);
 
     uint32_t *join = p;
@@ -7611,7 +7620,7 @@ bool ArmPpcJit::emitNativeStoreArm(uint32_t *&p, Interpreter *cpu, uint32_t opco
     *bBusy   = JitPpc::bne((int16_t)((slow - bBusy) * 4));
     if (!coldSlowOnly) *bSlow   = JitPpc::beq((int16_t)((slow - bSlow) * 4));
     if (bOver) *bOver   = JitPpc::b((int32_t)((join - bOver) * 4));
-    if (ioHitJump) *ioHitJump = JitPpc::b((int32_t)((join - ioHitJump) * 4));
+    if (ioHitJump) *ioHitJump = JitPpc::b((int32_t)((invAll - ioHitJump) * 4));
     if (savedHotP) {
         emitColdJumpBack(p, hotJoinHoist);
         s_coldP = p;

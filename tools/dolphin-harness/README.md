@@ -225,13 +225,13 @@ tapping the first breed at f3000 (`3000:100:60`) is where it breaks.
 With the limiter on, Nintendogs runs at about 100% from boot to the breed list (f100-3600: 16.63 ms/frame); the one dip is the
 load burst at f350-400 (22 ms/frame, then the lag bank repays it).
 
-After a breed is picked the top screen goes white and the bottom list stays blank, **only with the JIT on** (`ARM_JIT=0` reaches
-the "Which dog would you like?" screen). The JIT and the interpreter are bit-identical until f3053, where the game reads the clip
-matrix (CLIPMTX_RESULT) and the JIT sees a different projection matrix: GXFIFO commands arrive in a different order. Building
-with `-DNOODS_JIT_GXFIFO_LEAF=0` (the native GXFIFO write leaf in `arm_jit.cpp`) removes the hang. The leaf now also misses when
-the raw bulk FIFO is non-empty, as `Gpu3D::writeGxFifo` flushes it first, but that alone did not cure it, so the root cause is
-still open. `-DNOODS_JIT_GXFIFO_LOOP=0` disables the GXFIFO copy-loop fusion (not involved here). Even with the leaf off the JIT run
-ends up in a different state than the interpreter (both screens black) after about f3058, not yet explained.
-Debugging method: a per-dispatch ARM9 trace (pc, cycles, register checksum) for a one-frame window in each mode, matched on (pc, cycles);
-the JIT's chained blocks only show up at dispatch, so compare JIT entries against the interpreter trace.
+After a breed is picked the top screen used to go white and the bottom list stay blank, **only with the JIT on**. Cause (fixed):
+a hoisted store pair (`str r2,[r1]` / `str r0,[r1]` to GXFIFO) keeps its host page pointer in R10 (hoist slot 0), and the
+native MMIO write leaves use R10 as scratch. A leaf *hit* jumped past `emitInvalidateAllHoist`, so the second store went through
+a stale pointer and the write was silently dropped (the packed command's parameter never reached the GX FIFO). MMIO leaf hits
+of the ARM9/ARM7 word and halfword stores now land on the invalidate. With it, JIT and interpreter show the same
+"Which dog would you like?" screen at f3300. Method that found it: log every `Gpu3D::writeGxFifo` and executed GX command with the
+cycle count in both modes and diff them, then log what reaches the leaf entry.
+`-DNOODS_JIT_GXFIFO_LEAF=0` / `-DNOODS_JIT_GXFIFO_LOOP=0` switch the native GXFIFO write leaf / copy-loop fusion off for bisecting.
+The leaf also misses when the raw bulk FIFO is non-empty, as `Gpu3D::writeGxFifo` flushes it first.
 The JIT leaves junk in CPSR bit 26 (0x04000000); an `mrs` copies it into registers (harmless so far).
