@@ -20,6 +20,7 @@
 
 #pragma once
 
+#include "model_counters.h"
 #include <cstdint>
 #include <queue>
 #include <vector>
@@ -177,7 +178,14 @@ public:
     bool hwWBufferOut = false;
 #endif
 
-    Gpu3D(Core *core): core(core) {}
+    Gpu3D(Core *core): core(core) {
+#if NOODS_MODEL_COUNTERS
+        ModelCounters::noteRegion("gpu3D.vertices1", vertices1, sizeof(vertices1));
+        ModelCounters::noteRegion("gpu3D.vertices2", vertices2, sizeof(vertices2));
+        ModelCounters::noteRegion("gpu3D.polygons1", polygons1, sizeof(polygons1));
+        ModelCounters::noteRegion("gpu3D.polygons2", polygons2, sizeof(polygons2));
+#endif
+    }
     void saveState(FILE *file);
     void loadState(FILE *file);
 

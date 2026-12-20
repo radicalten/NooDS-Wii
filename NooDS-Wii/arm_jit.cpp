@@ -560,6 +560,9 @@ static void *jitAllocMem2(size_t bytes) {
     PPCIrqUnlockByMsr(st);
     if (ptr) {
         std::memset(ptr, 0, bytes);
+#if NOODS_MODEL_COUNTERS
+        if (bytes >= 16384) ModelCounters::noteRegion("alloc", ptr, bytes, __builtin_return_address(0));
+#endif
         return ptr;
     }
     void *fb = Noods_MEM2_Alloc(bytes);
@@ -822,6 +825,16 @@ void ArmPpcJit::ensureTables() {
     const size_t candHitsBytes = sizeof(uint8_t) * CAND_CONTEXTS * ArmPpcJit::BLOCK_TABLE_SIZE;
     s_candHits = static_cast<uint8_t (*)[ArmPpcJit::BLOCK_TABLE_SIZE]>(jitAllocMem2(candHitsBytes));
     if (!s_candHits) Noods_FatalOom("jit_candHits", candHitsBytes);
+#if NOODS_MODEL_COUNTERS
+    ModelCounters::noteRegion("jit.blockTable0", ArmPpcJit::blockTable[0], blkBytes);
+    ModelCounters::noteRegion("jit.blockTable1(arm7)", ArmPpcJit::blockTable[1], blkBytes);
+    ModelCounters::noteRegion("jit.blockTable2(arm9)", ArmPpcJit::blockTable[2], blkBytes);
+    ModelCounters::noteRegion("jit.candPc", s_candPc, candPcBytes);
+    ModelCounters::noteRegion("jit.candHits", s_candHits, candHitsBytes);
+    ModelCounters::noteRegion("jit.dynCache", s_dynCache, sizeof(s_dynCache));
+    ModelCounters::noteRegion("jit.bucketSpilled", ArmPpcJit::bucketSpilled, sizeof(ArmPpcJit::bucketSpilled));
+    ModelCounters::noteRegion("jit.pageEpoch", ArmPpcJit::pageEpoch, sizeof(ArmPpcJit::pageEpoch));
+#endif
 #if NOODS_DIRECT_CHAIN
     ensureDirectChainTables();
 #endif

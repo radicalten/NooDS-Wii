@@ -8,6 +8,7 @@
 #endif
 
 #if NOODS_MODEL_COUNTERS
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 
@@ -60,6 +61,11 @@ static inline Totals totals(uint32_t bucket) {
 static inline void dumpHistogram(uint32_t frame) {
     __asm__ volatile("mtspr 896, %0" : : "r"(frame));
 }
+
+// Names a block of memory in the log (MODEL_REGION lines), so the data misses of a run can be
+// put to what they hit. With a caller, the name is filled in from the caller's function.
+void noteRegion(const char *name, const void *start, size_t size, const void *caller = nullptr);
+void printRegions(FILE *f);
 
 static inline void print(FILE *f, const char *label, const Totals &totals) {
     fprintf(f, "%s", label);

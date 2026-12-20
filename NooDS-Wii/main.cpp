@@ -83,9 +83,31 @@ void InitializeMem2Arena() {
     // while leaving Arena2Hi available for WPAD_Init() Bluetooth HCI & USBStorage.
 }
 
+#if NOODS_MODEL_COUNTERS
+namespace ModelCounters {
+struct Region { const char *name; const void *start; uint32_t size; const void *caller; };
+static Region s_regions[192];
+static unsigned s_regionCount;
+
+void noteRegion(const char *name, const void *start, size_t size, const void *caller) {
+    if (s_regionCount < 192) s_regions[s_regionCount++] = { name, start, (uint32_t)size, caller };
+}
+
+void printRegions(FILE *f) {
+    for (unsigned i = 0; i < s_regionCount; i++)
+        fprintf(f, "MODEL_REGION name=%s start=%08X size=%u caller=%08X\n", s_regions[i].name,
+                (unsigned)(uintptr_t)s_regions[i].start, (unsigned)s_regions[i].size, (unsigned)(uintptr_t)s_regions[i].caller);
+}
+} // namespace ModelCounters
+#endif
+
 void* Noods_MEM2_Alloc(size_t size) {
     if (size == 0) return nullptr;
-    return memalign(32, (size + 31u) & ~31u);
+    void *const block = memalign(32, (size + 31u) & ~31u);
+#if NOODS_MODEL_COUNTERS
+    if (size >= 16384) ModelCounters::noteRegion("alloc", block, size, __builtin_return_address(0));
+#endif
+    return block;
 }
 
 void Noods_MEM2_Free(void* ptr) {
@@ -1188,6 +1210,15 @@ struct NoodsTestHarness {
             ModelCounters::print(f, "MODEL_CORE c=", modelCore);
             Interpreter::dumpModelCounters(f);
             ModelCounters::dumpHistogram(currentFrame);
+            ModelCounters::printRegions(f);
+            if (ndsCore) {
+#define NOODS_REGION(member) fprintf(f, "MODEL_REGION name=core." #member " start=%08X size=%u caller=0\n", \
+                                     (unsigned)(uintptr_t)&ndsCore->member, (unsigned)sizeof(ndsCore->member));
+                NOODS_REGION(memory) NOODS_REGION(gpu) NOODS_REGION(gpu2D) NOODS_REGION(gpu3D) NOODS_REGION(gpu3DRenderer)
+                NOODS_REGION(spu) NOODS_REGION(interpreter) NOODS_REGION(cartridgeNds) NOODS_REGION(wifi) NOODS_REGION(cp15)
+                NOODS_REGION(dma) NOODS_REGION(timers) NOODS_REGION(events) NOODS_REGION(tasks)
+#undef NOODS_REGION
+            }
 #endif
 #ifdef NOODS_V180_PROFILE
             fprintf(f, "PROFILE us 2d=%llu gba2d=%llu 3d=%llu scan1=%llu finish=%llu polygon=%llu edge=%llu clear=%llu calls poly=%llu linear=%llu dda=%llu fallback=%llu 2d=%llu gba=%llu 3d=%llu\n",

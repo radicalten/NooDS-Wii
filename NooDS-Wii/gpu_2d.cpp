@@ -104,6 +104,9 @@ uint32_t g_dsObjStats[8]; // 4bpp, 8bpp, affine, window, dual passes, wrong fiel
 uint32_t g_soloTextStats[6]; // calls, 4bpp, 8bpp, raw, pixel mismatches, raw mismatches
 
 Gpu2D::Gpu2D(Core *core, bool engine): core(core), engine(engine) {
+#if NOODS_MODEL_COUNTERS
+    ModelCounters::noteRegion(engine ? "gpu2D[1].framebuffer" : "gpu2D[0].framebuffer", framebuffer, sizeof(framebuffer));
+#endif
     // Set up 2D GPU engine A or B
     bgVramAddr = 0x6000000 + engine * 0x200000;
     objVramAddr = 0x6400000 + engine * 0x200000;
