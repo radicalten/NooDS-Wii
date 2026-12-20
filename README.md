@@ -1,6 +1,6 @@
 ## About 
 NooDS-Wii is a port of Hydr8gon's NooDS emulator to the wii by radicalten. <br />
-Now with additional commits by cmyksoda after v2.1! 
+Now with commits by cmyksoda! 
 
 ## Instructions:
 NooDS-Wii requires original DS (Not DSi or 3ds) bios files: <br />
