@@ -28,9 +28,12 @@
 #define GPU3D_BATCH 512
 #endif
 
-// Cycles between a command reaching an idle geometry engine and the engine starting on it
+// Cycles between a command reaching an idle geometry engine and the engine starting on it.
+// Games that feed the FIFO a few words at a time otherwise wake the engine (and cut the running CPU block)
+// for almost every word. 256 gives bit-identical framebuffer/memory hashes on Pokemon White 2 and ~5-7% less
+// emulation time; 1024 hangs it, so do not raise this much further.
 #ifndef GPU3D_IDLE_DELAY
-#define GPU3D_IDLE_DELAY 2
+#define GPU3D_IDLE_DELAY 256
 #endif
 
 // Print critical logs in red if enabled
