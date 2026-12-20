@@ -1,5 +1,5 @@
 ## About 
-NooDS-Wii is a port of Hydr8gon's NooDS emulator to the wii by radicalten.
+NooDS-Wii is a port of Hydr8gon's NooDS emulator to the wii by radicalten. <br />
 Now with additional commits by cmyksoda and quatric after v2.1! 
 
 ## Instructions:
