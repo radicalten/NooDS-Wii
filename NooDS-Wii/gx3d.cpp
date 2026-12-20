@@ -2983,8 +2983,18 @@ void Gpu3DRenderer::drawFrameGxHwTnl()
     }
 
     const bool wBuf = g3.hwWBufferOut;
+    // The W mapping below is only needed when a perspective projection has no usable Z row (games that load a zero
+    // Z row would map every pixel to the far plane). With a valid Z row the plain projection is kept, which also
+    // skips the per-vertex W range pass over the whole frame.
+    bool wMap = false;
+    if (wBuf) {
+        for (int bi = 0; bi < batchCount && !wMap; ++bi) {
+            const HwProjMtx &pr = projMtxs[batches[bi].projMtxIdx];
+            if (pr.type == 0 && pr.m[2][2] == 0.0f && pr.m[2][3] == 0.0f) wMap = true;
+        }
+    }
     float wNear = 1.0f;
-    if (wBuf && batchCount > 0) {
+    if (wMap && batchCount > 0) {
         // DS W-buffering compares interpolated W (ignoring the Z row); games like
         // Pokemon HG/SS load a dummy zero Z row (m22=m23=0), which otherwise maps
         // every pixel to EFB Z=1.0 and fails GX_LESS against clearDVal=0.99999.
@@ -3221,7 +3231,7 @@ void Gpu3DRenderer::drawFrameGxHwTnl()
 
         const bool skinned = (b.flags & HW_FLAG_SKINNED) != 0;
         auto loadHwProj = [&](const HwProjMtx &pr, u8 gxType) {
-            if (wBuf && gxType == GX_PERSPECTIVE) {
+            if (wMap && gxType == GX_PERSPECTIVE) {
                 Mtx44 wp;
                 memcpy(wp, pr.m, sizeof(Mtx44));
                 wp[2][0] = 0.0f;
@@ -3274,8 +3284,8 @@ void Gpu3DRenderer::drawFrameGxHwTnl()
                     memset(gp, 0, sizeof(gp));
                     gp[0][0] = 1.0f;
                     gp[1][1] = 1.0f;
-                    gp[2][2] = wBuf ? 0.0f : proj.m[3][0];
-                    gp[2][3] = wBuf ? -wNear : proj.m[3][1];
+                    gp[2][2] = wMap ? 0.0f : proj.m[3][0];
+                    gp[2][3] = wMap ? -wNear : proj.m[3][1];
                     gp[3][2] = -1.0f;
                     GX_LoadProjectionMtx(gp, GX_PERSPECTIVE);
                     curProj = b.projMtxIdx;
