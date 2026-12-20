@@ -21,10 +21,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # PyPI has no 23.1.6 wheel (it goes 23.1.5 -> 23.1.8). 23.1.8 formats this tree
+      # exactly like the 23.1.6 the tree was formatted with.
       - name: Install pinned clang-format
         run: |
           python3 -m venv "$RUNNER_TEMP/clang-format"
-          "$RUNNER_TEMP/clang-format/bin/pip" install -q clang-format==23.1.6
+          "$RUNNER_TEMP/clang-format/bin/pip" install -q clang-format==23.1.8
           echo "$RUNNER_TEMP/clang-format/bin" >> "$GITHUB_PATH"
 
       - name: Check formatting (pull request)
