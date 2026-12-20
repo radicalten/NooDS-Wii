@@ -315,3 +315,22 @@ the successor shift), GPU3D 18.4%, interpreter instruction handlers (fallbacks) 
 events/IO 2.8%, SPU 1.1%. Within GPU3D: `shim_gpu3dCommands` 5.0%, `normalCmdSlow` 4.8%, `writeGxFifoBulk` 1.4%, `addVertexHw`
 1.3%, `writeGxFifo` 1.3%, `addEntry` 1.0%, HW T&L draw 1.7%. `normalCmdSlow` runs for nearly every NORMAL (the result cache rarely
 hits because the key includes a per-object epoch), at roughly 0.4 us each.
+
+### Upper bound with all ARM-side cost removed (puppy-select scene, default harness timing)
+
+The sampler can also write MEM1 at `DOLPHIN_PCS_TO` (`DOLPHIN_PCS_MEM1=1`, file `$DOLPHIN_PCS_OUT.mem1`), so the
+JIT code pool (`ArmPpcJit::codePool`, at 0x80859000 in that build, 5.5 MB used) can be disassembled next to its sample counts.
+
+- The hottest pool windows are the shared stubs written first, not guest blocks. The inline dispatcher for indirect
+  branches (returns, `ldr pc`, `pop {pc}`) is about 40 PPC instructions per lookup and holds about 1.8% of all samples.
+  Compiled guest blocks hold about 25%, roughly 14 PPC instructions per ARM instruction executed.
+- Interpreter handlers called from inside compiled blocks (shared slow-call trampoline) run about 5.5k times per
+  frame. About half are ARM7 interrupt glue and SPI accesses: ARM7 takes roughly 130 interrupts per frame in this scene,
+  consistent with timer-driven microphone sampling. Dispatcher-level fallbacks to the interpreter are only about 1k
+  instructions per frame.
+- Raising `GPU3D_IDLE_DELAY` (64, 512) does not help (23.97 / 23.89 ms against 23.5).
+
+JIT pool, run loop and interpreter handlers together are about 62% of the frame (14.6 ms of 23.5). With all of it
+removed, the remaining 38% (GPU3D, 2D, events, SPU, memory slow paths) is still about 8.9 ms against a 10.2 ms budget.
+So 100% in this scene on calibrated timing needs ARM execution about 11 times cheaper than now, or a smaller ARM cut
+combined with large cuts to GPU3D and the render floor. No single item measured here is worth more than about 1.5 ms.
