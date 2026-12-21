@@ -408,3 +408,15 @@ pool addresses can be disassembled afterwards.
 - `emulation.screenshot("name")` is added by the patch; use it for real frame captures. The G2 `fb_dump.bin` decode is only reliable for 2D-only frames, so compare against Dolphin screenshots before treating a picture as corrupt.
 - `INPUT_A_REPEAT2_FROM/TO` is a second A-repeat window (same period/length). Pressing A on a keyboard screen switches the game to button-cursor mode where touch taps stop working, so type with `TAPS` and confirm with a tap, and keep A presses off keyboard screens.
 - The Wii U VC dump (Rev 1) runs at the same speed as the USA Rev 0 ROM in this harness.
+
+### Sampling profiler
+The patch adds `emulation.pcprof_start(interval[, ptr, lo, hi])` and `emulation.pcprof_dump(path)`. Every `interval`
+emulated Broadway cycles it records:
+- the PC, written to `path` as `pc count` lines;
+- with `ptr` (the address of `g_harnessArm9Pc` or `g_harnessArm7Pc`, exported by scripted-input builds), the emulated ARM
+  PC when the host PC is in `[lo, hi)`, written to `path.guest` as `hostpc guestpc count`;
+- the call stack (PC, LR and four return addresses from the r1 back chain), written to `path.stack`.
+
+`stacks.py <nm -C -S output> <path.stack> <total samples> <function> [N]` groups the samples taken inside a function by
+caller chain. Idle time shows up as `KThreadIdleMain`, so a high share there means the emulator thread is blocked; on the
+Wild World loading screens that was the SD card driver waiting for IOS.

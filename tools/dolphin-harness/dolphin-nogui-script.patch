@@ -46,10 +46,10 @@ index 539bbe7..af77f42 100644
    Core::Shutdown(Core::System::GetInstance());
    s_platform.reset();
 diff --git a/Source/Core/Scripting/Python/Modules/emulationmodule.cpp b/Source/Core/Scripting/Python/Modules/emulationmodule.cpp
-index 28cdb03..337e397 100644
+index 28cdb03..7437ed0 100644
 --- a/Source/Core/Scripting/Python/Modules/emulationmodule.cpp
 +++ b/Source/Core/Scripting/Python/Modules/emulationmodule.cpp
-@@ -4,6 +4,16 @@
+@@ -4,6 +4,18 @@
  
  #include "Scripting/Python/Modules/emulationmodule.h"
  
@@ -61,12 +61,14 @@ index 28cdb03..337e397 100644
 +#include <algorithm>
 +#include <cstdio>
 +#include <unordered_map>
++#include <array>
++#include <map>
 +#include <string>
 +#include <vector>
  #include "Core/HW/ProcessorInterface.h"
  #include "Core/Movie.h"
  #include "Core/System.h"
-@@ -48,6 +58,97 @@ static PyObject* EmulationReset(PyObject* self)
+@@ -48,6 +60,132 @@ static PyObject* EmulationReset(PyObject* self)
    Py_RETURN_NONE;
  }
  
@@ -88,6 +90,8 @@ index 28cdb03..337e397 100644
 +// guestAddr (a pointer to the emulated CPU's program counter) in a second histogram.
 +static std::unordered_map<u64, u64> s_guestHist;
 +static u32 s_guestPtrAddr = 0, s_guestLo = 0, s_guestHi = 0;
++// Call stacks: PC, LR and the return addresses of up to four frames found through the r1 back chain.
++static std::map<std::array<u32, 6>, u64> s_stackHist;
 +
 +static void PcProfileCallback(Core::System& system, u64 userdata, s64 cyclesLate)
 +{
@@ -101,6 +105,25 @@ index 28cdb03..337e397 100644
 +    const u32 ptr = mem.Read_U32(s_guestPtrAddr & 0x3FFFFFFF);
 +    if (ptr)
 +      s_guestHist[((u64)pc << 32) | mem.Read_U32(ptr & 0x3FFFFFFF)]++;
++  }
++  {
++    auto& ppc = system.GetPPCState();
++    auto& mem = system.GetMemory();
++    std::array<u32, 6> st{};
++    st[0] = pc;
++    st[1] = ppc.spr[SPR_LR];
++    u32 sp = ppc.gpr[1];
++    for (int i = 2; i < 6; i++)
++    {
++      if ((sp & 0xF0000000u) != 0x80000000u && (sp & 0xF0000000u) != 0x90000000u)
++        break;
++      const u32 back = mem.Read_U32(sp & 0x3FFFFFFF);
++      if (back <= sp || ((back & 0xF0000000u) != 0x80000000u && (back & 0xF0000000u) != 0x90000000u))
++        break;
++      st[i] = mem.Read_U32((back + 4) & 0x3FFFFFFF);
++      sp = back;
++    }
++    s_stackHist[st]++;
 +  }
 +  s_pcSamples++;
 +  s64 next = s_pcInterval - cyclesLate;
@@ -119,6 +142,7 @@ index 28cdb03..337e397 100644
 +  s_guestLo = (u32)lo;
 +  s_guestHi = (u32)hi;
 +  s_guestHist.clear();
++  s_stackHist.clear();
 +  EmulationModuleState* state = Py::GetState<EmulationModuleState>(self);
 +  auto& ct = state->system->GetCoreTiming();
 +  if (!s_pcEvent)
@@ -146,6 +170,19 @@ index 28cdb03..337e397 100644
 +      std::fprintf(f, "%08x %llu\n", pc, (unsigned long long)n);
 +    std::fclose(f);
 +  }
++  if (!s_stackHist.empty())
++  {
++    std::vector<std::pair<std::array<u32, 6>, u64>> g(s_stackHist.begin(), s_stackHist.end());
++    std::sort(g.begin(), g.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
++    const std::string spath = std::string(path) + ".stack";
++    if (FILE* f = std::fopen(spath.c_str(), "w"))
++    {
++      for (const auto& [k, n] : g)
++        std::fprintf(f, "%08x %08x %08x %08x %08x %08x %llu\n", k[0], k[1], k[2], k[3], k[4], k[5],
++                     (unsigned long long)n);
++      std::fclose(f);
++    }
++  }
 +  if (!s_guestHist.empty())
 +  {
 +    std::vector<std::pair<u64, u64>> g(s_guestHist.begin(), s_guestHist.end());
@@ -164,7 +201,7 @@ index 28cdb03..337e397 100644
  static void SetupEmulationModule(PyObject* module, EmulationModuleState* state)
  {
    Core::System* system = PyScripting::PyScriptingBackend::GetCurrent()->GetSystem();
-@@ -60,6 +161,9 @@ PyMODINIT_FUNC PyInit_emulation()
+@@ -60,6 +198,9 @@ PyMODINIT_FUNC PyInit_emulation()
        Py::MakeMethodDef<EmulationResume>("resume"),
        Py::MakeMethodDef<EmulationPause>("pause"),
        Py::MakeMethodDef<EmulationReset>("reset"),
