@@ -46,18 +46,25 @@ index 539bbe7..af77f42 100644
    Core::Shutdown(Core::System::GetInstance());
    s_platform.reset();
 diff --git a/Source/Core/Scripting/Python/Modules/emulationmodule.cpp b/Source/Core/Scripting/Python/Modules/emulationmodule.cpp
-index 28cdb03..3a613a8 100644
+index 28cdb03..4bd7f9b 100644
 --- a/Source/Core/Scripting/Python/Modules/emulationmodule.cpp
 +++ b/Source/Core/Scripting/Python/Modules/emulationmodule.cpp
-@@ -4,6 +4,7 @@
+@@ -4,6 +4,14 @@
  
  #include "Scripting/Python/Modules/emulationmodule.h"
  
 +#include "Core/Core.h"
++#include "Core/CoreTiming.h"
++#include "Core/PowerPC/PowerPC.h"
++
++#include <algorithm>
++#include <cstdio>
++#include <unordered_map>
++#include <vector>
  #include "Core/HW/ProcessorInterface.h"
  #include "Core/Movie.h"
  #include "Core/System.h"
-@@ -48,6 +49,15 @@ static PyObject* EmulationReset(PyObject* self)
+@@ -48,6 +56,68 @@ static PyObject* EmulationReset(PyObject* self)
    Py_RETURN_NONE;
  }
  
@@ -70,14 +77,69 @@ index 28cdb03..3a613a8 100644
 +  Py_RETURN_NONE;
 +}
 +
++// Sampling profiler: every N emulated CPU cycles record the Broadway PC.
++static std::unordered_map<u32, u64> s_pcHist;
++static s64 s_pcInterval = 0;
++static CoreTiming::EventType* s_pcEvent = nullptr;
++static u64 s_pcSamples = 0;
++
++static void PcProfileCallback(Core::System& system, u64 userdata, s64 cyclesLate)
++{
++  if (s_pcInterval <= 0)
++    return;
++  s_pcHist[system.GetPPCState().pc]++;
++  s_pcSamples++;
++  s64 next = s_pcInterval - cyclesLate;
++  if (next < 1)
++    next = 1;
++  system.GetCoreTiming().ScheduleEvent(next, s_pcEvent);
++}
++
++static PyObject* EmulationPcProfStart(PyObject* self, PyObject* args)
++{
++  long long interval = 0;
++  if (!PyArg_ParseTuple(args, "L", &interval))
++    return nullptr;
++  EmulationModuleState* state = Py::GetState<EmulationModuleState>(self);
++  auto& ct = state->system->GetCoreTiming();
++  if (!s_pcEvent)
++    s_pcEvent = ct.RegisterEvent("ScriptPcProfile", PcProfileCallback);
++  s_pcHist.clear();
++  s_pcSamples = 0;
++  const bool was = s_pcInterval > 0;
++  s_pcInterval = interval;
++  if (!was && interval > 0)
++    ct.ScheduleEvent(interval, s_pcEvent, 0, CoreTiming::FromThread::ANY);
++  Py_RETURN_NONE;
++}
++
++static PyObject* EmulationPcProfDump(PyObject* self, PyObject* args)
++{
++  const char* path = nullptr;
++  if (!PyArg_ParseTuple(args, "s", &path))
++    return nullptr;
++  std::vector<std::pair<u32, u64>> v(s_pcHist.begin(), s_pcHist.end());
++  std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
++  if (FILE* f = std::fopen(path, "w"))
++  {
++    std::fprintf(f, "samples %llu interval %lld\n", (unsigned long long)s_pcSamples, (long long)s_pcInterval);
++    for (const auto& [pc, n] : v)
++      std::fprintf(f, "%08x %llu\n", pc, (unsigned long long)n);
++    std::fclose(f);
++  }
++  Py_RETURN_NONE;
++}
++
  static void SetupEmulationModule(PyObject* module, EmulationModuleState* state)
  {
    Core::System* system = PyScripting::PyScriptingBackend::GetCurrent()->GetSystem();
-@@ -60,6 +70,7 @@ PyMODINIT_FUNC PyInit_emulation()
+@@ -60,6 +130,9 @@ PyMODINIT_FUNC PyInit_emulation()
        Py::MakeMethodDef<EmulationResume>("resume"),
        Py::MakeMethodDef<EmulationPause>("pause"),
        Py::MakeMethodDef<EmulationReset>("reset"),
 +      {"screenshot", EmulationScreenshot, METH_VARARGS, "Saves a screenshot with the given name"},
++      {"pcprof_start", EmulationPcProfStart, METH_VARARGS, "Sample the CPU PC every N cycles (0 stops)"},
++      {"pcprof_dump", EmulationPcProfDump, METH_VARARGS, "Write the PC histogram to a file"},
  
        {nullptr, nullptr, 0, nullptr}  // Sentinel
    };

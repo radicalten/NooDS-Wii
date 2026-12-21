@@ -13,7 +13,7 @@ E=${DOL%.dol}.elf
 g(){ $NM -C "$E" | awk -v n="$1" '{ if ($3==n) print $1 }'; }
 CUR=$(g "NoodsTestHarness::currentFrame"); MAX=$(g "NoodsTestHarness::maxFrames")
 [ -n "$CUR" ] && [ -n "$MAX" ] || { echo "symbols not found in $E"; exit 2; }
-printf "CUR=0x%s\nMAX=0x%s\nOOMREQ=0x%s\nOOMWHAT=0x%s\nOOMA1=0x%s\nOOMA2=0x%s\nHU=0x%s\nHA=0x%s\nHF=0x%s\nA2F=0x%s\nA2H=0x%s\nA2L=0x%s\nA1H=0x%s\nA1L=0x%s\nACC=0x%s\n" $CUR $MAX "$(g g_oomReq)" "$(g g_oomWhat)" "$(g g_oomA1)" "$(g g_oomA2)" "$(g g_heapUsed)" "$(g g_heapArena)" "$(g g_heapFree)" "$(g g_a2Free)" "$(g g_a2Hi)" "$(g g_a2Lo)" "$(g g_a1Hi)" "$(g g_a1Lo)" "$(g NoodsTestHarness::accumFrameUs)" > $H/syms.py
+printf "CUR=0x%s\nMAX=0x%s\nOOMREQ=0x%s\nOOMWHAT=0x%s\nOOMA1=0x%s\nOOMA2=0x%s\nHU=0x%s\nHA=0x%s\nHF=0x%s\nA2F=0x%s\nA2H=0x%s\nA2L=0x%s\nA1H=0x%s\nA1L=0x%s\nACC=0x%s\nPOOLP=0x%s\nPOOLW=0x%s\nBT9=0x%s\nEVC=0x%s\n" $CUR $MAX "$(g g_oomReq)" "$(g g_oomWhat)" "$(g g_oomA1)" "$(g g_oomA2)" "$(g g_heapUsed)" "$(g g_heapArena)" "$(g g_heapFree)" "$(g g_a2Free)" "$(g g_a2Hi)" "$(g g_a2Lo)" "$(g g_a1Hi)" "$(g g_a1Lo)" "$(g NoodsTestHarness::accumFrameUs)" "$(g ArmPpcJit::codePool)" "$(g ArmPpcJit::poolWordsUsed)" "$(g ArmPpcJit::blockTable)" "$(g g_evCnt)" > $H/syms.py
 "$DOLPHIN" -u $H/udir -v OGL --script $H/bench.py -e "$DOL" > $H/o.log 2>&1 &
 P=$!; start=$(date +%s); lastsz=-1; lastchg=$start; why="max wall ${T}s"
 while :; do
