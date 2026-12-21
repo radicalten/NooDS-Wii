@@ -2138,7 +2138,8 @@ int ArmPpcJit::execIoWaitLoop(Interpreter *cpu, uint32_t packed, uint32_t instrP
     Interpreter &arm7 = core->interpreter[1];
     const uint32_t t0 = core->globalCycles;
     const uint32_t ev = core->events.frontCycles;
-    uint32_t lim = (!core->gbaMode && linkLimit) ? linkLimit : (arm7.halted ? ev : (arm7.cycles < ev ? arm7.cycles : ev));
+    uint32_t lim =
+        (!core->gbaMode && linkLimit) ? linkLimit : (arm7.halted ? ev : (arm7.cycles < ev ? arm7.cycles : ev));
     if ((int32_t)(ev - lim) < 0) lim = ev;
     if ((int32_t)(lim - t0) <= (int32_t)kPass) return 0;
     const uint32_t passes = (lim - t0 - 1u) / kPass;
