@@ -1986,7 +1986,8 @@ int ArmPpcJit::execCardPollLoop(Interpreter *cpu, uint32_t packedRegs, uint32_t 
     uint32_t vflag = cpu->cpsr & (1u << 28);
     auto limitNow = [&]() -> uint32_t {
         const uint32_t ev = core->events.frontCycles;
-        uint32_t lim = (!core->gbaMode && linkLimit) ? linkLimit : (arm7.halted ? ev : (arm7.cycles < ev ? arm7.cycles : ev));
+        uint32_t lim =
+            (!core->gbaMode && linkLimit) ? linkLimit : (arm7.halted ? ev : (arm7.cycles < ev ? arm7.cycles : ev));
         return (int32_t)(ev - lim) < 0 ? ev : lim;
     };
 
