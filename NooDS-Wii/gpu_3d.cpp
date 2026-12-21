@@ -560,7 +560,11 @@ bool Gpu3D::hasReadyRawCommand()
         }
         if (rawFifo.decCmds == 0) return false;
     }
-    return rawFifo.entryCount >= paramCounts[(uint8_t)rawFifo.decCmds];
+    // entryCount also counts parameterless commands, so it can reach the parameter count while the
+    // buffer still lacks the words: the runner then consumes nothing and a zero-delay reschedule
+    // would spin forever (Super Mario 64 DS after the title screen).
+    const uint32_t need = paramCounts[(uint8_t)rawFifo.decCmds];
+    return rawFifo.entryCount >= need && rawFifo.wordCount >= need;
 }
 
 void Gpu3D::flushRawToEntry()
@@ -1185,7 +1189,7 @@ stop_raw_batch:
     if (fifoEntries <= 256u) core->interpreter[0].unhalt(1);
 
     if (state != GX_HALTED) {
-        if (hasReadyRawCommand())
+        if (cycles != 0 && hasReadyRawCommand())
             core->schedule(GPU3D_COMMANDS, cycles);
         else
             state = GX_IDLE;
