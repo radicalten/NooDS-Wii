@@ -21,7 +21,8 @@
 #include <ctime>
 #include "core.h"
 
-void Rtc::saveState(FILE *file) {
+void Rtc::saveState(FILE *file)
+{
     // Write state data to the file
     fwrite(&csCur, sizeof(csCur), 1, file);
     fwrite(&sckCur, sizeof(sckCur), 1, file);
@@ -35,7 +36,8 @@ void Rtc::saveState(FILE *file) {
     fwrite(&gpControl, sizeof(gpControl), 1, file);
 }
 
-void Rtc::loadState(FILE *file) {
+void Rtc::loadState(FILE *file)
+{
     // Read state data from the file
     fread(&csCur, sizeof(csCur), 1, file);
     fread(&sckCur, sizeof(sckCur), 1, file);
@@ -49,7 +51,8 @@ void Rtc::loadState(FILE *file) {
     fread(&gpControl, sizeof(gpControl), 1, file);
 }
 
-void Rtc::updateRtc(bool cs, bool sck, bool sio) {
+void Rtc::updateRtc(bool cs, bool sck, bool sio)
+{
     if (cs) {
         // Transfer a bit to the RTC when SCK changes from low to high
         if (!sckCur && sck) {
@@ -64,20 +67,17 @@ void Rtc::updateRtc(bool cs, bool sck, bool sio) {
                         value |= ((command >> i) & BIT(0)) << (7 - i);
                     command = value;
                 }
-            }
-            else if (command & BIT(0)) {
+            } else if (command & BIT(0)) {
                 // Read a bit from an RTC register
                 sio = readRegister((command >> 1) & 0x7);
-            }
-            else {
+            } else {
                 // Write a bit to an RTC register
                 writeRegister((command >> 1) & 0x7, sio);
             }
 
             writeCount++;
         }
-    }
-    else {
+    } else {
         // Reset the transfer when CS is low
         writeCount = 0;
         command = 0;
@@ -95,7 +95,8 @@ static uint32_t s_rtcPinLastCyc = 0;
 static uint64_t s_rtcPinTotalCyc = 0;
 #endif
 
-void Rtc::updateDateTime() {
+void Rtc::updateDateTime()
+{
 #if (defined(NOODS_G2_SCRIPTED_INPUT) && NOODS_G2_SCRIPTED_INPUT) || (defined(NOODS_BENCH_HW) && NOODS_BENCH_HW)
     // Pin RTC in harness/bench builds to 2026-01-01 12:00:00 UTC + emulated seconds
     // so wall-clock jitter never alters RTC reads across runs or pool sizes.
@@ -117,11 +118,10 @@ void Rtc::updateDateTime() {
     std::tm *time = std::localtime(&t);
 #endif
     time->tm_year %= 100; // The DS only counts years 2000-2099
-    time->tm_mon++; // The DS starts month values at 1, not 0
+    time->tm_mon++;       // The DS starts month values at 1, not 0
 
     // Convert to 12-hour format if enabled
-    if (!(control & BIT(core->gbaMode ? 6 : 1)))
-        time->tm_hour %= 12;
+    if (!(control & BIT(core->gbaMode ? 6 : 1))) time->tm_hour %= 12;
 
     // Save to the date and time registers in BCD format
     // Index 3 contains the day of the week, but most things don't care
@@ -133,11 +133,11 @@ void Rtc::updateDateTime() {
     dateTime[6] = ((time->tm_sec / 10) << 4) | (time->tm_sec % 10);
 
     // Set the AM/PM bit
-    if (time->tm_hour >= 12)
-        dateTime[4] |= BIT(6 << core->gbaMode);
+    if (time->tm_hour >= 12) dateTime[4] |= BIT(6 << core->gbaMode);
 }
 
-void Rtc::reset() {
+void Rtc::reset()
+{
 #if (defined(NOODS_G2_SCRIPTED_INPUT) && NOODS_G2_SCRIPTED_INPUT) || (defined(NOODS_BENCH_HW) && NOODS_BENCH_HW)
     s_rtcPinCore = nullptr;
     s_rtcPinLastCyc = 0;
@@ -151,7 +151,8 @@ void Rtc::reset() {
     gpControl = 0;
 }
 
-bool Rtc::readRegister(uint8_t index) {
+bool Rtc::readRegister(uint8_t index)
+{
     if (core->gbaMode) {
         // Read a bit from a GBA RTC register
         switch (index) {
@@ -195,11 +196,12 @@ bool Rtc::readRegister(uint8_t index) {
     }
 }
 
-void Rtc::writeRegister(uint8_t index, bool value) {
+void Rtc::writeRegister(uint8_t index, bool value)
+{
     if (core->gbaMode) {
         // Read a bit from a GBA RTC register
         switch (index) {
-        case 1: // Control
+        case 1:                             // Control
             if (BIT(writeCount & 7) & 0x6A) // R/W bits
                 control = (control & ~BIT(writeCount & 7)) | (value << (writeCount & 7));
             return;
@@ -212,7 +214,7 @@ void Rtc::writeRegister(uint8_t index, bool value) {
 
     // Write a bit to an NDS RTC register
     switch (index) {
-    case 0: // Status 1
+    case 0:                                        // Status 1
         if ((BIT(writeCount & 7) & 0x01) && value) // Reset bit
             reset();
         else if (BIT(writeCount & 7) & 0x0E) // R/W bits
@@ -225,7 +227,8 @@ void Rtc::writeRegister(uint8_t index, bool value) {
     }
 }
 
-void Rtc::writeRtc(uint8_t value) {
+void Rtc::writeRtc(uint8_t value)
+{
     // Write to the RTC register
     rtc = value & ~0x07;
 
@@ -236,7 +239,8 @@ void Rtc::writeRtc(uint8_t value) {
     updateRtc(cs, sck, sio);
 }
 
-void Rtc::writeGpData(uint16_t mask, uint16_t value) {
+void Rtc::writeGpData(uint16_t mask, uint16_t value)
+{
     if (mask & 0xFF) {
         // Change the CS/SCK/SIO bits if writable and update the RTC
         bool cs = (gpDirection & BIT(2)) ? (value & BIT(2)) : csCur;
@@ -246,16 +250,17 @@ void Rtc::writeGpData(uint16_t mask, uint16_t value) {
     }
 }
 
-void Rtc::writeGpDirection(uint16_t mask, uint16_t value) {
+void Rtc::writeGpDirection(uint16_t mask, uint16_t value)
+{
     // Write to the GP_DIRECTION register
     mask &= 0x000F;
     gpDirection = (gpDirection & ~mask) | (value & mask);
 }
 
-void Rtc::writeGpControl(uint16_t mask, uint16_t value) {
+void Rtc::writeGpControl(uint16_t mask, uint16_t value)
+{
     // Only allow enabling register reads if an RTC was detected
-    if (!gpRtc)
-        return;
+    if (!gpRtc) return;
 
     // Write to the GP_CONTROL register
     mask &= 0x0001;
@@ -265,7 +270,8 @@ void Rtc::writeGpControl(uint16_t mask, uint16_t value) {
     core->memory.updateMap7(0x8000000, 0x8001000);
 }
 
-uint8_t Rtc::readRtc() {
+uint8_t Rtc::readRtc()
+{
     // Get the CS/SCK/SIO bits if readable and read from the RTC register
     bool cs = csCur;
     bool sck = (rtc & BIT(5)) ? 0 : sckCur;
@@ -273,7 +279,8 @@ uint8_t Rtc::readRtc() {
     return rtc | (cs << 2) | (sck << 1) | (sio << 0);
 }
 
-uint16_t Rtc::readGpData() {
+uint16_t Rtc::readGpData()
+{
     // Get the CS/SCK/SIO bits if readable and read from the GP_DATA register
     bool cs = (gpDirection & BIT(2)) ? 0 : csCur;
     bool sio = (gpDirection & BIT(1)) ? 0 : sioCur;

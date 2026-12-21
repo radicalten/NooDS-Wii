@@ -25,23 +25,15 @@
 #include <vector>
 
 extern "C" {
-    #include <tuxedo/thread.h>
+#include <tuxedo/thread.h>
 }
 
 class Core;
 
-enum PacketType {
-    LOC1_FRAME,
-    CMD_FRAME,
-    LOC2_FRAME,
-    LOC3_FRAME,
-    BEACON_FRAME,
-    CMD_REPLY,
-    CMD_ACK
-};
+enum PacketType { LOC1_FRAME, CMD_FRAME, LOC2_FRAME, LOC3_FRAME, BEACON_FRAME, CMD_REPLY, CMD_ACK };
 
 class Wifi {
-public:
+  public:
     Wifi(Core *core);
     void saveState(FILE *file);
     void loadState(FILE *file);
@@ -49,52 +41,178 @@ public:
     void addConnection(Core *core);
     void remConnection(Core *core);
 
-    bool shouldSchedule() { return (!connections.empty() || wUsCountcnt) && !scheduled; }
+    bool shouldSchedule()
+    {
+        return (!connections.empty() || wUsCountcnt) && !scheduled;
+    }
     void scheduleInit();
     void countMs();
     void transmitPacket(PacketType type);
 
-    uint16_t readWModeWep() { return wModeWep; }
-    uint16_t readWTxstatCnt() { return wTxstatCnt; }
-    uint16_t readWIrf() { return wIrf; }
-    uint16_t readWIe() { return wIe; }
-    uint16_t readWMacaddr(int index) { return wMacaddr[index]; }
-    uint16_t readWBssid(int index) { return wBssid[index]; }
-    uint16_t readWAidFull() { return wAidFull; }
-    uint16_t readWRxcnt() { return wRxcnt; }
-    uint16_t readWPowerstate() { return wPowerstate; }
-    uint16_t readWPowerforce() { return wPowerforce; }
-    uint16_t readWRxbufBegin() { return wRxbufBegin; }
-    uint16_t readWRxbufEnd() { return wRxbufEnd; }
-    uint16_t readWRxbufWrcsr() { return wRxbufWrcsr >> 1; }
-    uint16_t readWRxbufWrAddr() { return wRxbufWrAddr; }
-    uint16_t readWRxbufRdAddr() { return wRxbufRdAddr; }
-    uint16_t readWRxbufReadcsr() { return wRxbufReadcsr; }
-    uint16_t readWRxbufGap() { return wRxbufGap; }
-    uint16_t readWRxbufGapdisp() { return wRxbufGapdisp;}
-    uint16_t readWRxbufCount() { return wRxbufCount; }
-    uint16_t readWTxbufWrAddr() { return wTxbufWrAddr; }
-    uint16_t readWTxbufCount() { return wTxbufCount; }
-    uint16_t readWTxbufGap() { return wTxbufGap; }
-    uint16_t readWTxbufGapdisp() { return wTxbufGapdisp; }
-    uint16_t readWTxbufLoc(PacketType type) { return wTxbufLoc[type]; }
-    uint16_t readWBeaconInt() { return wBeaconInt; }
-    uint16_t readWTxbufReply1() { return wTxbufReply1; }
-    uint16_t readWTxbufReply2() { return wTxbufReply2; }
-    uint16_t readWTxreqRead() { return wTxreqRead; }
-    uint16_t readWTxstat() { return wTxstat; }
-    uint16_t readWUsCountcnt() { return wUsCountcnt; }
-    uint16_t readWUsComparecnt() { return wUsComparecnt; }
-    uint16_t readWCmdCountcnt() { return wCmdCountcnt; }
-    uint16_t readWUsCompare(int index) { return wUsCompare >> (index * 16); }
-    uint16_t readWUsCount(int index) { return wUsCount >> (index * 16); }
-    uint16_t readWPreBeacon() { return wPreBeacon; }
-    uint16_t readWCmdCount() { return wCmdCount; }
-    uint16_t readWBeaconCount() { return wBeaconCount; }
-    uint16_t readWConfig(int index) { return wConfig[index]; }
-    uint16_t readWPostBeacon() { return wPostBeacon; }
-    uint16_t readWBbRead() { return wBbRead; }
-    uint16_t readWTxSeqno() { return wTxSeqno; }
+    uint16_t readWModeWep()
+    {
+        return wModeWep;
+    }
+    uint16_t readWTxstatCnt()
+    {
+        return wTxstatCnt;
+    }
+    uint16_t readWIrf()
+    {
+        return wIrf;
+    }
+    uint16_t readWIe()
+    {
+        return wIe;
+    }
+    uint16_t readWMacaddr(int index)
+    {
+        return wMacaddr[index];
+    }
+    uint16_t readWBssid(int index)
+    {
+        return wBssid[index];
+    }
+    uint16_t readWAidFull()
+    {
+        return wAidFull;
+    }
+    uint16_t readWRxcnt()
+    {
+        return wRxcnt;
+    }
+    uint16_t readWPowerstate()
+    {
+        return wPowerstate;
+    }
+    uint16_t readWPowerforce()
+    {
+        return wPowerforce;
+    }
+    uint16_t readWRxbufBegin()
+    {
+        return wRxbufBegin;
+    }
+    uint16_t readWRxbufEnd()
+    {
+        return wRxbufEnd;
+    }
+    uint16_t readWRxbufWrcsr()
+    {
+        return wRxbufWrcsr >> 1;
+    }
+    uint16_t readWRxbufWrAddr()
+    {
+        return wRxbufWrAddr;
+    }
+    uint16_t readWRxbufRdAddr()
+    {
+        return wRxbufRdAddr;
+    }
+    uint16_t readWRxbufReadcsr()
+    {
+        return wRxbufReadcsr;
+    }
+    uint16_t readWRxbufGap()
+    {
+        return wRxbufGap;
+    }
+    uint16_t readWRxbufGapdisp()
+    {
+        return wRxbufGapdisp;
+    }
+    uint16_t readWRxbufCount()
+    {
+        return wRxbufCount;
+    }
+    uint16_t readWTxbufWrAddr()
+    {
+        return wTxbufWrAddr;
+    }
+    uint16_t readWTxbufCount()
+    {
+        return wTxbufCount;
+    }
+    uint16_t readWTxbufGap()
+    {
+        return wTxbufGap;
+    }
+    uint16_t readWTxbufGapdisp()
+    {
+        return wTxbufGapdisp;
+    }
+    uint16_t readWTxbufLoc(PacketType type)
+    {
+        return wTxbufLoc[type];
+    }
+    uint16_t readWBeaconInt()
+    {
+        return wBeaconInt;
+    }
+    uint16_t readWTxbufReply1()
+    {
+        return wTxbufReply1;
+    }
+    uint16_t readWTxbufReply2()
+    {
+        return wTxbufReply2;
+    }
+    uint16_t readWTxreqRead()
+    {
+        return wTxreqRead;
+    }
+    uint16_t readWTxstat()
+    {
+        return wTxstat;
+    }
+    uint16_t readWUsCountcnt()
+    {
+        return wUsCountcnt;
+    }
+    uint16_t readWUsComparecnt()
+    {
+        return wUsComparecnt;
+    }
+    uint16_t readWCmdCountcnt()
+    {
+        return wCmdCountcnt;
+    }
+    uint16_t readWUsCompare(int index)
+    {
+        return wUsCompare >> (index * 16);
+    }
+    uint16_t readWUsCount(int index)
+    {
+        return wUsCount >> (index * 16);
+    }
+    uint16_t readWPreBeacon()
+    {
+        return wPreBeacon;
+    }
+    uint16_t readWCmdCount()
+    {
+        return wCmdCount;
+    }
+    uint16_t readWBeaconCount()
+    {
+        return wBeaconCount;
+    }
+    uint16_t readWConfig(int index)
+    {
+        return wConfig[index];
+    }
+    uint16_t readWPostBeacon()
+    {
+        return wPostBeacon;
+    }
+    uint16_t readWBbRead()
+    {
+        return wBbRead;
+    }
+    uint16_t readWTxSeqno()
+    {
+        return wTxSeqno;
+    }
     uint16_t readWRxbufRdData();
 
     void writeWModeWep(uint16_t mask, uint16_t value);
@@ -139,10 +257,10 @@ public:
     void writeWBbWrite(uint16_t mask, uint16_t value);
     void writeWIrfSet(uint16_t mask, uint16_t value);
 
-private:
+  private:
     Core *core;
-    std::vector<Wifi*> connections;
-    std::vector<uint16_t*> packets;
+    std::vector<Wifi *> connections;
+    std::vector<uint16_t *> packets;
     bool scheduled = false;
 
     uint16_t wModeWep = 0;
@@ -188,11 +306,8 @@ private:
     uint16_t wTxSeqno = 0;
 
     uint8_t bbRegisters[0x100] = {};
-    uint16_t wConfig[15] = {
-        0x0048, 0x4840, 0x0000, 0x0000, 0x0142,
-        0x8064, 0x0000, 0x2443, 0x0042, 0x0016,
-        0x0016, 0x0016, 0x162C, 0x0204, 0x0058
-    };
+    uint16_t wConfig[15] = {0x0048, 0x4840, 0x0000, 0x0000, 0x0142, 0x8064, 0x0000, 0x2443,
+                            0x0042, 0x0016, 0x0016, 0x0016, 0x162C, 0x0204, 0x0058};
 
     void sendInterrupt(int bit);
     void receivePackets();

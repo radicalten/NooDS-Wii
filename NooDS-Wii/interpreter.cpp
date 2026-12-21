@@ -39,7 +39,8 @@ extern uint32_t g_mpuPureJitStats[4];
 #if NOODS_ACWW_SAMPLE
 extern uint32_t g_acSampleRng[4];
 void AcwwSampleRecord(unsigned stream, uint32_t pc, uint32_t opcode, bool thumb);
-static inline void acwwMaybeSample(unsigned stream, uint32_t pc, uint32_t opcode, bool thumb) {
+static inline void acwwMaybeSample(unsigned stream, uint32_t pc, uint32_t opcode, bool thumb)
+{
     uint32_t v = g_acSampleRng[stream] * 1664525u + 1013904223u;
     g_acSampleRng[stream] = v;
     if ((v >> 20) == 0u) AcwwSampleRecord(stream, pc, opcode, thumb);
@@ -49,7 +50,7 @@ static inline void acwwMaybeSample(unsigned stream, uint32_t pc, uint32_t opcode
 // v1p190 diagnostics: why fastDispatch did not enter a compiled block.
 // Opt-in via NOODS_JIT_DISPATCH_STATS; printed by dumpStats only when enabled.
 
-extern uint32_t g_fdMissSub[2][6];   // 0 free slot, 1 pc collision, 2 opcode/epoch mismatch
+extern uint32_t g_fdMissSub[2][6]; // 0 free slot, 1 pc collision, 2 opcode/epoch mismatch
 extern uint32_t g_fdMissNull[2];
 
 #if NOODS_JIT && NOODS_JIT_BLOCKS
@@ -58,14 +59,18 @@ extern uint32_t g_fdMissNull[2];
 // d is never below 3; entries 0 and 1 are unused).
 struct LoopRecipTable {
     uint32_t v[256];
-    constexpr LoopRecipTable() : v() {
-        for (uint32_t d = 2; d < 256; d++) v[d] = (uint32_t)(((1ull << 32) + d - 1) / d);
+    constexpr LoopRecipTable() : v()
+    {
+        for (uint32_t d = 2; d < 256; d++)
+            v[d] = (uint32_t)(((1ull << 32) + d - 1) / d);
     }
 };
 inline constexpr LoopRecipTable g_loopRecip;
 
 template <typename RemFn>
-FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const bool arm7, const uint32_t shift, RemFn &&remFn) {
+FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const bool arm7, const uint32_t shift,
+                                         RemFn &&remFn)
+{
     const uint32_t cpsr = cpu->cpsr;
     const uint32_t r15 = cpu->registersUsr[15];
     uint8_t *const pd = cpu->pcData;
@@ -76,13 +81,19 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
     uint32_t instrPC, step, wantFlags;
     size_t bIdx;
     if (cpsr & 0x20u) {
-        if (__builtin_expect(((r15 + 2u) & 0xFFEu) == 0u, 0)) { DISPATCH_STAT(++g_fdWhy[arm7?1:0][FD_WRAP]); return 0; }
+        if (__builtin_expect(((r15 + 2u) & 0xFFEu) == 0u, 0)) {
+            DISPATCH_STAT(++g_fdWhy[arm7 ? 1 : 0][FD_WRAP]);
+            return 0;
+        }
         instrPC = r15 - 2u;
         step = 2u;
         wantFlags = (currentEpoch << 2) | 3u;
         bIdx = ((instrPC >> 1) ^ (instrPC >> 17)) & (BLOCK_TABLE_SIZE - 1);
     } else {
-        if (__builtin_expect(((r15 + 4u) & 0xFFCu) == 0u, 0)) { DISPATCH_STAT(++g_fdWhy[arm7?1:0][FD_WRAP]); return 0; }
+        if (__builtin_expect(((r15 + 4u) & 0xFFCu) == 0u, 0)) {
+            DISPATCH_STAT(++g_fdWhy[arm7 ? 1 : 0][FD_WRAP]);
+            return 0;
+        }
         const uint8_t cond = Interpreter::condition[((op0 >> 24) & 0xF0u) | (cpsr >> 28)];
         if (__builtin_expect(cond != 1, 0)) {
 #if NOODS_SKIP_FALSE
@@ -94,7 +105,7 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
                     const bool privileged = (cpsr & 0x1Fu) != 0x10u;
                     const uint32_t page = (r15 - 4u) >> 12;
                     if (privileged && core->cp15.mpuFastPriv) {
-                        if (page != core->cp15.execOkPage) {
+                        if (page != core->cp15.execOkPrivPage) {
                             if (!(core->cp15.getPagePerm(page) & 0x04)) return 0;
                             core->cp15.execOkPage = page;
                             core->cp15.execOkPriv = 1u;
@@ -105,8 +116,7 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
                         // is changed. The slow path checks instruction execute
                         // permission for this exact page and privilege level.
                         // Do not reuse the privileged execOkPage for user mode.
-                        if (!(core->cp15.getPagePerm(page) & (privileged ? 0x04u : 0x20u)))
-                            return 0;
+                        if (!(core->cp15.getPagePerm(page) & (privileged ? 0x04u : 0x20u))) return 0;
                     }
                 }
                 cpu->pipeline[0] = cpu->pipeline[1];
@@ -127,24 +137,29 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
 
     const BlockEntry *const table = arm7 ? blockTable[1] : arm9Table;
     const auto isBlock = [&](const BlockEntry *e) {
-        return e->pc == instrPC && e->opcode0 == op0 && e->opcode1 == cpu->pipeline[1] &&
-               e->epochAndFlags == wantFlags;
+        return e->pc == instrPC && e->opcode0 == op0 && e->opcode1 == cpu->pipeline[1] && e->epochAndFlags == wantFlags;
     };
     const BlockEntry *ep = &table[bIdx];
     if (__builtin_expect(!isBlock(ep), 0)) {
         // v1.113: a block whose slot was taken lives in one of the alternate slots.
         const size_t ways = spillFlag(table, bIdx) ? BLOCK_WAYS : 2;
         size_t way = 1;
-        do ep = &table[bIdx ^ BLOCK_WAY_XOR[way]];
+        do
+            ep = &table[bIdx ^ BLOCK_WAY_XOR[way]];
         while (!isBlock(ep) && ++way < ways);
         if (way == ways) {
 #if NOODS_JIT_DISPATCH_STATS
-            { const unsigned ci = arm7?1:0;
-              ++g_fdWhy[ci][FD_MISS];
-              g_fdMissNull[ci] += (pd == nullptr);
-              if (!ep || !(ep->epochAndFlags & 1u)) ++g_fdMissSub[ci][0];
-              else if (ep->pc != instrPC) ++g_fdMissSub[ci][1];
-              else ++g_fdMissSub[ci][2]; }
+            {
+                const unsigned ci = arm7 ? 1 : 0;
+                ++g_fdWhy[ci][FD_MISS];
+                g_fdMissNull[ci] += (pd == nullptr);
+                if (!ep || !(ep->epochAndFlags & 1u))
+                    ++g_fdMissSub[ci][0];
+                else if (ep->pc != instrPC)
+                    ++g_fdMissSub[ci][1];
+                else
+                    ++g_fdMissSub[ci][2];
+            }
 #endif
 #if NOODS_BUDGET_DISPATCH
             return tryBudgetStep(cpu, op0, (cpsr & 0x20u) != 0, true);
@@ -155,7 +170,7 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
     }
     const BlockEntry &e = *ep;
     if (__builtin_expect(e.pageEpoch != pageEpoch[arm7 ? 1 : 0][(instrPC >> 12) & (PAGE_EPOCH_SIZE - 1)], 0)) {
-        DISPATCH_STAT(++g_fdWhy[arm7?1:0][FD_STALE]);
+        DISPATCH_STAT(++g_fdWhy[arm7 ? 1 : 0][FD_STALE]);
 #if NOODS_BUDGET_DISPATCH
         return tryBudgetStep(cpu, op0, (cpsr & 0x20u) != 0);
 #else
@@ -173,13 +188,14 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
         {
             const bool priv = (cpsr & 0x1Fu) != 0x10u;
             const uint32_t page = instrPC >> 12;
-            if (__builtin_expect(page == core->cp15.execOkPage &&
-                                 priv == (core->cp15.execOkPriv != 0u), 1)) {
+            if (__builtin_expect(page == core->cp15.execOkPage && priv == (core->cp15.execOkPriv != 0u), 1)) {
                 // already proven executable for this privilege class
             } else {
                 const uint8_t pagePerm = core->cp15.getPagePerm(page);
                 if (__builtin_expect(!(pagePerm & (priv ? 0x04u : 0x20u)), 0)) {
-                    MPU_PATH_STAT(++g_mpuPureJitStats[3]); DISPATCH_STAT(++g_fdWhy[0][FD_MPU]); return 0;
+                    MPU_PATH_STAT(++g_mpuPureJitStats[3]);
+                    DISPATCH_STAT(++g_fdWhy[0][FD_MPU]);
+                    return 0;
                 }
                 core->cp15.execOkPage = page;
                 core->cp15.execOkPriv = priv ? 1u : 0u;
@@ -194,18 +210,17 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
             // different privilege level.
             const unsigned strictFlags = e.instrCount & 0x0700u;
             const uint8_t pagePerm = core->cp15.getPagePerm(instrPC >> 12);
-            const bool soloBranch = strictFlags == 0x0700u && soloBit &&
-                                    (pagePerm & (priv ? 0x01u : 0x08u));
+            const bool soloBranch = strictFlags == 0x0700u && soloBit && (pagePerm & (priv ? 0x01u : 0x08u));
             if ((strictFlags != 0x0500u && !soloBranch) || (e.prefixCycles >> 8) != 0u ||
                 !(pagePerm & (priv ? 0x04u : 0x20u))) {
-                MPU_PATH_STAT(++g_mpuPureJitStats[3]); return 0;
+                MPU_PATH_STAT(++g_mpuPureJitStats[3]);
+                return 0;
             }
         } else {
             if ((cpsr & 0x1Fu) == 0x10u) return 0;
             const uint32_t page = instrPC >> 12;
             if (__builtin_expect(page != core->cp15.execOkPage, 0)) {
-                if (!core->cp15.mpuFastPriv || !(core->cp15.getPagePerm(page) & 0x04))
-                    return 0;
+                if (!core->cp15.mpuFastPriv || !(core->cp15.getPagePerm(page) & 0x04)) return 0;
                 core->cp15.execOkPage = page;
             }
         }
@@ -214,8 +229,7 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
             if ((cpsr & 0x1Fu) == 0x10u) return 0;
             const uint32_t page = instrPC >> 12;
             if (__builtin_expect(page != core->cp15.execOkPage, 0)) {
-                if (!core->cp15.mpuFastPriv || !(core->cp15.getPagePerm(page) & 0x04))
-                    return 0;
+                if (!core->cp15.mpuFastPriv || !(core->cp15.getPagePerm(page) & 0x04)) return 0;
                 core->cp15.execOkPage = page;
             }
         }
@@ -227,6 +241,11 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
     const uint32_t basePref = pref & 0xFFu;
     const uint32_t limit = (!core->gbaMode && linkLimit) ? linkLimit : core->events.frontCycles;
     if (__builtin_expect(core->globalCycles + (basePref << shift) >= limit, 0)) {
+        if (!arm7 && __builtin_expect(core->cp15.mpuRestricted, 0) &&
+            (!core->cp15.mpuFastPriv || (cpsr & 0x1Fu) == 0x10u)) {
+            DISPATCH_STAT(++g_fdWhy[0][FD_BUDGET]);
+            return 0;
+        }
 #if NOODS_STEP_BLOCK
         // v1.117: the block does not fit before the next event/slice, so the slow path would look
         // the block up again, reject it for the same reason and interpret this one
@@ -240,7 +259,7 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
             noFitEv[arm7 ? 1 : 0] = limit;
             noFitStart[arm7 ? 1 : 0] = instrPC + 2u;
             noFitLen[arm7 ? 1 : 0] = (cnt > 1u ? (cnt - 1u) : 1u) * 2u;
-            DISPATCH_STAT(++g_fdWhy[arm7?1:0][FD_STEP]);
+            DISPATCH_STAT(++g_fdWhy[arm7 ? 1 : 0][FD_STEP]);
             return stepThumb(cpu, op0);
         }
 #endif
@@ -261,11 +280,11 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
 #if NOODS_JIT_POLL_SKIP
             ++pollEpoch;
 #endif
-            DISPATCH_STAT(++g_fdWhy[arm7?1:0][FD_STEP]);
+            DISPATCH_STAT(++g_fdWhy[arm7 ? 1 : 0][FD_STEP]);
             return stepArm(cpu, op0);
         }
 #endif
-        DISPATCH_STAT(++g_fdWhy[arm7?1:0][FD_BUDGET]);
+        DISPATCH_STAT(++g_fdWhy[arm7 ? 1 : 0][FD_BUDGET]);
         return 0;
     }
 
@@ -298,10 +317,21 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
 #if NOODS_JIT_POLL_SKIP
     ++pollEpoch;
 #endif
-    DISPATCH_STAT(++g_fdWhy[arm7?1:0][FD_ENTER]);
+    DISPATCH_STAT(++g_fdWhy[arm7 ? 1 : 0][FD_ENTER]);
 #if NOODS_MPU_PURE_JIT && NOODS_MPU_PATH_STATS
-    if (!arm7 && core->cp15.mpuRestricted &&
-        (!core->cp15.mpuFastPriv || ((cpsr & 0x1Fu) == 0x10u))) MPU_PATH_STAT(++g_mpuPureJitStats[1]);
+    if (!arm7 && core->cp15.mpuRestricted && (!core->cp15.mpuFastPriv || ((cpsr & 0x1Fu) == 0x10u)))
+        MPU_PATH_STAT(++g_mpuPureJitStats[1]);
+#endif
+#if NOODS_CMD_PROFILE
+    {
+        extern void hostTimeRecord(uint32_t pc, uint32_t dt);
+        uint32_t t0, t1;
+        asm volatile("mftb %0" : "=r"(t0));
+        int rr = jit_enter(e.code, cpu, maxIters, core->memory.ram);
+        asm volatile("mftb %0" : "=r"(t1));
+        hostTimeRecord(instrPC | (arm7 ? 1u : 0u), t1 - t0);
+        return rr;
+    }
 #endif
     return jit_enter(e.code, cpu, maxIters, core->memory.ram);
 }
@@ -316,184 +346,392 @@ FORCE_INLINE int ArmPpcJit::fastDispatch(Interpreter *cpu, Core *core, const boo
 // stay in the original interpreter. Every accepted instruction costs one fetch
 // cycle and no data/internal/branch cycles on ARM7TDMI in IWRAM.
 namespace GbaArmAlu {
-inline bool eligible(uint32_t op) {
-    if (op&0x0C000000u) return false;
-    if (!(op&0x02000000u) && (op&0x10u)) return false;
-    const unsigned kind=(op>>21)&15;
-    if (kind>=8 && kind<=11 && !(op&0x00100000u)) return false;
-    return ((op>>12)&15)!=15;
+inline bool eligible(uint32_t op)
+{
+    if (op & 0x0C000000u) return false;
+    if (!(op & 0x02000000u) && (op & 0x10u)) return false;
+    const unsigned kind = (op >> 21) & 15;
+    if (kind >= 8 && kind <= 11 && !(op & 0x00100000u)) return false;
+    return ((op >> 12) & 15) != 15;
 }
-inline uint32_t ror(uint32_t v,unsigned s) {
-    return s ? (v>>s)|(v<<(32-s)) : v;
+inline uint32_t ror(uint32_t v, unsigned s)
+{
+    return s ? (v >> s) | (v << (32 - s)) : v;
 }
-inline void execute(uint32_t **regs,uint32_t &cpsr,uint32_t op) {
-    const unsigned kind=(op>>21)&15;
-    const bool flags=op&0x00100000u;
-    const bool arithmetic=(kind>=2 && kind<=7) || kind==10 || kind==11;
-    const uint32_t oldCarry=(cpsr>>29)&1;
-    uint32_t carry=oldCarry,b;
-    if (op&0x02000000u) {
-        const unsigned shift=(op>>7)&30;
-        b=ror(op&255u,shift);
-        if (shift) carry=b>>31;
+inline void execute(uint32_t **regs, uint32_t &cpsr, uint32_t op)
+{
+    const unsigned kind = (op >> 21) & 15;
+    const bool flags = op & 0x00100000u;
+    const bool arithmetic = (kind >= 2 && kind <= 7) || kind == 10 || kind == 11;
+    const uint32_t oldCarry = (cpsr >> 29) & 1;
+    uint32_t carry = oldCarry, b;
+    if (op & 0x02000000u) {
+        const unsigned shift = (op >> 7) & 30;
+        b = ror(op & 255u, shift);
+        if (shift) carry = b >> 31;
     } else {
-        const uint32_t v=*regs[op&15];
-        const unsigned shift=(op>>7)&31;
-        switch((op>>5)&3) {
-        case 0: b=v<<shift;if(shift)carry=(v>>(32-shift))&1;break;
-        case 1: b=shift?v>>shift:0;carry=(v>>(shift?shift-1:31))&1;break;
-        case 2: b=uint32_t(int32_t(v)>>(shift?shift:31));carry=(v>>(shift?shift-1:31))&1;break;
+        const uint32_t v = *regs[op & 15];
+        const unsigned shift = (op >> 7) & 31;
+        switch ((op >> 5) & 3) {
+        case 0:
+            b = v << shift;
+            if (shift) carry = (v >> (32 - shift)) & 1;
+            break;
+        case 1:
+            b = shift ? v >> shift : 0;
+            carry = (v >> (shift ? shift - 1 : 31)) & 1;
+            break;
+        case 2:
+            b = uint32_t(int32_t(v) >> (shift ? shift : 31));
+            carry = (v >> (shift ? shift - 1 : 31)) & 1;
+            break;
         default:
-            b=shift?ror(v,shift):(oldCarry<<31)|(v>>1);
-            carry=(v>>(shift?shift-1:0))&1;break;
+            b = shift ? ror(v, shift) : (oldCarry << 31) | (v >> 1);
+            carry = (v >> (shift ? shift - 1 : 0)) & 1;
+            break;
         }
     }
-    const uint32_t a=*regs[(op>>16)&15];
-    uint32_t result,overflow=0;
+    const uint32_t a = *regs[(op >> 16) & 15];
+    uint32_t result, overflow = 0;
     if (!flags) {
-        switch(kind) {
-        case 0: result=a&b;break;case 1:result=a^b;break;
-        case 2:result=a-b;break;case 3:result=b-a;break;
-        case 4:result=a+b;break;case 5:result=a+b+oldCarry;break;
-        case 6:result=a-b-1+oldCarry;break;case 7:result=b-a-1+oldCarry;break;
-        case 12:result=a|b;break;case 13:result=b;break;
-        case 14:result=a&~b;break;default:result=~b;break;
+        switch (kind) {
+        case 0:
+            result = a & b;
+            break;
+        case 1:
+            result = a ^ b;
+            break;
+        case 2:
+            result = a - b;
+            break;
+        case 3:
+            result = b - a;
+            break;
+        case 4:
+            result = a + b;
+            break;
+        case 5:
+            result = a + b + oldCarry;
+            break;
+        case 6:
+            result = a - b - 1 + oldCarry;
+            break;
+        case 7:
+            result = b - a - 1 + oldCarry;
+            break;
+        case 12:
+            result = a | b;
+            break;
+        case 13:
+            result = b;
+            break;
+        case 14:
+            result = a & ~b;
+            break;
+        default:
+            result = ~b;
+            break;
         }
-        *regs[(op>>12)&15]=result;return;
+        *regs[(op >> 12) & 15] = result;
+        return;
     }
-    switch(kind) {
-    case 0: case 8: result=a&b;break;
-    case 1: case 9: result=a^b;break;
-    case 2: case 10:
-        result=a-b;carry=a>=b;overflow=((a^b)&(a^result))>>31;break;
+    switch (kind) {
+    case 0:
+    case 8:
+        result = a & b;
+        break;
+    case 1:
+    case 9:
+        result = a ^ b;
+        break;
+    case 2:
+    case 10:
+        result = a - b;
+        carry = a >= b;
+        overflow = ((a ^ b) & (a ^ result)) >> 31;
+        break;
     case 3:
-        result=b-a;carry=b>=a;overflow=((a^b)&(b^result))>>31;break;
-    case 4: case 11:
-        result=a+b;carry=result<a;overflow=(~(a^b)&(a^result))>>31;break;
+        result = b - a;
+        carry = b >= a;
+        overflow = ((a ^ b) & (b ^ result)) >> 31;
+        break;
+    case 4:
+    case 11:
+        result = a + b;
+        carry = result < a;
+        overflow = (~(a ^ b) & (a ^ result)) >> 31;
+        break;
     case 5:
-        result=a+b+oldCarry;carry=(result<a)||(b==0xFFFFFFFFu&&oldCarry);
-        overflow=(~(a^b)&(a^result))>>31;break;
+        result = a + b + oldCarry;
+        carry = (result < a) || (b == 0xFFFFFFFFu && oldCarry);
+        overflow = (~(a ^ b) & (a ^ result)) >> 31;
+        break;
     case 6:
-        result=a-b-1+oldCarry;carry=(a>=b)&&((a!=b)||oldCarry);
-        overflow=((a^b)&(a^result))>>31;break;
+        result = a - b - 1 + oldCarry;
+        carry = (a >= b) && ((a != b) || oldCarry);
+        overflow = ((a ^ b) & (a ^ result)) >> 31;
+        break;
     case 7:
-        result=b-a-1+oldCarry;carry=(b>=a)&&((b!=a)||oldCarry);
-        overflow=((a^b)&(b^result))>>31;break;
-    case 12:result=a|b;break;
-    case 13:result=b;break;
-    case 14:result=a&~b;break;
-    default:result=~b;break;
+        result = b - a - 1 + oldCarry;
+        carry = (b >= a) && ((b != a) || oldCarry);
+        overflow = ((a ^ b) & (b ^ result)) >> 31;
+        break;
+    case 12:
+        result = a | b;
+        break;
+    case 13:
+        result = b;
+        break;
+    case 14:
+        result = a & ~b;
+        break;
+    default:
+        result = ~b;
+        break;
     }
-    if (kind<8 || kind>11) *regs[(op>>12)&15]=result;
+    if (kind < 8 || kind > 11) *regs[(op >> 12) & 15] = result;
     if (flags) {
-        const uint32_t mask=arithmetic?0xF0000000u:0xE0000000u;
-        cpsr=(cpsr&~mask)|(result&0x80000000u)|(uint32_t(result==0)<<30)|(carry<<29);
-        if(arithmetic)cpsr|=overflow<<28;
+        const uint32_t mask = arithmetic ? 0xF0000000u : 0xE0000000u;
+        cpsr = (cpsr & ~mask) | (result & 0x80000000u) | (uint32_t(result == 0) << 30) | (carry << 29);
+        if (arithmetic) cpsr |= overflow << 28;
     }
 }
-}
+} // namespace GbaArmAlu
 #if NOODS_GBA_DEDICATED || NOODS_GBA_ROM_ISLAND
 namespace ArmAluSpecialized {
 using GbaArmAlu::ror;
-template <unsigned Kind,bool Flags,int Shape=-1,typename Registers> __attribute__((always_inline)) inline void executeOp(Registers &regs,uint32_t &cpsr,uint32_t op) {
-    constexpr unsigned kind=Kind;
-    constexpr bool flags=Flags;
-    constexpr bool arithmetic=(kind>=2 && kind<=7) || kind==10 || kind==11;
-    const uint32_t oldCarry=(cpsr>>29)&1;
-    uint32_t carry=oldCarry,b;
-    if (Shape==4 || (Shape<0 && (op&0x02000000u))) {
-        const unsigned shift=(op>>7)&30;
-        b=ror(op&255u,shift);
-        if (shift) carry=b>>31;
+template <unsigned Kind, bool Flags, int Shape = -1, typename Registers>
+__attribute__((always_inline)) inline void executeOp(Registers &regs, uint32_t &cpsr, uint32_t op)
+{
+    constexpr unsigned kind = Kind;
+    constexpr bool flags = Flags;
+    constexpr bool arithmetic = (kind >= 2 && kind <= 7) || kind == 10 || kind == 11;
+    const uint32_t oldCarry = (cpsr >> 29) & 1;
+    uint32_t carry = oldCarry, b;
+    if (Shape == 4 || (Shape < 0 && (op & 0x02000000u))) {
+        const unsigned shift = (op >> 7) & 30;
+        b = ror(op & 255u, shift);
+        if (shift) carry = b >> 31;
     } else {
-        const uint32_t v=*regs[op&15];
-        const unsigned shift=(op>>7)&31;
-        switch(Shape<0?((op>>5)&3):unsigned(Shape)) {
-        case 0: b=v<<shift;if(shift)carry=(v>>(32-shift))&1;break;
-        case 1: b=shift?v>>shift:0;carry=(v>>(shift?shift-1:31))&1;break;
-        case 2: b=uint32_t(int32_t(v)>>(shift?shift:31));carry=(v>>(shift?shift-1:31))&1;break;
+        const uint32_t v = *regs[op & 15];
+        const unsigned shift = (op >> 7) & 31;
+        switch (Shape < 0 ? ((op >> 5) & 3) : unsigned(Shape)) {
+        case 0:
+            b = v << shift;
+            if (shift) carry = (v >> (32 - shift)) & 1;
+            break;
+        case 1:
+            b = shift ? v >> shift : 0;
+            carry = (v >> (shift ? shift - 1 : 31)) & 1;
+            break;
+        case 2:
+            b = uint32_t(int32_t(v) >> (shift ? shift : 31));
+            carry = (v >> (shift ? shift - 1 : 31)) & 1;
+            break;
         default:
-            b=shift?ror(v,shift):(oldCarry<<31)|(v>>1);
-            carry=(v>>(shift?shift-1:0))&1;break;
+            b = shift ? ror(v, shift) : (oldCarry << 31) | (v >> 1);
+            carry = (v >> (shift ? shift - 1 : 0)) & 1;
+            break;
         }
     }
-    const uint32_t a=*regs[(op>>16)&15];
-    uint32_t result,overflow=0;
+    const uint32_t a = *regs[(op >> 16) & 15];
+    uint32_t result, overflow = 0;
     if (!flags) {
-        switch(kind) {
-        case 0: result=a&b;break;case 1:result=a^b;break;
-        case 2:result=a-b;break;case 3:result=b-a;break;
-        case 4:result=a+b;break;case 5:result=a+b+oldCarry;break;
-        case 6:result=a-b-1+oldCarry;break;case 7:result=b-a-1+oldCarry;break;
-        case 12:result=a|b;break;case 13:result=b;break;
-        case 14:result=a&~b;break;default:result=~b;break;
+        switch (kind) {
+        case 0:
+            result = a & b;
+            break;
+        case 1:
+            result = a ^ b;
+            break;
+        case 2:
+            result = a - b;
+            break;
+        case 3:
+            result = b - a;
+            break;
+        case 4:
+            result = a + b;
+            break;
+        case 5:
+            result = a + b + oldCarry;
+            break;
+        case 6:
+            result = a - b - 1 + oldCarry;
+            break;
+        case 7:
+            result = b - a - 1 + oldCarry;
+            break;
+        case 12:
+            result = a | b;
+            break;
+        case 13:
+            result = b;
+            break;
+        case 14:
+            result = a & ~b;
+            break;
+        default:
+            result = ~b;
+            break;
         }
-        *regs[(op>>12)&15]=result;return;
+        *regs[(op >> 12) & 15] = result;
+        return;
     }
-    switch(kind) {
-    case 0: case 8: result=a&b;break;
-    case 1: case 9: result=a^b;break;
-    case 2: case 10:
-        result=a-b;carry=a>=b;overflow=((a^b)&(a^result))>>31;break;
+    switch (kind) {
+    case 0:
+    case 8:
+        result = a & b;
+        break;
+    case 1:
+    case 9:
+        result = a ^ b;
+        break;
+    case 2:
+    case 10:
+        result = a - b;
+        carry = a >= b;
+        overflow = ((a ^ b) & (a ^ result)) >> 31;
+        break;
     case 3:
-        result=b-a;carry=b>=a;overflow=((a^b)&(b^result))>>31;break;
-    case 4: case 11:
-        result=a+b;carry=result<a;overflow=(~(a^b)&(a^result))>>31;break;
+        result = b - a;
+        carry = b >= a;
+        overflow = ((a ^ b) & (b ^ result)) >> 31;
+        break;
+    case 4:
+    case 11:
+        result = a + b;
+        carry = result < a;
+        overflow = (~(a ^ b) & (a ^ result)) >> 31;
+        break;
     case 5:
-        result=a+b+oldCarry;carry=(result<a)||(b==0xFFFFFFFFu&&oldCarry);
-        overflow=(~(a^b)&(a^result))>>31;break;
+        result = a + b + oldCarry;
+        carry = (result < a) || (b == 0xFFFFFFFFu && oldCarry);
+        overflow = (~(a ^ b) & (a ^ result)) >> 31;
+        break;
     case 6:
-        result=a-b-1+oldCarry;carry=(a>=b)&&((a!=b)||oldCarry);
-        overflow=((a^b)&(a^result))>>31;break;
+        result = a - b - 1 + oldCarry;
+        carry = (a >= b) && ((a != b) || oldCarry);
+        overflow = ((a ^ b) & (a ^ result)) >> 31;
+        break;
     case 7:
-        result=b-a-1+oldCarry;carry=(b>=a)&&((b!=a)||oldCarry);
-        overflow=((a^b)&(b^result))>>31;break;
-    case 12:result=a|b;break;
-    case 13:result=b;break;
-    case 14:result=a&~b;break;
-    default:result=~b;break;
+        result = b - a - 1 + oldCarry;
+        carry = (b >= a) && ((b != a) || oldCarry);
+        overflow = ((a ^ b) & (b ^ result)) >> 31;
+        break;
+    case 12:
+        result = a | b;
+        break;
+    case 13:
+        result = b;
+        break;
+    case 14:
+        result = a & ~b;
+        break;
+    default:
+        result = ~b;
+        break;
     }
-    if (kind<8 || kind>11) *regs[(op>>12)&15]=result;
+    if (kind < 8 || kind > 11) *regs[(op >> 12) & 15] = result;
     if (flags) {
-        const uint32_t mask=arithmetic?0xF0000000u:0xE0000000u;
-        cpsr=(cpsr&~mask)|(result&0x80000000u)|(uint32_t(result==0)<<30)|(carry<<29);
-        if(arithmetic)cpsr|=overflow<<28;
+        const uint32_t mask = arithmetic ? 0xF0000000u : 0xE0000000u;
+        cpsr = (cpsr & ~mask) | (result & 0x80000000u) | (uint32_t(result == 0) << 30) | (carry << 29);
+        if (arithmetic) cpsr |= overflow << 28;
     }
 }
-template<class Registers> __attribute__((always_inline)) inline void execute(Registers &regs,uint32_t &cpsr,uint32_t op){
- switch((op>>20)&31){
- case 0:executeOp<0,false>(regs,cpsr,op);break;
- case 1:executeOp<0,true>(regs,cpsr,op);break;
- case 2:executeOp<1,false>(regs,cpsr,op);break;
- case 3:executeOp<1,true>(regs,cpsr,op);break;
- case 4:executeOp<2,false>(regs,cpsr,op);break;
- case 5:executeOp<2,true>(regs,cpsr,op);break;
- case 6:executeOp<3,false>(regs,cpsr,op);break;
- case 7:executeOp<3,true>(regs,cpsr,op);break;
- case 8:executeOp<4,false>(regs,cpsr,op);break;
- case 9:executeOp<4,true>(regs,cpsr,op);break;
- case 10:executeOp<5,false>(regs,cpsr,op);break;
- case 11:executeOp<5,true>(regs,cpsr,op);break;
- case 12:executeOp<6,false>(regs,cpsr,op);break;
- case 13:executeOp<6,true>(regs,cpsr,op);break;
- case 14:executeOp<7,false>(regs,cpsr,op);break;
- case 15:executeOp<7,true>(regs,cpsr,op);break;
- case 17:executeOp<8,true>(regs,cpsr,op);break;
- case 19:executeOp<9,true>(regs,cpsr,op);break;
- case 21:executeOp<10,true>(regs,cpsr,op);break;
- case 23:executeOp<11,true>(regs,cpsr,op);break;
- case 24:executeOp<12,false>(regs,cpsr,op);break;
- case 25:executeOp<12,true>(regs,cpsr,op);break;
- case 26:executeOp<13,false>(regs,cpsr,op);break;
- case 27:executeOp<13,true>(regs,cpsr,op);break;
- case 28:executeOp<14,false>(regs,cpsr,op);break;
- case 29:executeOp<14,true>(regs,cpsr,op);break;
- case 30:executeOp<15,false>(regs,cpsr,op);break;
- case 31:executeOp<15,true>(regs,cpsr,op);break;
- default:__builtin_unreachable();
- }
+template <class Registers>
+__attribute__((always_inline)) inline void execute(Registers &regs, uint32_t &cpsr, uint32_t op)
+{
+    switch ((op >> 20) & 31) {
+    case 0:
+        executeOp<0, false>(regs, cpsr, op);
+        break;
+    case 1:
+        executeOp<0, true>(regs, cpsr, op);
+        break;
+    case 2:
+        executeOp<1, false>(regs, cpsr, op);
+        break;
+    case 3:
+        executeOp<1, true>(regs, cpsr, op);
+        break;
+    case 4:
+        executeOp<2, false>(regs, cpsr, op);
+        break;
+    case 5:
+        executeOp<2, true>(regs, cpsr, op);
+        break;
+    case 6:
+        executeOp<3, false>(regs, cpsr, op);
+        break;
+    case 7:
+        executeOp<3, true>(regs, cpsr, op);
+        break;
+    case 8:
+        executeOp<4, false>(regs, cpsr, op);
+        break;
+    case 9:
+        executeOp<4, true>(regs, cpsr, op);
+        break;
+    case 10:
+        executeOp<5, false>(regs, cpsr, op);
+        break;
+    case 11:
+        executeOp<5, true>(regs, cpsr, op);
+        break;
+    case 12:
+        executeOp<6, false>(regs, cpsr, op);
+        break;
+    case 13:
+        executeOp<6, true>(regs, cpsr, op);
+        break;
+    case 14:
+        executeOp<7, false>(regs, cpsr, op);
+        break;
+    case 15:
+        executeOp<7, true>(regs, cpsr, op);
+        break;
+    case 17:
+        executeOp<8, true>(regs, cpsr, op);
+        break;
+    case 19:
+        executeOp<9, true>(regs, cpsr, op);
+        break;
+    case 21:
+        executeOp<10, true>(regs, cpsr, op);
+        break;
+    case 23:
+        executeOp<11, true>(regs, cpsr, op);
+        break;
+    case 24:
+        executeOp<12, false>(regs, cpsr, op);
+        break;
+    case 25:
+        executeOp<12, true>(regs, cpsr, op);
+        break;
+    case 26:
+        executeOp<13, false>(regs, cpsr, op);
+        break;
+    case 27:
+        executeOp<13, true>(regs, cpsr, op);
+        break;
+    case 28:
+        executeOp<14, false>(regs, cpsr, op);
+        break;
+    case 29:
+        executeOp<14, true>(regs, cpsr, op);
+        break;
+    case 30:
+        executeOp<15, false>(regs, cpsr, op);
+        break;
+    case 31:
+        executeOp<15, true>(regs, cpsr, op);
+        break;
+    default:
+        __builtin_unreachable();
+    }
 }
-}
+} // namespace ArmAluSpecialized
 #endif
 
 #include "core.h"
@@ -519,9 +757,13 @@ static uint32_t singleTaskCalls[3][MAX_TASKS];
 
 #if NOODS_MODEL_COUNTERS
 static_assert(MAX_TASKS <= 64, "model buckets hold 64 tasks per mode");
-static constexpr uint32_t modelSingleTask(unsigned mode, unsigned task) { return ModelCounters::SINGLE_TASK + mode * 64u + task; }
+static constexpr uint32_t modelSingleTask(unsigned mode, unsigned task)
+{
+    return ModelCounters::SINGLE_TASK + mode * 64u + task;
+}
 
-void Interpreter::dumpModelCounters(FILE *f) {
+void Interpreter::dumpModelCounters(FILE *f)
+{
     char label[48];
     for (unsigned mode = 0; mode < 3; ++mode) {
         snprintf(label, sizeof(label), "MODEL_SINGLE_CPU mode=%u c=", mode);
@@ -546,13 +788,15 @@ void Interpreter::dumpModelCounters(FILE *f) {
 // v1p190: number of guest instructions that reached the interpreter (per CPU).
 uint32_t g_interpCount[2];
 
-Interpreter::Interpreter(Core *core, bool arm7): core(core), arm7(arm7) {
+Interpreter::Interpreter(Core *core, bool arm7) : core(core), arm7(arm7)
+{
     // Initialize the registers for user mode
     for (int i = 0; i < 32; i++)
         registers[i] = &registersUsr[i & 0xF];
 }
 
-void Interpreter::saveState(FILE *file) {
+void Interpreter::saveState(FILE *file)
+{
     // Write state data to the file
     fwrite(pipeline, 4, sizeof(pipeline) / 4, file);
     fwrite(registersUsr, 4, sizeof(registersUsr) / 4, file);
@@ -576,7 +820,8 @@ void Interpreter::saveState(FILE *file) {
     fwrite(&postFlg, sizeof(postFlg), 1, file);
 }
 
-void Interpreter::loadState(FILE *file) {
+void Interpreter::loadState(FILE *file)
+{
     // Read state data from the file
     fread(pipeline, 4, sizeof(pipeline) / 4, file);
     fread(registersUsr, 4, sizeof(registersUsr) / 4, file);
@@ -607,7 +852,8 @@ void Interpreter::loadState(FILE *file) {
 #endif
 }
 
-void Interpreter::init() {
+void Interpreter::init()
+{
     // Prepare to boot the BIOS
     spsrFiq = spsrSvc = spsrAbt = spsrIrq = spsrUnd = 0x10;
     setCpsr(0x000000D3); // Supervisor, interrupts off
@@ -623,7 +869,8 @@ void Interpreter::init() {
     postFlg = 0;
 }
 
-void Interpreter::directBoot() {
+void Interpreter::directBoot()
+{
     // Prepare to directly boot a ROM
     spsrFiq = spsrSvc = spsrAbt = spsrIrq = spsrUnd = 0x10;
     setCpsr(0x000000DF); // System, interrupts off
@@ -639,13 +886,14 @@ void Interpreter::directBoot() {
 #endif
 }
 
-void Interpreter::resetCycles() {
+void Interpreter::resetCycles()
+{
     // Preserve 0xFFFFFFFF sentinel when halted; otherwise adjust for global cycle reset
-    if (cycles != 0xFFFFFFFFu)
-        cycles -= std::min(core->globalCycles, cycles);
+    if (cycles != 0xFFFFFFFFu) cycles -= std::min(core->globalCycles, cycles);
 }
 
-void Interpreter::runCoreNone(Core &core) {
+void Interpreter::runCoreNone(Core &core)
+{
     // Run the core with no active CPUs
     while (true) {
         // v1.116: the flag is only read here in the common case; interrupts are masked only
@@ -667,8 +915,7 @@ void Interpreter::runCoreNone(Core &core) {
             ArmPpcJit::pollEpoch++;
 #endif
             core.tasks[ev.task]();
-            if (ev.task == RESET_CYCLES)
-                target = 0;
+            if (ev.task == RESET_CYCLES) target = 0;
         }
     }
 }
@@ -680,87 +927,124 @@ static uint32_t gbaBurstCounts[4]; // successful runs, instructions, ALU, mapped
 #if NOODS_GBA_ARM_BURST >= 3
 __attribute__((always_inline)) inline
 #endif
-bool Interpreter::runGbaArmBurst() {
-    Core &c=*core;GbaBus &bus=c.gbaBus;
-    uint32_t r15=*registers[15];
-    if ((cpsr&0x20u) || (r15>>24)!=3 || (r15&3) || !pcData || bus.active ||
-        c.globalCycles!=cycles || c.events.frontCycles<=cycles+1) return false;
-    unsigned slots=(0xFFCu-(r15&0xFFFu))/4;
+    bool Interpreter::runGbaArmBurst()
+{
+    Core &c = *core;
+    GbaBus &bus = c.gbaBus;
+    uint32_t r15 = *registers[15];
+    if ((cpsr & 0x20u) || (r15 >> 24) != 3 || (r15 & 3) || !pcData || bus.active || c.globalCycles != cycles ||
+        c.events.frontCycles <= cycles + 1)
+        return false;
+    unsigned slots = (0xFFCu - (r15 & 0xFFFu)) / 4;
     if (!slots) return false;
-    uint32_t clock=cycles,op=pipeline[0],next=pipeline[1];
-    uint8_t *pc=pcData;unsigned done=0,last=0;
+    uint32_t clock = cycles, op = pipeline[0], next = pipeline[1];
+    uint8_t *pc = pcData;
+    unsigned done = 0, last = 0;
     do {
-        const unsigned cond=condition[((op>>24)&0xF0u)|(cpsr>>28)];
-        if (cond==2) break;
-        const bool alu=GbaArmAlu::eligible(op);
-        uint32_t address=0,dataCost=0;bool load=false,byte=false;
+        const unsigned cond = condition[((op >> 24) & 0xF0u) | (cpsr >> 28)];
+        if (cond == 2) break;
+        const bool alu = GbaArmAlu::eligible(op);
+        uint32_t address = 0, dataCost = 0;
+        bool load = false, byte = false;
         if (cond && !alu) {
 #if NOODS_GBA_ARM_BURST >= 2
             // Pre-indexed, no-writeback, ordinary word/byte transfers only.
             // All I/O, BIOS/open-bus, GamePak and special encodings fall back.
-            if ((op&0x0D200000u)!=0x05000000u || ((op>>12)&15)==15 ||
-                ((op&0x02000000u) && (op&0x10u))) break;
-            auto reg=[&](unsigned n){return n==15?r15+4:*registers[n];};
-            uint32_t offset=op&0xFFFu;
-            if(op&0x02000000u) {
-                const uint32_t v=reg(op&15);const unsigned n=(op>>7)&31;
-                switch((op>>5)&3) {
-                case 0:offset=v<<n;break;case 1:offset=n?v>>n:0;break;
-                case 2:offset=uint32_t(int32_t(v)>>(n?n:31));break;
-                default:offset=n?GbaArmAlu::ror(v,n):((cpsr&0x20000000u)<<2)|(v>>1);break;
+            if ((op & 0x0D200000u) != 0x05000000u || ((op >> 12) & 15) == 15 || ((op & 0x02000000u) && (op & 0x10u)))
+                break;
+            auto reg = [&](unsigned n) { return n == 15 ? r15 + 4 : *registers[n]; };
+            uint32_t offset = op & 0xFFFu;
+            if (op & 0x02000000u) {
+                const uint32_t v = reg(op & 15);
+                const unsigned n = (op >> 7) & 31;
+                switch ((op >> 5) & 3) {
+                case 0:
+                    offset = v << n;
+                    break;
+                case 1:
+                    offset = n ? v >> n : 0;
+                    break;
+                case 2:
+                    offset = uint32_t(int32_t(v) >> (n ? n : 31));
+                    break;
+                default:
+                    offset = n ? GbaArmAlu::ror(v, n) : ((cpsr & 0x20000000u) << 2) | (v >> 1);
+                    break;
                 }
             }
-            address=reg((op>>16)&15);address=(op&0x00800000u)?address+offset:address-offset;
-            load=op&0x00100000u;byte=op&0x00400000u;
-            const unsigned region=address>>24;
-            if(region!=2 && region!=3 && region!=6) break;
-            if(!(load?c.memory.readMap7:c.memory.writeMap7)[address>>12]) break;
-            dataCost=region==2?(byte?3:6):region==6?(byte?1:2):1;
+            address = reg((op >> 16) & 15);
+            address = (op & 0x00800000u) ? address + offset : address - offset;
+            load = op & 0x00100000u;
+            byte = op & 0x00400000u;
+            const unsigned region = address >> 24;
+            if (region != 2 && region != 3 && region != 6) break;
+            if (!(load ? c.memory.readMap7 : c.memory.writeMap7)[address >> 12]) break;
+            dataCost = region == 2 ? (byte ? 3 : 6) : region == 6 ? (byte ? 1 : 2) : 1;
 #else
             break;
 #endif
         }
-        const unsigned cost=1+dataCost+(load?1:0);
-        if(c.events.frontCycles-clock<=cost)break;
-        const uint32_t executing=op;
-        r15+=4;*registers[15]=r15;op=next;pc+=4;next=U8TO32(pc,0);
-        last=0;
-        if(cond) {
-            if(alu) {
-                GbaArmAlu::execute(registers,cpsr,executing);
+        const unsigned cost = 1 + dataCost + (load ? 1 : 0);
+        if (c.events.frontCycles - clock <= cost) break;
+        const uint32_t executing = op;
+        r15 += 4;
+        *registers[15] = r15;
+        op = next;
+        pc += 4;
+        next = U8TO32(pc, 0);
+        last = 0;
+        if (cond) {
+            if (alu) {
+                GbaArmAlu::execute(registers, cpsr, executing);
 #if NOODS_NDS_TASK_PROFILE
                 ++gbaBurstCounts[2];
 #endif
             } else {
-                last=load?2:1;
-                if(load) {
-                    const uint8_t *data=c.memory.readMap7[address>>12];
-                    uint32_t value=byte?data[address&0xFFFu]:U8TO32(data,address&0xFFCu);
-                    if(!byte && (address&3))value=GbaArmAlu::ror(value,(address&3)*8);
-                    *registers[(executing>>12)&15]=value;
+                last = load ? 2 : 1;
+                if (load) {
+                    const uint8_t *data = c.memory.readMap7[address >> 12];
+                    uint32_t value = byte ? data[address & 0xFFFu] : U8TO32(data, address & 0xFFCu);
+                    if (!byte && (address & 3)) value = GbaArmAlu::ror(value, (address & 3) * 8);
+                    *registers[(executing >> 12) & 15] = value;
                 } else {
                     // Preserve ordinary write-side SMC invalidation and GBA byte-VRAM rules.
-                    cycles=clock+1+dataCost;c.globalCycles=cycles;
-                    bus.beginInstruction();bus.nextSeq=false;bus.inSeqAccess=bus.hadDataAccess=true;
-                    bus.lastFetchUsedDuty=false;
-                    const uint32_t value=*registers[(executing>>12)&15];
-                    if(byte)c.memory.write<uint8_t>(true,address,value);
-                    else c.memory.write<uint32_t>(true,address,value);
+                    cycles = clock + 1 + dataCost;
+                    c.globalCycles = cycles;
+                    bus.beginInstruction();
+                    bus.nextSeq = false;
+                    bus.inSeqAccess = bus.hadDataAccess = true;
+                    bus.lastFetchUsedDuty = false;
+                    const uint32_t value = *registers[(executing >> 12) & 15];
+                    if (byte)
+                        c.memory.write<uint8_t>(true, address, value);
+                    else
+                        c.memory.write<uint32_t>(true, address, value);
                 }
 #if NOODS_NDS_TASK_PROFILE
                 ++gbaBurstCounts[3];
 #endif
             }
         }
-        clock+=cost;++done;
-    } while(done<slots);
+        clock += cost;
+        ++done;
+    } while (done < slots);
     if (!done) return false;
-    pipeline[0]=op;pipeline[1]=next;pcData=pc;cycles=clock;c.globalCycles=clock;
-    bus.lastFetchUsedDuty=false;bus.beginInstruction();bus.nextSeq=last==0;
-    if(last){bus.inSeqAccess=bus.hadDataAccess=true;bus.hadLoad=last==2;}
+    pipeline[0] = op;
+    pipeline[1] = next;
+    pcData = pc;
+    cycles = clock;
+    c.globalCycles = clock;
+    bus.lastFetchUsedDuty = false;
+    bus.beginInstruction();
+    bus.nextSeq = last == 0;
+    if (last) {
+        bus.inSeqAccess = bus.hadDataAccess = true;
+        bus.hadLoad = last == 2;
+    }
     c.memory.clearGbaDmaOpenBus();
 #if NOODS_NDS_TASK_PROFILE
-    ++gbaBurstCounts[0];gbaBurstCounts[1]+=done;
+    ++gbaBurstCounts[0];
+    gbaBurstCounts[1] += done;
 #endif
     return true;
 }
@@ -770,90 +1054,138 @@ bool Interpreter::runGbaArmBurst() {
 // Compile-time ALU specialization; branches remain inside the execution island.
 // Exact event/page guards and original memory-write fallback remain mandatory.
 // No CPU mode, interrupt, ROM/prefetch or unsupported instruction crosses the island.
-__attribute__((always_inline)) inline bool Interpreter::runGbaDedicated() {
-    Core &c=*core;GbaBus &bus=c.gbaBus;
-    uint32_t r15=*registers[15];
-    if ((cpsr&0x20u) || (r15>>24)!=3 || (r15&3) || !pcData || bus.active ||
-        c.globalCycles!=cycles || c.events.frontCycles<=cycles+1) return false;
-    auto regs=registers;
-    uint32_t clock=cycles,op=pipeline[0],next=pipeline[1];
-    uint8_t *pc=pcData;unsigned done=0,last=0;bool branchSeen=false;
-    while((r15&0xFFFu)!=0xFFCu) {
-        const unsigned cond=condition[((op>>24)&0xF0u)|(cpsr>>28)];
-        if (cond==2) break;
-        unsigned type=0,cost=1;
-        uint32_t address=0,target=0,dataCost=0;bool load=false,byte=false,link=false;
-        if(cond) {
-            if(GbaArmAlu::eligible(op))type=1;
-            else if((op&0x0E000000u)==0x0A000000u || (op&0x0FFFFFF0u)==0x012FFF10u) {
-                if((op&0x0E000000u)==0x0A000000u) {
-                    target=r15+4+(uint32_t(int32_t(op<<8)>>6));link=op&0x01000000u;
+__attribute__((always_inline)) inline bool Interpreter::runGbaDedicated()
+{
+    Core &c = *core;
+    GbaBus &bus = c.gbaBus;
+    uint32_t r15 = *registers[15];
+    if ((cpsr & 0x20u) || (r15 >> 24) != 3 || (r15 & 3) || !pcData || bus.active || c.globalCycles != cycles ||
+        c.events.frontCycles <= cycles + 1)
+        return false;
+    auto regs = registers;
+    uint32_t clock = cycles, op = pipeline[0], next = pipeline[1];
+    uint8_t *pc = pcData;
+    unsigned done = 0, last = 0;
+    bool branchSeen = false;
+    while ((r15 & 0xFFFu) != 0xFFCu) {
+        const unsigned cond = condition[((op >> 24) & 0xF0u) | (cpsr >> 28)];
+        if (cond == 2) break;
+        unsigned type = 0, cost = 1;
+        uint32_t address = 0, target = 0, dataCost = 0;
+        bool load = false, byte = false, link = false;
+        if (cond) {
+            if (GbaArmAlu::eligible(op))
+                type = 1;
+            else if ((op & 0x0E000000u) == 0x0A000000u || (op & 0x0FFFFFF0u) == 0x012FFF10u) {
+                if ((op & 0x0E000000u) == 0x0A000000u) {
+                    target = r15 + 4 + (uint32_t(int32_t(op << 8) >> 6));
+                    link = op & 0x01000000u;
                 } else {
-                    target=(op&15)==15?r15+4:*regs[op&15];
-                    if(target&1)break;
-                    target&=~3u;
+                    target = (op & 15) == 15 ? r15 + 4 : *regs[op & 15];
+                    if (target & 1) break;
+                    target &= ~3u;
                 }
-                if((target>>24)!=3 || (target&0xFFFu)>0xFF8u || !c.memory.readMap7[target>>12])break;
-                cost=3;type=3;
+                if ((target >> 24) != 3 || (target & 0xFFFu) > 0xFF8u || !c.memory.readMap7[target >> 12]) break;
+                cost = 3;
+                type = 3;
             } else {
-                if ((op&0x0D200000u)!=0x05000000u || ((op>>12)&15)==15 ||
-                    ((op&0x02000000u) && (op&0x10u))) break;
-                auto reg=[&](unsigned n){return n==15?r15+4:*regs[n];};
-                uint32_t offset=op&0xFFFu;
-                if(op&0x02000000u) {
-                    const uint32_t v=reg(op&15);const unsigned n=(op>>7)&31;
-                    switch((op>>5)&3) {
-                    case 0:offset=v<<n;break;case 1:offset=n?v>>n:0;break;
-                    case 2:offset=uint32_t(int32_t(v)>>(n?n:31));break;
-                    default:offset=n?GbaArmAlu::ror(v,n):((cpsr&0x20000000u)<<2)|(v>>1);break;
+                if ((op & 0x0D200000u) != 0x05000000u || ((op >> 12) & 15) == 15 ||
+                    ((op & 0x02000000u) && (op & 0x10u)))
+                    break;
+                auto reg = [&](unsigned n) { return n == 15 ? r15 + 4 : *regs[n]; };
+                uint32_t offset = op & 0xFFFu;
+                if (op & 0x02000000u) {
+                    const uint32_t v = reg(op & 15);
+                    const unsigned n = (op >> 7) & 31;
+                    switch ((op >> 5) & 3) {
+                    case 0:
+                        offset = v << n;
+                        break;
+                    case 1:
+                        offset = n ? v >> n : 0;
+                        break;
+                    case 2:
+                        offset = uint32_t(int32_t(v) >> (n ? n : 31));
+                        break;
+                    default:
+                        offset = n ? GbaArmAlu::ror(v, n) : ((cpsr & 0x20000000u) << 2) | (v >> 1);
+                        break;
                     }
                 }
-                address=reg((op>>16)&15);address=(op&0x00800000u)?address+offset:address-offset;
-                load=op&0x00100000u;byte=op&0x00400000u;
-                const unsigned region=address>>24;
-                if(region!=2 && region!=3 && region!=6) break;
-                if(!(load?c.memory.readMap7:c.memory.writeMap7)[address>>12]) break;
-                dataCost=region==2?(byte?3:6):region==6?(byte?1:2):1;
-                cost=1+dataCost+(load?1:0);type=2;
+                address = reg((op >> 16) & 15);
+                address = (op & 0x00800000u) ? address + offset : address - offset;
+                load = op & 0x00100000u;
+                byte = op & 0x00400000u;
+                const unsigned region = address >> 24;
+                if (region != 2 && region != 3 && region != 6) break;
+                if (!(load ? c.memory.readMap7 : c.memory.writeMap7)[address >> 12]) break;
+                dataCost = region == 2 ? (byte ? 3 : 6) : region == 6 ? (byte ? 1 : 2) : 1;
+                cost = 1 + dataCost + (load ? 1 : 0);
+                type = 2;
             }
         }
-        if(c.events.frontCycles-clock<=cost)break;
-        const uint32_t executing=op;
-        r15+=4;*regs[15]=r15;op=next;pc+=4;next=U8TO32(pc,0);
-        last=0;
-        if(type==1) {
-            ArmAluSpecialized::execute(regs,cpsr,executing);
-        }
-        else if(type==2) {
-            last=load?2:1;
-            if(load) {
-                const uint8_t *data=c.memory.readMap7[address>>12];
-                uint32_t value=byte?data[address&0xFFFu]:U8TO32(data,address&0xFFCu);
-                if(!byte && (address&3))value=GbaArmAlu::ror(value,(address&3)*8);
-                *regs[(executing>>12)&15]=value;
+        if (c.events.frontCycles - clock <= cost) break;
+        const uint32_t executing = op;
+        r15 += 4;
+        *regs[15] = r15;
+        op = next;
+        pc += 4;
+        next = U8TO32(pc, 0);
+        last = 0;
+        if (type == 1) {
+            ArmAluSpecialized::execute(regs, cpsr, executing);
+        } else if (type == 2) {
+            last = load ? 2 : 1;
+            if (load) {
+                const uint8_t *data = c.memory.readMap7[address >> 12];
+                uint32_t value = byte ? data[address & 0xFFFu] : U8TO32(data, address & 0xFFCu);
+                if (!byte && (address & 3)) value = GbaArmAlu::ror(value, (address & 3) * 8);
+                *regs[(executing >> 12) & 15] = value;
             } else {
-                cycles=clock+1+dataCost;c.globalCycles=cycles;
-                bus.beginInstruction();bus.nextSeq=false;bus.inSeqAccess=bus.hadDataAccess=true;
-                bus.lastFetchUsedDuty=false;
-                const uint32_t value=*regs[(executing>>12)&15];
-                if(byte)c.memory.write<uint8_t>(true,address,value);
-                else c.memory.write<uint32_t>(true,address,value);
+                cycles = clock + 1 + dataCost;
+                c.globalCycles = cycles;
+                bus.beginInstruction();
+                bus.nextSeq = false;
+                bus.inSeqAccess = bus.hadDataAccess = true;
+                bus.lastFetchUsedDuty = false;
+                const uint32_t value = *regs[(executing >> 12) & 15];
+                if (byte)
+                    c.memory.write<uint8_t>(true, address, value);
+                else
+                    c.memory.write<uint32_t>(true, address, value);
             }
-        } else if(type==3) {
-            branchSeen=true;
-            if(link)*regs[14]=r15-4;
-            r15=target+4;*regs[15]=r15;
-            pc=c.memory.readMap7[target>>12]+(target&0xFFFu);
-            op=U8TO32(pc,0);pc+=4;next=U8TO32(pc,0);last=3;
+        } else if (type == 3) {
+            branchSeen = true;
+            if (link) *regs[14] = r15 - 4;
+            r15 = target + 4;
+            *regs[15] = r15;
+            pc = c.memory.readMap7[target >> 12] + (target & 0xFFFu);
+            op = U8TO32(pc, 0);
+            pc += 4;
+            next = U8TO32(pc, 0);
+            last = 3;
         }
-        clock+=cost;++done;
+        clock += cost;
+        ++done;
     }
     if (!done) return false;
-    pipeline[0]=op;pipeline[1]=next;pcData=pc;cycles=clock;c.globalCycles=clock;
-    bus.lastFetchUsedDuty=false;bus.beginInstruction();bus.nextSeq=last==0 || last==3;
-    bus.active=false;if(branchSeen)bus.count=bus.duty=0;
-    if(last==3){bus.count=bus.duty=0;bus.branched=true;}
-    else if(last==1 || last==2){bus.inSeqAccess=bus.hadDataAccess=true;bus.hadLoad=last==2;}
+    pipeline[0] = op;
+    pipeline[1] = next;
+    pcData = pc;
+    cycles = clock;
+    c.globalCycles = clock;
+    bus.lastFetchUsedDuty = false;
+    bus.beginInstruction();
+    bus.nextSeq = last == 0 || last == 3;
+    bus.active = false;
+    if (branchSeen) bus.count = bus.duty = 0;
+    if (last == 3) {
+        bus.count = bus.duty = 0;
+        bus.branched = true;
+    } else if (last == 1 || last == 2) {
+        bus.inSeqAccess = bus.hadDataAccess = true;
+        bus.hadLoad = last == 2;
+    }
     c.memory.clearGbaDmaOpenBus();
     return true;
 }
@@ -884,26 +1216,33 @@ __attribute__((always_inline)) inline bool Interpreter::runGbaDedicated() {
 // in runGbaOpcode. IO, halfword/signed transfers, LDM/STM, SWI, BX, Thumb and
 // unmapped accesses never cross the island.
 #if NOODS_GBA_ISLAND_STATS
-uint32_t g_islEntries=0,g_islFalseEntry=0,g_islInstrs=0;
-uint32_t g_islBrk[8]={0}; // 0 cond2,1 page,2 region,3 margin,4 unhandled,5 unmapped,6 gpio,7 (spare)
-uint32_t g_islCat[6]={0}; // alu,false,mul,branch,xfer,block
-uint32_t g_islWhy[6]={0}; // thumb,notrom,unaligned,nopc,desync,margin
+uint32_t g_islEntries = 0, g_islFalseEntry = 0, g_islInstrs = 0;
+uint32_t g_islBrk[8] = {0}; // 0 cond2,1 page,2 region,3 margin,4 unhandled,5 unmapped,6 gpio,7 (spare)
+uint32_t g_islCat[6] = {0}; // alu,false,mul,branch,xfer,block
+uint32_t g_islWhy[6] = {0}; // thumb,notrom,unaligned,nopc,desync,margin
 #endif
-__attribute__((noinline)) bool Interpreter::runGbaRomIsland() {
+__attribute__((noinline)) bool Interpreter::runGbaRomIsland()
+{
     Core &c = *core;
     GbaBus &bus = c.gbaBus;
     uint32_t r15 = *registers[15];
     const uint32_t region0 = r15 >> 24;
-    if ((cpsr & 0x20u) || region0 < 8u || region0 > 0xDu || (r15 & 3) || !pcData ||
-        c.globalCycles != cycles || (int32_t)(c.events.frontCycles - cycles) <= 20) {
+    if ((cpsr & 0x20u) || region0 < 8u || region0 > 0xDu || (r15 & 3) || !pcData || c.globalCycles != cycles ||
+        (int32_t)(c.events.frontCycles - cycles) <= 20) {
 #if NOODS_GBA_ISLAND_STATS
         ++g_islFalseEntry;
-        if (cpsr & 0x20u) ++g_islWhy[0];            // thumb
-        else if (region0 < 8u || region0 > 0xDu) ++g_islWhy[1]; // not ROM
-        else if (r15 & 3) ++g_islWhy[2];           // unaligned
-        else if (!pcData) ++g_islWhy[3];           // no pc mirror
-        else if (c.globalCycles != cycles) ++g_islWhy[4]; // cycle desync
-        else ++g_islWhy[5];                        // event margin
+        if (cpsr & 0x20u)
+            ++g_islWhy[0]; // thumb
+        else if (region0 < 8u || region0 > 0xDu)
+            ++g_islWhy[1]; // not ROM
+        else if (r15 & 3)
+            ++g_islWhy[2]; // unaligned
+        else if (!pcData)
+            ++g_islWhy[3]; // no pc mirror
+        else if (c.globalCycles != cycles)
+            ++g_islWhy[4]; // cycle desync
+        else
+            ++g_islWhy[5]; // event margin
 #endif
         return false;
     }
@@ -955,15 +1294,13 @@ __attribute__((noinline)) bool Interpreter::runGbaRomIsland() {
             else if ((op & 0x0E000000u) == 0x0A000000u) {
                 // B / BL: at handler time r15 is PC+8; here it is still PC+4.
                 target = (r15 + 4u + (uint32_t)((int32_t)(op << 8) >> 6)) & ~3u;
-                if (!readMap[target >> 12] || !readMap[(target + 4u) >> 12])
-                    break;
+                if (!readMap[target >> 12] || !readMap[(target + 4u) >> 12]) break;
                 link = (op & 0x01000000u) != 0;
                 branch = true;
             }
 #endif
 #if !defined(ROMISL_NO_MUL)
-            else if ((op & 0x0FC000F0u) == 0x00000090u && !(op & 0x00100000u) &&
-                     ((op >> 16) & 0xF) != 15) {
+            else if ((op & 0x0FC000F0u) == 0x00000090u && !(op & 0x00100000u) && ((op >> 16) & 0xF) != 15) {
                 // MUL / MLA without flags; Rd is bits 16-19 on ARM7TDMI.
                 // Rs/Rm values (and the tick count) are read after the pipeline
                 // advance so a PC operand sees PC+8 like the interpreter does.
@@ -976,11 +1313,9 @@ __attribute__((noinline)) bool Interpreter::runGbaRomIsland() {
                 // LDR(B)/STR(B), P=1 W=0, immediate or plain register offset
                 uint32_t offset;
                 if (op & 0x02000000u) {
-                    if (op & 0x0FF0u)
-                        break; // shifted register offset: stay on the interpreter
+                    if (op & 0x0FF0u) break; // shifted register offset: stay on the interpreter
                     offset = ((op & 0xF) == 15) ? (r15 + 4u) : *regs[op & 0xF];
-                }
-                else {
+                } else {
                     offset = op & 0xFFFu;
                 }
                 const uint32_t base = ((op >> 16) & 0xF) == 15 ? (r15 + 4u) : *regs[(op >> 16) & 0xF];
@@ -988,24 +1323,20 @@ __attribute__((noinline)) bool Interpreter::runGbaRomIsland() {
                 load = (op & 0x00100000u) != 0;
                 byte = (op & 0x00400000u) != 0;
                 const uint32_t region = address >> 24;
-                const bool okRegion = region == 2 || region == 3 || region == 5 ||
-                                      region == 6 || region == 7 ||
+                const bool okRegion = region == 2 || region == 3 || region == 5 || region == 6 || region == 7 ||
                                       (region >= 8 && region <= 0xD);
-                if (!okRegion)
-                    break;
+                if (!okRegion) break;
                 if (load) {
-                    if (!readMap[address >> 12])
-                        break;
-                }
-                else if (address >= 0x80000C4u && address < 0x80000CAu) {
+                    if (!readMap[address >> 12]) break;
+                } else if (address >= 0x80000C4u && address < 0x80000CAu) {
                     break; // GPIO: stay on the interpreter
                 }
                 xfer = true;
             }
 #endif
 #if !defined(ROMISL_NO_BLOCK)
-            else if ((op & 0x0E000000u) == 0x08000000u && !(op & 0x00400000u) &&
-                     (op & 0xFFFFu) != 0 && !(op & 0x8000u) && ((op >> 16) & 0xF) != 15) {
+            else if ((op & 0x0E000000u) == 0x08000000u && !(op & 0x00400000u) && (op & 0xFFFFu) != 0 &&
+                     !(op & 0x8000u) && ((op >> 16) & 0xF) != 15) {
                 // LDM/STM without S, non-empty list, no PC in list, Rn != PC
                 const unsigned rn = (op >> 16) & 0xF;
                 const uint32_t base = *regs[rn];
@@ -1022,17 +1353,14 @@ __attribute__((noinline)) bool Interpreter::runGbaRomIsland() {
                 uint32_t a = address;
                 for (unsigned k = 0; k < blkM; k++, a += 4u) {
                     const uint32_t region = a >> 24;
-                    const bool okRegion = region == 2 || region == 3 || region == 5 ||
-                                          region == 6 || region == 7 ||
+                    const bool okRegion = region == 2 || region == 3 || region == 5 || region == 6 || region == 7 ||
                                           (region >= 8 && region <= 0xD);
-                    if (!okRegion || (load && !readMap[a >> 12]) ||
-                        (!load && a >= 0x80000C4u && a < 0x80000CAu)) {
+                    if (!okRegion || (load && !readMap[a >> 12]) || (!load && a >= 0x80000C4u && a < 0x80000CAu)) {
                         ok = false;
                         break;
                     }
                 }
-                if (!ok)
-                    break;
+                if (!ok) break;
                 block = true;
             }
 #endif
@@ -1090,25 +1418,20 @@ __attribute__((noinline)) bool Interpreter::runGbaRomIsland() {
         if (cond) {
             if (alu) {
                 ArmAluSpecialized::execute(regs, cpsr, executing);
-            }
-            else if (mulOp) {
+            } else if (mulOp) {
                 // Read operands after the advance: registers[15] is PC+8 here,
                 // exactly like the interpreter's handler environment.
                 const uint32_t rm = *regs[executing & 0xF];
                 const uint32_t rs = *regs[(executing >> 8) & 0xF];
                 const int mulTicks = Arm7TdmiMul::signedMulTicks(rs);
                 uint32_t result = rm * rs;
-                if (mla)
-                    result += *regs[(executing >> 12) & 0xF];
+                if (mla) result += *regs[(executing >> 12) & 0xF];
                 *regs[(executing >> 16) & 0xF] = result;
                 const int internal = mulTicks + (mla ? 2 : 1) - 1;
-                if (internal > 0)
-                    clock += bus.stepInternal(internal, waitCnt);
+                if (internal > 0) clock += bus.stepInternal(internal, waitCnt);
                 cycles = (c.globalCycles = clock);
-            }
-            else if (branch) {
-                if (link)
-                    *regs[14] = r15 - 4u; // PC+8 at handler time, minus 4
+            } else if (branch) {
+                if (link) *regs[14] = r15 - 4u; // PC+8 at handler time, minus 4
                 uint8_t *base0 = readMap[target >> 12];
                 uint8_t *base1 = readMap[(target + 4u) >> 12];
                 r15 = target + 4u;
@@ -1118,8 +1441,7 @@ __attribute__((noinline)) bool Interpreter::runGbaRomIsland() {
                 pc = base1 + ((target + 4u) & 0xFFFu);
                 clock += bus.branchRefill(target, true, waitCnt);
                 cycles = (c.globalCycles = clock);
-            }
-            else if (xfer) {
+            } else if (xfer) {
                 if (load) {
                     // Charge exactly like Memory::gbaDataAccess, then read the
                     // mapped page exactly like the Memory::read fast path.
@@ -1131,8 +1453,7 @@ __attribute__((noinline)) bool Interpreter::runGbaRomIsland() {
                         bus.hadDataAccess = true;
                         bus.hadLoad = true;
                         cyc = 1;
-                    }
-                    else {
+                    } else {
                         cyc = bus.dataAccess(address, byte ? 1 : 4, bus.inSeqAccess, waitCnt, false);
                         bus.inSeqAccess = true;
                         bus.hadDataAccess = true;
@@ -1142,14 +1463,12 @@ __attribute__((noinline)) bool Interpreter::runGbaRomIsland() {
                     cycles = (c.globalCycles = clock);
                     const uint8_t *data = readMap[address >> 12];
                     uint32_t value = byte ? data[address & 0xFFFu] : U8TO32(data, address & 0xFFCu);
-                    if (!byte && (address & 3))
-                        value = GbaArmAlu::ror(value, (address & 3) * 8);
+                    if (!byte && (address & 3)) value = GbaArmAlu::ror(value, (address & 3) * 8);
                     *regs[(executing >> 12) & 0xF] = value;
                     // trailing 1I after loads (runGbaOpcode step 4)
                     clock += bus.stepInternal(1, waitCnt);
                     cycles = (c.globalCycles = clock);
-                }
-                else {
+                } else {
                     // Stores run through the full write path so IO-free regions
                     // keep VRAM byte rules and exact bus charging.
                     cycles = (c.globalCycles = clock);
@@ -1163,8 +1482,7 @@ __attribute__((noinline)) bool Interpreter::runGbaRomIsland() {
                     c.memory.gbaCpuExecActive = prev;
                     clock = cycles; // onGbaCpuDataAccess charged through advanceGbaCycles
                 }
-            }
-            else { // block: LDM/STM, ARM7 semantics matching the interpreter handlers
+            } else { // block: LDM/STM, ARM7 semantics matching the interpreter handlers
                 const unsigned rn = (executing >> 16) & 0xF;
                 const bool up = (executing & 0x00800000u) != 0;
                 const bool wb = (executing & 0x00200000u) != 0;
@@ -1173,30 +1491,24 @@ __attribute__((noinline)) bool Interpreter::runGbaRomIsland() {
                 if (!load) {
                     // ARM7: if Rn is listed and not the first listed register,
                     // the writeback value is already in Rn for the stores.
-                    if (wb && (blkList & (BIT(rn + 1) - 1)) > BIT(rn))
-                        *regs[rn] = finalWB;
+                    if (wb && (blkList & (BIT(rn + 1) - 1)) > BIT(rn)) *regs[rn] = finalWB;
                     bool prev = c.memory.gbaCpuExecActive;
                     c.memory.gbaCpuExecActive = true;
                     for (unsigned i = 0; i < 16; i++) {
-                        if (!(blkList & BIT(i)))
-                            continue;
+                        if (!(blkList & BIT(i))) continue;
                         cycles = (c.globalCycles = clock);
                         c.memory.write<uint32_t>(true, a, *regs[i]);
                         clock = cycles;
                         a += 4u;
                     }
                     c.memory.gbaCpuExecActive = prev;
-                    if (wb)
-                        *regs[rn] = finalWB;
-                }
-                else {
+                    if (wb) *regs[rn] = finalWB;
+                } else {
                     // ARM7: Rn is updated before the loads; a listed Rn is then
                     // overwritten by its loaded value.
-                    if (wb)
-                        *regs[rn] = finalWB;
+                    if (wb) *regs[rn] = finalWB;
                     for (unsigned i = 0; i < 16; i++) {
-                        if (!(blkList & BIT(i)))
-                            continue;
+                        if (!(blkList & BIT(i))) continue;
                         int cyc;
                         const uint32_t region = a >> 24;
                         if (!bus.active && region < 8 && ((0x9Bu >> region) & 1)) {
@@ -1205,8 +1517,7 @@ __attribute__((noinline)) bool Interpreter::runGbaRomIsland() {
                             bus.hadDataAccess = true;
                             bus.hadLoad = true;
                             cyc = 1;
-                        }
-                        else {
+                        } else {
                             cyc = bus.dataAccess(a, 4, bus.inSeqAccess, waitCnt, false);
                             bus.inSeqAccess = true;
                             bus.hadDataAccess = true;
@@ -1229,12 +1540,18 @@ __attribute__((noinline)) bool Interpreter::runGbaRomIsland() {
         }
 #if NOODS_GBA_ISLAND_STATS
         ++g_islInstrs;
-        if (!cond) ++g_islCat[1];
-        else if (alu) ++g_islCat[0];
-        else if (mulOp) ++g_islCat[2];
-        else if (branch) ++g_islCat[3];
-        else if (xfer) ++g_islCat[4];
-        else ++g_islCat[5];
+        if (!cond)
+            ++g_islCat[1];
+        else if (alu)
+            ++g_islCat[0];
+        else if (mulOp)
+            ++g_islCat[2];
+        else if (branch)
+            ++g_islCat[3];
+        else if (xfer)
+            ++g_islCat[4];
+        else
+            ++g_islCat[5];
 #endif
         ++done;
     }
@@ -1264,9 +1581,9 @@ __attribute__((noinline)) bool Interpreter::runGbaRomIsland() {
 #include "arm7tdmi_mul.h"
 #endif
 #if NOODS_GBA_ISLAND_STATS
-uint32_t g_tisEntries=0,g_tisFalseEntry=0,g_tisInstrs=0;
-uint32_t g_tisBrk[8]={0};  // 0 region,1 margin,2 spare,3 spare,4 unhandled,5 region/mapped,6 page,7 spare
-uint32_t g_tisCat[7]={0};  // kind 0..6
+uint32_t g_tisEntries = 0, g_tisFalseEntry = 0, g_tisInstrs = 0;
+uint32_t g_tisBrk[8] = {0}; // 0 region,1 margin,2 spare,3 spare,4 unhandled,5 region/mapped,6 page,7 spare
+uint32_t g_tisCat[7] = {0}; // kind 0..6
 #endif
 // ============================================================================
 // NooDS-Wii v1p170 — cycle-exact THUMB execution island for GamePak ROM.
@@ -1305,7 +1622,7 @@ uint32_t g_tisCat[7]={0};  // kind 0..6
 #define TISL_SYNC_PIPELINE 0
 #endif
 #if TISL_DMA_SCAN
-static uint32_t g_tisPreempt=0, g_tisOverrun=0;
+static uint32_t g_tisPreempt = 0, g_tisOverrun = 0;
 #endif
 
 #if NOODS_GBA_ISLAND_VERIFY
@@ -1318,78 +1635,141 @@ int g_tisVerifyFails = 0;
 uint32_t g_tisFirstPc = 0, g_tisFirstOp = 0, g_tisFirstDepth = 0;
 char g_tisFirstWhy[16] = {0};
 uint32_t g_tisLastPc = 0, g_tisLastOp = 0;
-uint32_t g_tisFirstI0=0, g_tisFirstI1=0, g_tisFirstP0=0, g_tisFirstP1=0, g_tisFirstR15=0, g_tisFirstIPc=0;
-uint32_t g_tisRegIdx=99, g_tisRegIsl=0, g_tisRegRef=0, g_tisCpsrIsl=0, g_tisCpsrRef=0;
+uint32_t g_tisFirstI0 = 0, g_tisFirstI1 = 0, g_tisFirstP0 = 0, g_tisFirstP1 = 0, g_tisFirstR15 = 0, g_tisFirstIPc = 0;
+uint32_t g_tisRegIdx = 99, g_tisRegIsl = 0, g_tisRegRef = 0, g_tisCpsrIsl = 0, g_tisCpsrRef = 0;
 char g_tisLastWhy[16] = {0};
-#define TISL_SNAPSHOT()                                                          \
-    uint32_t vR[15];                                                             \
-    for (unsigned vi = 0; vi < 15; vi++) vR[vi] = *regs[vi];                     \
-    const uint32_t vR15 = r15, vCpsr = cpsr, vP0 = o, vP1 = next;                 \
-    const uint32_t vClk = clock; uint8_t *const vPc = pc;                        \
-    GbaBus vBus = bus; const uint16_t vO = o;
-#define TISL_VERIFY() do {                                                       \
-    uint32_t iR[15];                                                             \
-    for (unsigned vi = 0; vi < 15; vi++) iR[vi] = *regs[vi];                     \
-    const uint32_t iR15 = r15, iCpsr = cpsr, iP0 = op, iP1 = next;                  \
-    const uint32_t iClk = clock; GbaBus iBus = bus; uint8_t *const iPc = pc;      \
-    for (unsigned vi = 0; vi < 15; vi++) *regs[vi] = vR[vi];                     \
-    *regs[15] = vR15; cpsr = vCpsr;                                              \
-    pipeline[0] = vP0; pipeline[1] = vP1; pc = vPc; pcData = vPc; bus = vBus;    \
-    r15 = vR15; clock = vClk; cycles = vClk; c.globalCycles = vClk;              \
-    op = (uint16_t)vP0; next = (uint16_t)vP1;                                    \
-    runGbaOpcode();                                                              \
-    const char *why = nullptr;                                                   \
-    for (unsigned vi = 0; vi < 15; vi++)                                         \
-        if (*regs[vi] != iR[vi]) { why = "reg"; g_tisRegIdx = vi;                \
-            g_tisRegIsl = iR[vi]; g_tisRegRef = *regs[vi]; break; }              \
-    if (!why && cpsr != iCpsr) { why = "cpsr"; g_tisCpsrIsl = iCpsr; g_tisCpsrRef = cpsr; } \
-    else if (!why) { g_tisCpsrIsl = iCpsr; g_tisCpsrRef = cpsr; }                 \
-    if (!why && *regs[15] != iR15) why = "r15";                                  \
-    if (!why && iClk != (uint32_t)c.globalCycles) why = "cycles";                \
-    if (!why && (pipeline[0] != iP0 || pipeline[1] != iP1)) why = "pipe";        \
-    if (!why && iBus.headAddr != bus.headAddr) why = "bus.head";                 \
-    if (!why && iBus.tailAddr != bus.tailAddr) why = "bus.tail";                 \
-    if (!why && iBus.count != bus.count) why = "bus.count";                      \
-    if (!why && iBus.duty != bus.duty) why = "bus.duty";                         \
-    if (!why && iBus.active != bus.active) why = "bus.active";                   \
-    if (!why && iBus.nextSeq != bus.nextSeq) why = "bus.nextSeq";                \
-    if (!why && iBus.inSeqAccess != bus.inSeqAccess) why = "bus.inSeq";          \
-    if (!why && iBus.hadDataAccess != bus.hadDataAccess) why = "bus.hadData";    \
-    if (!why && iBus.hadLoad != bus.hadLoad) why = "bus.hadLoad";                \
-    if (!why && iBus.branched != bus.branched) why = "bus.branched";             \
-    if (!why && iBus.lastFetchUsedDuty != bus.lastFetchUsedDuty) why = "bus.dutyUsed"; \
-    if (!why && iBus.preSwiSaved != bus.preSwiSaved) why = "bus.preSwi";         \
-    if (why) {                                                                   \
-        if (g_tisVerifyFails == 0) {                                             \
-            g_tisFirstPc = vR15 - 2u; g_tisFirstOp = vO; g_tisFirstDepth = done;  \
-            g_tisFirstI0 = iP0; g_tisFirstI1 = iP1;                              \
-            g_tisFirstP0 = pipeline[0]; g_tisFirstP1 = pipeline[1];              \
-            g_tisFirstR15 = iR15; g_tisFirstIPc = (uint32_t)(iPc - readMap[iR15 >> 12]); \
-            { unsigned k=0; while (why[k] && k < 15) { g_tisFirstWhy[k]=why[k]; ++k; } g_tisFirstWhy[k]=0; } \
-        }                                                                        \
-        g_tisLastPc = vR15 - 2u; g_tisLastOp = vO;                               \
-        { unsigned k=0; while (why[k] && k < 15) { g_tisLastWhy[k]=why[k]; ++k; } g_tisLastWhy[k]=0; } \
-        if (++g_tisVerifyFails > 60) g_tisVerifyOff = true;                      \
-    }                                                                            \
-    if (TISL_KEEP_ISLAND && !why) {                                              \
-        /* continue from the island's own state: only difference left vs a      \
-           non-verify build is that runGbaOpcode() also ran */                  \
-        for (unsigned vi = 0; vi < 15; vi++) *regs[vi] = iR[vi];                 \
-        *regs[15] = iR15; r15 = iR15; cpsr = iCpsr;                              \
-        pipeline[0] = iP0; pipeline[1] = iP1; bus = iBus;                        \
-        clock = iClk; cycles = iClk; c.globalCycles = iClk;                      \
-        op = (uint16_t)iP0; next = (uint16_t)iP1; pc = iPc; pcData = iPc;        \
-    } else {                                                                     \
-        r15 = *regs[15]; clock = c.globalCycles; cycles = clock;                 \
-        op = (uint16_t)pipeline[0]; next = (uint16_t)pipeline[1]; pc = pcData;   \
-    }                                                                            \
-} while (0)
+#define TISL_SNAPSHOT()                                                                                                \
+    uint32_t vR[15];                                                                                                   \
+    for (unsigned vi = 0; vi < 15; vi++)                                                                               \
+        vR[vi] = *regs[vi];                                                                                            \
+    const uint32_t vR15 = r15, vCpsr = cpsr, vP0 = o, vP1 = next;                                                      \
+    const uint32_t vClk = clock;                                                                                       \
+    uint8_t *const vPc = pc;                                                                                           \
+    GbaBus vBus = bus;                                                                                                 \
+    const uint16_t vO = o;
+#define TISL_VERIFY()                                                                                                  \
+    do {                                                                                                               \
+        uint32_t iR[15];                                                                                               \
+        for (unsigned vi = 0; vi < 15; vi++)                                                                           \
+            iR[vi] = *regs[vi];                                                                                        \
+        const uint32_t iR15 = r15, iCpsr = cpsr, iP0 = op, iP1 = next;                                                 \
+        const uint32_t iClk = clock;                                                                                   \
+        GbaBus iBus = bus;                                                                                             \
+        uint8_t *const iPc = pc;                                                                                       \
+        for (unsigned vi = 0; vi < 15; vi++)                                                                           \
+            *regs[vi] = vR[vi];                                                                                        \
+        *regs[15] = vR15;                                                                                              \
+        cpsr = vCpsr;                                                                                                  \
+        pipeline[0] = vP0;                                                                                             \
+        pipeline[1] = vP1;                                                                                             \
+        pc = vPc;                                                                                                      \
+        pcData = vPc;                                                                                                  \
+        bus = vBus;                                                                                                    \
+        r15 = vR15;                                                                                                    \
+        clock = vClk;                                                                                                  \
+        cycles = vClk;                                                                                                 \
+        c.globalCycles = vClk;                                                                                         \
+        op = (uint16_t)vP0;                                                                                            \
+        next = (uint16_t)vP1;                                                                                          \
+        runGbaOpcode();                                                                                                \
+        const char *why = nullptr;                                                                                     \
+        for (unsigned vi = 0; vi < 15; vi++)                                                                           \
+            if (*regs[vi] != iR[vi]) {                                                                                 \
+                why = "reg";                                                                                           \
+                g_tisRegIdx = vi;                                                                                      \
+                g_tisRegIsl = iR[vi];                                                                                  \
+                g_tisRegRef = *regs[vi];                                                                               \
+                break;                                                                                                 \
+            }                                                                                                          \
+        if (!why && cpsr != iCpsr) {                                                                                   \
+            why = "cpsr";                                                                                              \
+            g_tisCpsrIsl = iCpsr;                                                                                      \
+            g_tisCpsrRef = cpsr;                                                                                       \
+        } else if (!why) {                                                                                             \
+            g_tisCpsrIsl = iCpsr;                                                                                      \
+            g_tisCpsrRef = cpsr;                                                                                       \
+        }                                                                                                              \
+        if (!why && *regs[15] != iR15) why = "r15";                                                                    \
+        if (!why && iClk != (uint32_t)c.globalCycles) why = "cycles";                                                  \
+        if (!why && (pipeline[0] != iP0 || pipeline[1] != iP1)) why = "pipe";                                          \
+        if (!why && iBus.headAddr != bus.headAddr) why = "bus.head";                                                   \
+        if (!why && iBus.tailAddr != bus.tailAddr) why = "bus.tail";                                                   \
+        if (!why && iBus.count != bus.count) why = "bus.count";                                                        \
+        if (!why && iBus.duty != bus.duty) why = "bus.duty";                                                           \
+        if (!why && iBus.active != bus.active) why = "bus.active";                                                     \
+        if (!why && iBus.nextSeq != bus.nextSeq) why = "bus.nextSeq";                                                  \
+        if (!why && iBus.inSeqAccess != bus.inSeqAccess) why = "bus.inSeq";                                            \
+        if (!why && iBus.hadDataAccess != bus.hadDataAccess) why = "bus.hadData";                                      \
+        if (!why && iBus.hadLoad != bus.hadLoad) why = "bus.hadLoad";                                                  \
+        if (!why && iBus.branched != bus.branched) why = "bus.branched";                                               \
+        if (!why && iBus.lastFetchUsedDuty != bus.lastFetchUsedDuty) why = "bus.dutyUsed";                             \
+        if (!why && iBus.preSwiSaved != bus.preSwiSaved) why = "bus.preSwi";                                           \
+        if (why) {                                                                                                     \
+            if (g_tisVerifyFails == 0) {                                                                               \
+                g_tisFirstPc = vR15 - 2u;                                                                              \
+                g_tisFirstOp = vO;                                                                                     \
+                g_tisFirstDepth = done;                                                                                \
+                g_tisFirstI0 = iP0;                                                                                    \
+                g_tisFirstI1 = iP1;                                                                                    \
+                g_tisFirstP0 = pipeline[0];                                                                            \
+                g_tisFirstP1 = pipeline[1];                                                                            \
+                g_tisFirstR15 = iR15;                                                                                  \
+                g_tisFirstIPc = (uint32_t)(iPc - readMap[iR15 >> 12]);                                                 \
+                {                                                                                                      \
+                    unsigned k = 0;                                                                                    \
+                    while (why[k] && k < 15) {                                                                         \
+                        g_tisFirstWhy[k] = why[k];                                                                     \
+                        ++k;                                                                                           \
+                    }                                                                                                  \
+                    g_tisFirstWhy[k] = 0;                                                                              \
+                }                                                                                                      \
+            }                                                                                                          \
+            g_tisLastPc = vR15 - 2u;                                                                                   \
+            g_tisLastOp = vO;                                                                                          \
+            {                                                                                                          \
+                unsigned k = 0;                                                                                        \
+                while (why[k] && k < 15) {                                                                             \
+                    g_tisLastWhy[k] = why[k];                                                                          \
+                    ++k;                                                                                               \
+                }                                                                                                      \
+                g_tisLastWhy[k] = 0;                                                                                   \
+            }                                                                                                          \
+            if (++g_tisVerifyFails > 60) g_tisVerifyOff = true;                                                        \
+        }                                                                                                              \
+        if (TISL_KEEP_ISLAND && !why) {                                                                                \
+            /* continue from the island's own state: only difference left vs a                                         \
+               non-verify build is that runGbaOpcode() also ran */                                                     \
+            for (unsigned vi = 0; vi < 15; vi++)                                                                       \
+                *regs[vi] = iR[vi];                                                                                    \
+            *regs[15] = iR15;                                                                                          \
+            r15 = iR15;                                                                                                \
+            cpsr = iCpsr;                                                                                              \
+            pipeline[0] = iP0;                                                                                         \
+            pipeline[1] = iP1;                                                                                         \
+            bus = iBus;                                                                                                \
+            clock = iClk;                                                                                              \
+            cycles = iClk;                                                                                             \
+            c.globalCycles = iClk;                                                                                     \
+            op = (uint16_t)iP0;                                                                                        \
+            next = (uint16_t)iP1;                                                                                      \
+            pc = iPc;                                                                                                  \
+            pcData = iPc;                                                                                              \
+        } else {                                                                                                       \
+            r15 = *regs[15];                                                                                           \
+            clock = c.globalCycles;                                                                                    \
+            cycles = clock;                                                                                            \
+            op = (uint16_t)pipeline[0];                                                                                \
+            next = (uint16_t)pipeline[1];                                                                              \
+            pc = pcData;                                                                                               \
+        }                                                                                                              \
+    } while (0)
 #else
 #define TISL_SNAPSHOT() ((void)0)
-#define TISL_VERIFY() ((void)0)
+#define TISL_VERIFY()   ((void)0)
 #endif
 
-__attribute__((noinline)) bool Interpreter::runGbaThumbIsland() {
+__attribute__((noinline)) bool Interpreter::runGbaThumbIsland()
+{
     Core &c = *core;
     GbaBus &bus = c.gbaBus;
     uint32_t r15 = *registers[15];
@@ -1397,8 +1777,8 @@ __attribute__((noinline)) bool Interpreter::runGbaThumbIsland() {
 #if NOODS_GBA_ISLAND_VERIFY
     if (g_tisVerifyOff) return false;
 #endif
-    if (!(cpsr & 0x20u) || region0 < 8u || region0 > 0xDu || (r15 & 1) || !pcData ||
-        c.globalCycles != cycles || (int32_t)(c.events.frontCycles - cycles) <= 24) {
+    if (!(cpsr & 0x20u) || region0 < 8u || region0 > 0xDu || (r15 & 1) || !pcData || c.globalCycles != cycles ||
+        (int32_t)(c.events.frontCycles - cycles) <= 24) {
 #if NOODS_GBA_ISLAND_STATS
         ++g_tisFalseEntry;
 #endif
@@ -1445,24 +1825,20 @@ __attribute__((noinline)) bool Interpreter::runGbaThumbIsland() {
 
         if (hi5 < 3) {
             kind = 1; // LSL/LSR/ASR Rd,Rs,#imm
-        }
-        else if (hi5 == 3) {
+        } else if (hi5 == 3) {
             kind = 1; // ADD/SUB register and 3-bit immediate
-        }
-        else if (hi5 < 8) {
+        } else if (hi5 < 8) {
             kind = 1; // MOV/CMP/ADD/SUB Rd,#imm8
-        }
-        else if ((o & 0xFC00) == 0x4000) {
+        } else if ((o & 0xFC00) == 0x4000) {
             kind = (((o >> 6) & 0xF) == 13) ? 2 : 1; // ALU ops / MUL
-        }
-        else if ((o & 0xF800) == 0x4800) {
-            kind = 3; load = true; // LDR Rd,[PC,#imm8*4]
+        } else if ((o & 0xF800) == 0x4800) {
+            kind = 3;
+            load = true; // LDR Rd,[PC,#imm8*4]
             // Handlers see PC+4; at classify time r15 is still PC+2.
             // Rd lives in bits 10-8 here, not bits 2-0.
             rd = (o >> 8) & 7;
             address = ((r15 + 2u) & ~3u) + (uint32_t)((o & 0xFF) << 2);
-        }
-        else if ((o & 0xF000) == 0x5000) {
+        } else if ((o & 0xF000) == 0x5000) {
             // STR/STRB/LDR/LDRB Rd,[Rb,Ro]; halfword and signed forms stay on the
             // interpreter (their alignment rules differ).
             const unsigned sel = (o >> 9) & 7;
@@ -1477,8 +1853,7 @@ __attribute__((noinline)) bool Interpreter::runGbaThumbIsland() {
             rd = o & 7;
             address = *regs[(o >> 3) & 7] + *regs[(o >> 6) & 7];
             kind = 3;
-        }
-        else if ((o & 0xE000) == 0x6000) {
+        } else if ((o & 0xE000) == 0x6000) {
             const unsigned sel = (o >> 11) & 3; // 00 STR 01 LDR 10 STRB 11 LDRB
             load = (sel & 1) != 0;
             byte = (sel & 2) != 0;
@@ -1486,20 +1861,16 @@ __attribute__((noinline)) bool Interpreter::runGbaThumbIsland() {
             rd = o & 7;
             address = *regs[(o >> 3) & 7] + (byte ? imm : (imm << 2));
             kind = 3;
-        }
-        else if ((o & 0xF000) == 0x9000) {
+        } else if ((o & 0xF000) == 0x9000) {
             load = (o & 0x0800) != 0; // STR/LDR Rd,[SP,#imm8*4]
             rd = (o >> 8) & 7;        // Rd in bits 10-8
             address = *regs[13] + (uint32_t)((o & 0xFF) << 2);
             kind = 3;
-        }
-        else if (hi5 == 20 || hi5 == 21) {
+        } else if (hi5 == 20 || hi5 == 21) {
             kind = 1; // ADD Rd,PC/SP,#imm8*4
-        }
-        else if ((o & 0xFF80) == 0xB000 || (o & 0xFF80) == 0xB080) {
+        } else if ((o & 0xFF80) == 0xB000 || (o & 0xFF80) == 0xB080) {
             kind = 1; // ADD/SUB SP,#imm7*4
-        }
-        else if ((o & 0xF600) == 0xB400) {
+        } else if ((o & 0xF600) == 0xB400) {
             const bool isPop = (o & 0x0800) != 0;
             const bool extra = (o & 0x0100) != 0;
             if (isPop && extra) {
@@ -1514,8 +1885,7 @@ __attribute__((noinline)) bool Interpreter::runGbaThumbIsland() {
             kind = 4;
             low = isPop ? *regs[13] : (*regs[13] - (m << 2));
             address = isPop ? low : low;
-        }
-        else if ((o & 0xF000) == 0xC000) {
+        } else if ((o & 0xF000) == 0xC000) {
             list = o & 0xFF;
             if (!list) {
 #if NOODS_GBA_ISLAND_STATS
@@ -1529,14 +1899,12 @@ __attribute__((noinline)) bool Interpreter::runGbaThumbIsland() {
             const uint32_t base = *regs[(o >> 8) & 7];
             low = base;
             address = base;
-        }
-        else if ((o & 0xFF00) == 0xDF00) {
+        } else if ((o & 0xFF00) == 0xDF00) {
 #if NOODS_GBA_ISLAND_STATS
             ++g_tisBrk[4];
 #endif
             break; // SWI
-        }
-        else if ((o & 0xF000) == 0xD000) {
+        } else if ((o & 0xF000) == 0xD000) {
             const unsigned cc = (o >> 8) & 0xF;
             if (cc >= 14) {
 #if NOODS_GBA_ISLAND_STATS
@@ -1547,24 +1915,20 @@ __attribute__((noinline)) bool Interpreter::runGbaThumbIsland() {
             const unsigned cond = condition[(cc << 4) | (cpsr >> 28)];
             if (cond != 1) {
                 kind = 1; // not taken: one cycle, no flags changed
-            }
-            else {
+            } else {
                 kind = 5;
                 target = r15 + 2u + (uint32_t)((int32_t)(int8_t)(uint8_t)o << 1);
             }
-        }
-        else if ((o & 0xF800) == 0xE000) {
+        } else if ((o & 0xF800) == 0xE000) {
             kind = 5; // B label
             target = r15 + 2u + (uint32_t)((int32_t)(int16_t)(uint16_t)(o << 5) >> 4);
-        }
-        else if ((o & 0xF800) == 0xF000) {
+        } else if ((o & 0xF800) == 0xF000) {
             kind = 6; // BL setup: LR = PC + (imm11 << 11), no branch
-        }
-        else if ((o & 0xF800) == 0xF800) {
-            kind = 5; link = true; // BL label
+        } else if ((o & 0xF800) == 0xF800) {
+            kind = 5;
+            link = true; // BL label
             target = *regs[14] + (uint32_t)((o & 0x7FF) << 1);
-        }
-        else {
+        } else {
 #if NOODS_GBA_ISLAND_STATS
             ++g_tisBrk[4];
 #endif
@@ -1577,8 +1941,7 @@ __attribute__((noinline)) bool Interpreter::runGbaThumbIsland() {
         // ---- region / mapping validation for data accesses ----
         if (kind == 3) {
             const uint32_t region = address >> 24;
-            const bool okRegion = region == 2 || region == 3 || region == 5 ||
-                                  region == 6 || region == 7 ||
+            const bool okRegion = region == 2 || region == 3 || region == 5 || region == 6 || region == 7 ||
                                   (region >= 8 && region <= 0xD);
             if (!okRegion || (load && !readMap[address >> 12]) ||
                 (!load && address >= 0x80000C4u && address < 0x80000CAu)) {
@@ -1587,16 +1950,13 @@ __attribute__((noinline)) bool Interpreter::runGbaThumbIsland() {
 #endif
                 break;
             }
-        }
-        else if (kind == 4) {
+        } else if (kind == 4) {
             bool ok = true;
             for (uint32_t a = address, k = 0; k < m; k++, a += 4u) {
                 const uint32_t region = a >> 24;
-                const bool okRegion = region == 2 || region == 3 || region == 5 ||
-                                      region == 6 || region == 7 ||
+                const bool okRegion = region == 2 || region == 3 || region == 5 || region == 6 || region == 7 ||
                                       (region >= 8 && region <= 0xD);
-                if (!okRegion || (load && !readMap[a >> 12]) ||
-                    (!load && a >= 0x80000C4u && a < 0x80000CAu)) {
+                if (!okRegion || (load && !readMap[a >> 12]) || (!load && a >= 0x80000C4u && a < 0x80000CAu)) {
                     ok = false;
                     break;
                 }
@@ -1639,8 +1999,7 @@ __attribute__((noinline)) bool Interpreter::runGbaThumbIsland() {
         uint8_t *newPtr;
         if ((newPc & 0xFFEu) && pc) {
             newPtr = pc + 2;
-        }
-        else { // page switch: re-derive the opcode pointer exactly like getOpcode16
+        } else { // page switch: re-derive the opcode pointer exactly like getOpcode16
             uint8_t *np = readMap[newPc >> 12];
             if (!np) {
 #if NOODS_GBA_ISLAND_STATS
@@ -1665,7 +2024,7 @@ __attribute__((noinline)) bool Interpreter::runGbaThumbIsland() {
         if (!halted && c.events.frontCycles <= clock) {
             ++g_tisPreempt;
             bool usedDuty = bus.lastFetchUsedDuty;
-            for (size_t idx = 0; idx < c.events.size() && c.events[idx].cycles <= clock; ) {
+            for (size_t idx = 0; idx < c.events.size() && c.events[idx].cycles <= clock;) {
                 SchedTask t = c.events[idx].task;
                 if (t >= DMA7_TRANSFER0 && t <= DMA7_TRANSFER3) {
                     c.events.eraseAt(idx);
@@ -1707,48 +2066,41 @@ __attribute__((noinline)) bool Interpreter::runGbaThumbIsland() {
                     *regs[executing & 7] = res;
                     cpsr = (cpsr & ~0xC0000000) | (res & BIT(31)) | ((res == 0) << 30);
                     if (shift > 0) cpsr = (cpsr & ~BIT(29)) | (carryOut << 29);
-                }
-                else if (e5 == 1) { // LSR
+                } else if (e5 == 1) { // LSR
                     res = shift ? (src >> shift) : 0;
                     carryOut = (bool)(src & BIT(shift ? (shift - 1) : 31));
                     *regs[executing & 7] = res;
                     cpsr = (cpsr & ~0xE0000000) | (res & BIT(31)) | ((res == 0) << 30) | (carryOut << 29);
-                }
-                else { // ASR
+                } else { // ASR
                     res = shift ? ((int32_t)src >> shift) : ((src & BIT(31)) ? 0xFFFFFFFFu : 0);
                     carryOut = (bool)(src & BIT(shift ? (shift - 1) : 31));
                     *regs[executing & 7] = res;
                     cpsr = (cpsr & ~0xE0000000) | (res & BIT(31)) | ((res == 0) << 30) | (carryOut << 29);
                 }
-            }
-            else if (e5 == 3) { // ADD/SUB register and 3-bit immediate
+            } else if (e5 == 3) { // ADD/SUB register and 3-bit immediate
                 const uint32_t a = *regs[(executing >> 3) & 7];
                 const bool isSub = (executing & BIT(9)) != 0;
-                const uint32_t b = (executing & BIT(10)) ? (uint32_t)((executing >> 6) & 7)
-                                                         : *regs[(executing >> 6) & 7];
+                const uint32_t b =
+                    (executing & BIT(10)) ? (uint32_t)((executing >> 6) & 7) : *regs[(executing >> 6) & 7];
                 const uint32_t res = isSub ? (a - b) : (a + b);
                 *regs[executing & 7] = res;
                 cpsr = (cpsr & ~0xF0000000) | (res & BIT(31)) | ((res == 0) << 30) |
                        (isSub ? ((a >= res) << 29) : ((a > res) << 29)) |
                        (isSub ? ((uint32_t)(((b ^ a) & ~(res ^ b) & BIT(31))) >> 3)
                               : ((uint32_t)((~(b ^ a) & (res ^ b) & BIT(31))) >> 3));
-            }
-            else if (e5 < 8) { // MOV/CMP/ADD/SUB Rd,#imm8
+            } else if (e5 < 8) { // MOV/CMP/ADD/SUB Rd,#imm8
                 const unsigned rd = (executing >> 8) & 7;
                 const uint32_t imm = executing & 0xFF;
                 const unsigned sel = (executing >> 11) & 3;
                 if (sel == 0) { // MOV
                     cpsr = (cpsr & ~0xC0000000) | (imm & BIT(31)) | ((imm == 0) << 30);
                     *regs[rd] = imm;
-                }
-                else if (sel == 1) { // CMP
+                } else if (sel == 1) { // CMP
                     const uint32_t a = *regs[rd];
                     const uint32_t res = a - imm;
-                    cpsr = (cpsr & ~0xF0000000) | (res & BIT(31)) | ((res == 0) << 30) |
-                           ((a >= res) << 29) |
+                    cpsr = (cpsr & ~0xF0000000) | (res & BIT(31)) | ((res == 0) << 30) | ((a >= res) << 29) |
                            ((uint32_t)(((imm ^ a) & ~(res ^ imm) & BIT(31))) >> 3);
-                }
-                else { // ADD / SUB
+                } else { // ADD / SUB
                     const uint32_t a = *regs[rd];
                     const bool isSub = (sel == 3);
                     const uint32_t res = isSub ? (a - imm) : (a + imm);
@@ -1758,8 +2110,7 @@ __attribute__((noinline)) bool Interpreter::runGbaThumbIsland() {
                            (isSub ? ((uint32_t)(((imm ^ a) & ~(res ^ imm) & BIT(31))) >> 3)
                                   : ((uint32_t)((~(imm ^ a) & (res ^ imm) & BIT(31))) >> 3));
                 }
-            }
-            else if ((executing & 0xFC00) == 0x4000) { // ALU ops
+            } else if ((executing & 0xFC00) == 0x4000) { // ALU ops
                 const unsigned sub = (executing >> 6) & 0xF;
                 uint32_t *rd = regs[executing & 7];
                 const uint32_t a = *rd;
@@ -1836,21 +2187,19 @@ __attribute__((noinline)) bool Interpreter::runGbaThumbIsland() {
                 case 9: { // NEG
                     const uint32_t res = 0 - b;
                     *rd = res;
-                    cpsr = (cpsr & ~0xF0000000) | (res & BIT(31)) | ((res == 0) << 30) |
-                           ((b == 0) << 29) | ((b == 0x80000000u) << 28);
+                    cpsr = (cpsr & ~0xF0000000) | (res & BIT(31)) | ((res == 0) << 30) | ((b == 0) << 29) |
+                           ((b == 0x80000000u) << 28);
                     break;
                 }
                 case 10: { // CMP
                     const uint32_t res = a - b;
-                    cpsr = (cpsr & ~0xF0000000) | (res & BIT(31)) | ((res == 0) << 30) |
-                           ((a >= res) << 29) |
+                    cpsr = (cpsr & ~0xF0000000) | (res & BIT(31)) | ((res == 0) << 30) | ((a >= res) << 29) |
                            ((uint32_t)(((b ^ a) & ~(res ^ b) & BIT(31))) >> 3);
                     break;
                 }
                 case 11: { // CMN
                     const uint32_t res = a + b;
-                    cpsr = (cpsr & ~0xF0000000) | (res & BIT(31)) | ((res == 0) << 30) |
-                           ((a > res) << 29) |
+                    cpsr = (cpsr & ~0xF0000000) | (res & BIT(31)) | ((res == 0) << 30) | ((a > res) << 29) |
                            ((uint32_t)((~(b ^ a) & (res ^ b) & BIT(31))) >> 3);
                     break;
                 }
@@ -1873,20 +2222,16 @@ __attribute__((noinline)) bool Interpreter::runGbaThumbIsland() {
                     break;
                 }
                 }
-            }
-            else if (e5 == 20 || e5 == 21) { // ADD Rd,PC/SP,#imm8*4
+            } else if (e5 == 20 || e5 == 21) { // ADD Rd,PC/SP,#imm8*4
                 const uint32_t src = (e5 == 20) ? (*regs[15] & ~3u) : *regs[13];
                 *regs[(executing >> 8) & 7] = src + (uint32_t)((executing & 0xFF) << 2);
-            }
-            else if (e5 == 22) { // ADD/SUB SP,#imm7*4
-                const uint32_t imm = (uint32_t)(((executing & BIT(7)) ? (0 - (executing & 0x7F))
-                                                                      : (executing & 0x7F)) << 2);
+            } else if (e5 == 22) { // ADD/SUB SP,#imm7*4
+                const uint32_t imm =
+                    (uint32_t)(((executing & BIT(7)) ? (0 - (executing & 0x7F)) : (executing & 0x7F)) << 2);
                 *regs[13] += imm;
+            } else { // not-taken conditional branch: one cycle, nothing changes
             }
-            else { // not-taken conditional branch: one cycle, nothing changes
-            }
-        }
-        else if (kind == 2) { // MUL Rd,Rs (ARM7: exact ticks and carry)
+        } else if (kind == 2) { // MUL Rd,Rs (ARM7: exact ticks and carry)
             const uint32_t a = *regs[executing & 7];
             const uint32_t b = *regs[(executing >> 3) & 7];
             auto r = Arm7TdmiMul::execute(Arm7TdmiMul::SHORT, b, a);
@@ -1894,11 +2239,9 @@ __attribute__((noinline)) bool Interpreter::runGbaThumbIsland() {
             *regs[executing & 7] = res;
             cpsr = (cpsr & ~0xE0000000) | (res & BIT(31)) | ((res == 0) << 30) | ((uint32_t)r.carry << 29);
             const int internal = r.ticks; // handler returns ticks+1, one is the fetch
-            if (internal > 0)
-                clock += bus.stepInternal(internal, waitCnt);
+            if (internal > 0) clock += bus.stepInternal(internal, waitCnt);
             cycles = (c.globalCycles = clock);
-        }
-        else if (kind == 3) {
+        } else if (kind == 3) {
             if (load) {
                 int cyc;
                 const uint32_t region = address >> 24;
@@ -1908,8 +2251,7 @@ __attribute__((noinline)) bool Interpreter::runGbaThumbIsland() {
                     bus.hadDataAccess = true;
                     bus.hadLoad = true;
                     cyc = 1;
-                }
-                else {
+                } else {
                     cyc = bus.dataAccess(address, byte ? 1 : 4, bus.inSeqAccess, waitCnt, false);
                     bus.inSeqAccess = true;
                     bus.hadDataAccess = true;
@@ -1919,13 +2261,11 @@ __attribute__((noinline)) bool Interpreter::runGbaThumbIsland() {
                 cycles = (c.globalCycles = clock);
                 const uint8_t *data = readMap[address >> 12];
                 uint32_t value = byte ? data[address & 0xFFFu] : U8TO32(data, address & 0xFFCu);
-                if (!byte && (address & 3))
-                    value = GbaArmAlu::ror(value, (address & 3) * 8);
+                if (!byte && (address & 3)) value = GbaArmAlu::ror(value, (address & 3) * 8);
                 *regs[rd] = value;
                 clock += bus.stepInternal(1, waitCnt); // trailing 1I after loads
                 cycles = (c.globalCycles = clock);
-            }
-            else {
+            } else {
                 cycles = (c.globalCycles = clock);
                 bool prev = c.memory.gbaCpuExecActive;
                 c.memory.gbaCpuExecActive = true;
@@ -1937,8 +2277,7 @@ __attribute__((noinline)) bool Interpreter::runGbaThumbIsland() {
                 c.memory.gbaCpuExecActive = prev;
                 clock = cycles; // charged through advanceGbaCycles inside write
             }
-        }
-        else if (kind == 4) { // PUSH/POP/STMIA/LDMIA
+        } else if (kind == 4) { // PUSH/POP/STMIA/LDMIA
             uint32_t a = address;
             if ((executing & 0xF600) == 0xB400) { // PUSH/POP
                 if (load) {
@@ -1947,21 +2286,23 @@ __attribute__((noinline)) bool Interpreter::runGbaThumbIsland() {
                         int cyc;
                         const uint32_t region = a >> 24;
                         if (!bus.active && region < 8 && ((0x9Bu >> region) & 1)) {
-                            bus.nextSeq = false; bus.inSeqAccess = true;
-                            bus.hadDataAccess = true; bus.hadLoad = true;
+                            bus.nextSeq = false;
+                            bus.inSeqAccess = true;
+                            bus.hadDataAccess = true;
+                            bus.hadLoad = true;
                             cyc = 1;
-                        }
-                        else {
+                        } else {
                             cyc = bus.dataAccess(a, 4, bus.inSeqAccess, waitCnt, false);
-                            bus.inSeqAccess = true; bus.hadDataAccess = true; bus.hadLoad = true;
+                            bus.inSeqAccess = true;
+                            bus.hadDataAccess = true;
+                            bus.hadLoad = true;
                         }
                         clock += cyc;
                         cycles = (c.globalCycles = clock);
                         *regs[i] = U8TO32(readMap[a >> 12], a & 0xFFCu);
                         *regs[13] = (a += 4u);
                     }
-                }
-                else {
+                } else {
                     const uint32_t sp0 = *regs[13] - (m << 2);
                     *regs[13] = sp0;
                     a = sp0;
@@ -1981,8 +2322,7 @@ __attribute__((noinline)) bool Interpreter::runGbaThumbIsland() {
                     }
                     c.memory.gbaCpuExecActive = prev;
                 }
-            }
-            else { // STMIA/LDMIA Rb!,<Rlist>
+            } else { // STMIA/LDMIA Rb!,<Rlist>
                 const unsigned rb = (executing >> 8) & 7;
                 if (load) {
                     *regs[rb] += (m << 2); // writeback happens before the loads
@@ -1991,21 +2331,23 @@ __attribute__((noinline)) bool Interpreter::runGbaThumbIsland() {
                         int cyc;
                         const uint32_t region = a >> 24;
                         if (!bus.active && region < 8 && ((0x9Bu >> region) & 1)) {
-                            bus.nextSeq = false; bus.inSeqAccess = true;
-                            bus.hadDataAccess = true; bus.hadLoad = true;
+                            bus.nextSeq = false;
+                            bus.inSeqAccess = true;
+                            bus.hadDataAccess = true;
+                            bus.hadLoad = true;
                             cyc = 1;
-                        }
-                        else {
+                        } else {
                             cyc = bus.dataAccess(a, 4, bus.inSeqAccess, waitCnt, false);
-                            bus.inSeqAccess = true; bus.hadDataAccess = true; bus.hadLoad = true;
+                            bus.inSeqAccess = true;
+                            bus.hadDataAccess = true;
+                            bus.hadLoad = true;
                         }
                         clock += cyc;
                         cycles = (c.globalCycles = clock);
                         *regs[i] = U8TO32(readMap[a >> 12], a & 0xFFCu);
                         a += 4u;
                     }
-                }
-                else {
+                } else {
                     bool prev = c.memory.gbaCpuExecActive;
                     c.memory.gbaCpuExecActive = true;
                     if ((list & (BIT(rb + 1) - 1)) > BIT(rb)) // ARM7 quirk
@@ -2025,13 +2367,10 @@ __attribute__((noinline)) bool Interpreter::runGbaThumbIsland() {
                 clock += bus.stepInternal(1, waitCnt); // trailing 1I after loads
                 cycles = (c.globalCycles = clock);
             }
-        }
-        else if (kind == 6) { // BL setup
+        } else if (kind == 6) { // BL setup
             *regs[14] = r15 + (uint32_t)(((int32_t)(int16_t)(uint16_t)(executing << 5) >> 4) << 11);
-        }
-        else { // branch
-            if (link)
-                *regs[14] = r15 - 1u; // return address with the THUMB bit set
+        } else {                            // branch
+            if (link) *regs[14] = r15 - 1u; // return address with the THUMB bit set
             const uint32_t tp = target & ~1u;
             uint8_t *b0 = readMap[tp >> 12];
             uint8_t *b1 = readMap[(tp + 2u) >> 12];
@@ -2062,9 +2401,8 @@ __attribute__((noinline)) bool Interpreter::runGbaThumbIsland() {
 #if TISL_DMA_SCAN
         if ((int32_t)(c.events.frontCycles - clock) < 0) {
             if (g_tisOverrun < 40)
-                fprintf(stderr, "TISL_OVERRUN pc=%08X op=%04X kind=%u by=%d\n",
-                        (unsigned)(r15 - 2u), (unsigned)executing, kind,
-                        (int)(clock - c.events.frontCycles));
+                fprintf(stderr, "TISL_OVERRUN pc=%08X op=%04X kind=%u by=%d\n", (unsigned)(r15 - 2u),
+                        (unsigned)executing, kind, (int)(clock - c.events.frontCycles));
             ++g_tisOverrun;
         }
 #endif
@@ -2076,8 +2414,7 @@ __attribute__((noinline)) bool Interpreter::runGbaThumbIsland() {
         ++done;
     }
 
-    if (!done)
-        return false;
+    if (!done) return false;
 #if NOODS_GBA_ISLAND_STATS
     ++g_tisEntries;
 #endif
@@ -2092,40 +2429,50 @@ __attribute__((noinline)) bool Interpreter::runGbaThumbIsland() {
 }
 
 #if NOODS_GBA_ISLAND_STATS
-void dumpGbaThumbIslandStats(FILE *f) {
+void dumpGbaThumbIslandStats(FILE *f)
+{
     if (!f) return;
-    fprintf(f, "GBA_TISLAND entries=%u false_entries=%u instrs=%u cats alu=%u x2=%u mul=%u xfer=%u block=%u branch=%u blsetup=%u\n",
-        g_tisEntries,g_tisFalseEntry,g_tisInstrs,g_tisCat[0],g_tisCat[1],g_tisCat[2],g_tisCat[3],g_tisCat[4],g_tisCat[5],g_tisCat[6]);
-    fprintf(f, "GBA_TISLAND_BREAKS region=%u margin=%u b2=%u b3=%u unhandled=%u regionmap=%u page=%u\n",
-        g_tisBrk[0],g_tisBrk[1],g_tisBrk[2],g_tisBrk[3],g_tisBrk[4],g_tisBrk[5],g_tisBrk[6]);
+    fprintf(
+        f,
+        "GBA_TISLAND entries=%u false_entries=%u instrs=%u cats alu=%u x2=%u mul=%u xfer=%u block=%u branch=%u blsetup=%u\n",
+        g_tisEntries, g_tisFalseEntry, g_tisInstrs, g_tisCat[0], g_tisCat[1], g_tisCat[2], g_tisCat[3], g_tisCat[4],
+        g_tisCat[5], g_tisCat[6]);
+    fprintf(f, "GBA_TISLAND_BREAKS region=%u margin=%u b2=%u b3=%u unhandled=%u regionmap=%u page=%u\n", g_tisBrk[0],
+            g_tisBrk[1], g_tisBrk[2], g_tisBrk[3], g_tisBrk[4], g_tisBrk[5], g_tisBrk[6]);
 #if NOODS_GBA_ISLAND_VERIFY
-    { extern int g_tisVerifyFails; extern uint32_t g_tisFirstPc, g_tisFirstOp, g_tisFirstDepth, g_tisLastPc, g_tisLastOp;
-      extern char g_tisFirstWhy[16], g_tisLastWhy[16];
-      extern uint32_t g_tisFirstI0, g_tisFirstI1, g_tisFirstP0, g_tisFirstP1, g_tisFirstR15, g_tisFirstIPc;
-      fprintf(f, "GBA_TISLAND_VERIFY fails=%d first=%s pc=%08X op=%04X depth=%u last=%s pc=%08X op=%04X\n",
-        g_tisVerifyFails, g_tisFirstWhy, g_tisFirstPc, g_tisFirstOp, g_tisFirstDepth,
-        g_tisLastWhy, g_tisLastPc, g_tisLastOp);
-      extern uint32_t g_tisRegIdx, g_tisRegIsl, g_tisRegRef, g_tisCpsrIsl, g_tisCpsrRef;
-      fprintf(f, "GBA_TISLAND_PIPE isl=[%04X,%04X] ref=[%04X,%04X] r15=%08X pcOff=%u\n",
-        g_tisFirstI0, g_tisFirstI1, g_tisFirstP0, g_tisFirstP1, g_tisFirstR15, g_tisFirstIPc);
-      fprintf(f, "GBA_TISLAND_REG idx=%u isl=%08X ref=%08X cpsr isl=%08X ref=%08X\n",
-        g_tisRegIdx, g_tisRegIsl, g_tisRegRef, g_tisCpsrIsl, g_tisCpsrRef); }
+    {
+        extern int g_tisVerifyFails;
+        extern uint32_t g_tisFirstPc, g_tisFirstOp, g_tisFirstDepth, g_tisLastPc, g_tisLastOp;
+        extern char g_tisFirstWhy[16], g_tisLastWhy[16];
+        extern uint32_t g_tisFirstI0, g_tisFirstI1, g_tisFirstP0, g_tisFirstP1, g_tisFirstR15, g_tisFirstIPc;
+        fprintf(f, "GBA_TISLAND_VERIFY fails=%d first=%s pc=%08X op=%04X depth=%u last=%s pc=%08X op=%04X\n",
+                g_tisVerifyFails, g_tisFirstWhy, g_tisFirstPc, g_tisFirstOp, g_tisFirstDepth, g_tisLastWhy, g_tisLastPc,
+                g_tisLastOp);
+        extern uint32_t g_tisRegIdx, g_tisRegIsl, g_tisRegRef, g_tisCpsrIsl, g_tisCpsrRef;
+        fprintf(f, "GBA_TISLAND_PIPE isl=[%04X,%04X] ref=[%04X,%04X] r15=%08X pcOff=%u\n", g_tisFirstI0, g_tisFirstI1,
+                g_tisFirstP0, g_tisFirstP1, g_tisFirstR15, g_tisFirstIPc);
+        fprintf(f, "GBA_TISLAND_REG idx=%u isl=%08X ref=%08X cpsr isl=%08X ref=%08X\n", g_tisRegIdx, g_tisRegIsl,
+                g_tisRegRef, g_tisCpsrIsl, g_tisCpsrRef);
+    }
 #endif
 }
 #endif
 #endif
 #if NOODS_GBA_ROM_ISLAND
 #if NOODS_GBA_ISLAND_STATS
-uint32_t g_loopIters=0, g_loopThumb=0, g_loopOpcode=0;
-void dumpGbaIslandStats(FILE *f) {
+uint32_t g_loopIters = 0, g_loopThumb = 0, g_loopOpcode = 0;
+void dumpGbaIslandStats(FILE *f)
+{
     if (f) fprintf(f, "GBA_LOOP iters=%u thumb=%u runGbaOpcode=%u\n", g_loopIters, g_loopThumb, g_loopOpcode);
     if (!f) return;
-    fprintf(f, "GBA_ISLAND entries=%u false_entries=%u instrs=%u cats alu=%u false=%u mul=%u branch=%u xfer=%u block=%u\n",
-        g_islEntries,g_islFalseEntry,g_islInstrs,g_islCat[0],g_islCat[1],g_islCat[2],g_islCat[3],g_islCat[4],g_islCat[5]);
-    fprintf(f, "GBA_ISLAND_BREAKS cond2=%u page=%u region=%u margin=%u unhandled=%u noprog=%u gpio=%u\n",
-        g_islBrk[0],g_islBrk[1],g_islBrk[2],g_islBrk[3],g_islBrk[4],g_islBrk[5],g_islBrk[6]);
-    fprintf(f, "GBA_ISLAND_WHY thumb=%u notrom=%u unaligned=%u nopc=%u desync=%u margin=%u\n",
-        g_islWhy[0],g_islWhy[1],g_islWhy[2],g_islWhy[3],g_islWhy[4],g_islWhy[5]);
+    fprintf(f,
+            "GBA_ISLAND entries=%u false_entries=%u instrs=%u cats alu=%u false=%u mul=%u branch=%u xfer=%u block=%u\n",
+            g_islEntries, g_islFalseEntry, g_islInstrs, g_islCat[0], g_islCat[1], g_islCat[2], g_islCat[3], g_islCat[4],
+            g_islCat[5]);
+    fprintf(f, "GBA_ISLAND_BREAKS cond2=%u page=%u region=%u margin=%u unhandled=%u noprog=%u gpio=%u\n", g_islBrk[0],
+            g_islBrk[1], g_islBrk[2], g_islBrk[3], g_islBrk[4], g_islBrk[5], g_islBrk[6]);
+    fprintf(f, "GBA_ISLAND_WHY thumb=%u notrom=%u unaligned=%u nopc=%u desync=%u margin=%u\n", g_islWhy[0], g_islWhy[1],
+            g_islWhy[2], g_islWhy[3], g_islWhy[4], g_islWhy[5]);
 }
 #endif
 #endif
@@ -2134,7 +2481,8 @@ void dumpGbaIslandStats(FILE *f) {
 // Kept out of line on purpose: inlining this loop into runCoreSingle cost the exact
 // path ~3% (LTO re-decides inlining for the whole hot function), so it lives here and
 // the exact path keeps v1p170's code shape.
-void __attribute__((noinline)) Interpreter::runGbaFastTiming(Interpreter &arm, Core &core) {
+void __attribute__((noinline)) Interpreter::runGbaFastTiming(Interpreter &arm, Core &core)
+{
     const bool jitOn = Settings::armJit != 0;
     ArmPpcJit::linkMode = 4u; // v1.120
     while (core.events.frontCycles > arm.cycles) {
@@ -2142,15 +2490,17 @@ void __attribute__((noinline)) Interpreter::runGbaFastTiming(Interpreter &arm, C
         const uint32_t thumbNow = arm.cpsr & 0x20u;
         int c = 0;
         if (__builtin_expect(jitOn, 1))
-            c = ArmPpcJit::fastDispatch(&arm, &core, true, 0u, [&](bool) {
-                return core.events.frontCycles - arm.cycles; });
+            c = ArmPpcJit::fastDispatch(&arm, &core, true, 0u,
+                                        [&](bool) { return core.events.frontCycles - arm.cycles; });
         if (__builtin_expect(c == 0, 0)) {
             uint32_t rem = core.events[0].cycles - arm.cycles;
             c = arm.runOpcode(rem, rem);
         }
         const uint32_t region = pcNow >> 24;
-        if (region >= 8u) c += thumbNow ? c : (c << 1);          // cartridge ROM
-        else if (region == 2u) c *= thumbNow ? 3 : 6;            // external work RAM
+        if (region >= 8u)
+            c += thumbNow ? c : (c << 1); // cartridge ROM
+        else if (region == 2u)
+            c *= thumbNow ? 3 : 6; // external work RAM
         arm.cycles = (core.globalCycles += c);
     }
 }
@@ -2158,7 +2508,8 @@ void __attribute__((noinline)) Interpreter::runGbaFastTiming(Interpreter &arm, C
 template void Interpreter::runCoreSingle<false, 0>(Core &core);
 template void Interpreter::runCoreSingle<true, 0>(Core &core);
 template void Interpreter::runCoreSingle<true, 1>(Core &core);
-template <bool _arm7, int shift> void Interpreter::runCoreSingle(Core &core) {
+template <bool _arm7, int shift> void Interpreter::runCoreSingle(Core &core)
+{
     // Run the core with one active CPU
     Interpreter &arm = core.interpreter[_arm7];
     while (true) {
@@ -2182,14 +2533,15 @@ template <bool _arm7, int shift> void Interpreter::runCoreSingle(Core &core) {
         // Run a CPU until the next scheduled task
         core.globalCycles = std::max(core.globalCycles, arm.cycles);
 #if NOODS_JIT && NOODS_JIT_BLOCKS
-        ArmPpcJit::linkMode = 0u; ArmPpcJit::linkLimit = 0u;
+        ArmPpcJit::linkMode = 0u;
+        ArmPpcJit::linkLimit = 0u;
 #endif
 #if NOODS_JIT && NOODS_JIT_BLOCKS
         if (__builtin_expect(Settings::gbaFastTiming && _arm7 && core.gbaMode && shift == 0, 0))
             runGbaFastTiming(arm, core);
         else
 #endif
-        if (_arm7 && core.gbaMode) {
+            if (_arm7 && core.gbaMode) {
             while (core.events.frontCycles > arm.cycles) {
 #if NOODS_GBA_ISLAND_STATS
                 ++g_loopIters;
@@ -2199,24 +2551,27 @@ template <bool _arm7, int shift> void Interpreter::runCoreSingle(Core &core) {
                 // nearly all GBA titles run THUMB code, so an unguarded ARM-only
                 // island would cost a function call per THUMB instruction.
 #if NOODS_GBA_THUMB_ISLAND
-                if(arm.isThumb()) { if(arm.runGbaThumbIsland()) continue; }
-                else
+                if (arm.isThumb()) {
+                    if (arm.runGbaThumbIsland()) continue;
+                } else
 #endif
 #if NOODS_GBA_ROM_ISLAND
-                if(!arm.isThumb() && arm.runGbaRomIsland()) continue;
+                    if (!arm.isThumb() && arm.runGbaRomIsland())
+                    continue;
 #if NOODS_GBA_THUMB_ISLAND
                 else
 #endif
 #endif
 #if NOODS_GBA_THUMB_ISLAND && !NOODS_GBA_ROM_ISLAND
-                else
+                    else
 #endif
-                { }
+                    {
+                    }
 #if NOODS_GBA_DEDICATED
-                if(arm.runGbaDedicated()) continue;
+                if (arm.runGbaDedicated()) continue;
 #endif
 #if NOODS_GBA_ARM_BURST
-                if(arm.runGbaArmBurst()) continue;
+                if (arm.runGbaArmBurst()) continue;
 #endif
 #if NOODS_JIT && NOODS_JIT_BLOCKS && NOODS_GBA_JIT
                 if (Settings::armJit && arm.pcData && core.gbaBus.nextSeq &&
@@ -2228,8 +2583,7 @@ template <bool _arm7, int shift> void Interpreter::runCoreSingle(Core &core) {
 #endif
                 arm.runGbaOpcode();
             }
-        }
-        else {
+        } else {
 #if NOODS_JIT && NOODS_JIT_BLOCKS
             // <true, 0> is the GBA instantiation; its NDS branch is never taken, and is kept
             // as it was so the GBA loop's code generation does not change.
@@ -2238,23 +2592,23 @@ template <bool _arm7, int shift> void Interpreter::runCoreSingle(Core &core) {
                     uint32_t rem = (core.events[0].cycles - arm.cycles + shift) >> shift;
                     arm.cycles = (core.globalCycles += arm.runOpcode(rem, rem) << shift);
                 }
-            }
-            else {
-            // v1.101: try the inline block-hit path first; fall back to the unchanged slow path.
-            const bool jitOn = Settings::armJit != 0;
-            ArmPpcJit::linkMode = _arm7 ? 3u : 1u; // v1.120
-            while (core.events.frontCycles > arm.cycles) {
-                ArmPpcJit::linkLimit = core.events.frontCycles;
-                int c = 0;
-                if (__builtin_expect(jitOn, 1))
-                    c = ArmPpcJit::fastDispatch(&arm, &core, _arm7, (uint32_t)shift, [&](bool) {
-                        return (core.events.frontCycles - arm.cycles + shift) >> shift; });
-                if (__builtin_expect(c == 0, 0)) {
-                    uint32_t rem = (core.events[0].cycles - arm.cycles + shift) >> shift;
-                    c = arm.runOpcode(rem, rem);
+            } else {
+                // v1.101: try the inline block-hit path first; fall back to the unchanged slow path.
+                const bool jitOn = Settings::armJit != 0;
+                ArmPpcJit::linkMode = _arm7 ? 3u : 1u; // v1.120
+                while (core.events.frontCycles > arm.cycles) {
+                    ArmPpcJit::linkLimit = core.events.frontCycles;
+                    int c = 0;
+                    if (__builtin_expect(jitOn, 1))
+                        c = ArmPpcJit::fastDispatch(&arm, &core, _arm7, (uint32_t)shift, [&](bool) {
+                            return (core.events.frontCycles - arm.cycles + shift) >> shift;
+                        });
+                    if (__builtin_expect(c == 0, 0)) {
+                        uint32_t rem = (core.events[0].cycles - arm.cycles + shift) >> shift;
+                        c = arm.runOpcode(rem, rem);
+                    }
+                    arm.cycles = (core.globalCycles += c << shift);
                 }
-                arm.cycles = (core.globalCycles += c << shift);
-            }
             }
 #else
             while (core.events[0].cycles > arm.cycles) {
@@ -2270,13 +2624,14 @@ template <bool _arm7, int shift> void Interpreter::runCoreSingle(Core &core) {
 #if NOODS_MODEL_COUNTERS
         ModelCounters::attribute(ModelCounters::SINGLE_CPU + modelMode);
 #endif
-        // Run all tasks scheduled up to the current timestamp, keeping mid-instruction GBA DMAs for runGbaOpcode Step 2!
+        // Run all tasks scheduled up to the current timestamp, keeping mid-instruction GBA DMAs for runGbaOpcode Step
+        // 2!
         uint32_t initialTarget = core.events[0].cycles;
         uint32_t limit = std::max(initialTarget, arm.halted ? initialTarget : arm.cycles);
         while (core.events[0].cycles <= limit) {
             SchedEvent ev = core.events[0];
-            if (core.gbaMode && !Settings::gbaFastTiming && ev.cycles > initialTarget &&
-                ev.task >= DMA7_TRANSFER0 && ev.task <= DMA7_TRANSFER3) {
+            if (core.gbaMode && !Settings::gbaFastTiming && ev.cycles > initialTarget && ev.task >= DMA7_TRANSFER0 &&
+                ev.task <= DMA7_TRANSFER3) {
                 break;
             }
             core.events.popFront();
@@ -2299,11 +2654,9 @@ template <bool _arm7, int shift> void Interpreter::runCoreSingle(Core &core) {
                 initialTarget = 0;
                 limit = arm.halted ? 0u : arm.cycles;
             }
-            if (!arm.halted && arm.cycles > limit)
-                limit = arm.cycles;
+            if (!arm.halted && arm.cycles > limit) limit = arm.cycles;
         }
-        if (!arm.halted)
-            core.globalCycles = std::max(core.globalCycles, arm.cycles);
+        if (!arm.halted) core.globalCycles = std::max(core.globalCycles, arm.cycles);
     }
 }
 
@@ -2313,9 +2666,11 @@ static uint64_t ndsCpuTicks;
 static uint64_t ndsTaskTicks[MAX_TASKS];
 static uint32_t ndsTaskCalls[MAX_TASKS];
 
-void Interpreter::dumpNdsTaskProfile(FILE *f) {
+void Interpreter::dumpNdsTaskProfile(FILE *f)
+{
 #if NOODS_GBA_ARM_BURST
-    fprintf(f,"GBA_BURST runs=%u instructions=%u alu=%u memory=%u\n",gbaBurstCounts[0],gbaBurstCounts[1],gbaBurstCounts[2],gbaBurstCounts[3]);
+    fprintf(f, "GBA_BURST runs=%u instructions=%u alu=%u memory=%u\n", gbaBurstCounts[0], gbaBurstCounts[1],
+            gbaBurstCounts[2], gbaBurstCounts[3]);
 #endif
 
 
@@ -2323,7 +2678,8 @@ void Interpreter::dumpNdsTaskProfile(FILE *f) {
         fprintf(f, "SINGLE_CPU mode=%u us=%llu\n", mode, (unsigned long long)PPCTicksToUs(singleCpuTicks[mode]));
         for (unsigned task = 0; task < MAX_TASKS; ++task) {
             if (singleTaskCalls[mode][task])
-                fprintf(f, "SINGLE_TASK mode=%u id=%u count=%u us=%llu\n", mode, task, singleTaskCalls[mode][task], (unsigned long long)PPCTicksToUs(singleTaskTicks[mode][task]));
+                fprintf(f, "SINGLE_TASK mode=%u id=%u count=%u us=%llu\n", mode, task, singleTaskCalls[mode][task],
+                        (unsigned long long)PPCTicksToUs(singleTaskTicks[mode][task]));
         }
     }
     fprintf(f, "NDS_CPU us=%llu\n", (unsigned long long)PPCTicksToUs(ndsCpuTicks));
@@ -2335,7 +2691,8 @@ void Interpreter::dumpNdsTaskProfile(FILE *f) {
 }
 #endif
 
-void Interpreter::runCoreNds(Core &core) {
+void Interpreter::runCoreNds(Core &core)
+{
     // Run the core with both CPUs active in NDS mode
     Interpreter &arm9 = core.interpreter[0];
     Interpreter &arm7 = core.interpreter[1];
@@ -2377,8 +2734,7 @@ void Interpreter::runCoreNds(Core &core) {
                     int c9 = 0;
                     if (__builtin_expect(jitOn, 1))
                         c9 = ArmPpcJit::fastDispatch(&arm9, &core, false, 0u, [&](bool) { return rem9; });
-                    if (__builtin_expect(c9 == 0, 0))
-                        c9 = arm9.runOpcode(rem9, rem9);
+                    if (__builtin_expect(c9 == 0, 0)) c9 = arm9.runOpcode(rem9, rem9);
                     if (!arm9.halted) {
                         arm9.cycles = core.globalCycles + c9;
                         core.globalCycles = arm9.cycles;
@@ -2396,8 +2752,7 @@ void Interpreter::runCoreNds(Core &core) {
                     int c7 = 0;
                     if (__builtin_expect(jitOn, 1))
                         c7 = ArmPpcJit::fastDispatch(&arm7, &core, true, 1u, [&](bool) { return rem7; });
-                    if (__builtin_expect(c7 == 0, 0))
-                        c7 = arm7.runOpcode(rem7, rem7);
+                    if (__builtin_expect(c7 == 0, 0)) c7 = arm7.runOpcode(rem7, rem7);
                     if (!arm7.halted) {
                         arm7.cycles = core.globalCycles + (c7 << 1);
                         core.globalCycles = arm7.cycles;
@@ -2405,8 +2760,7 @@ void Interpreter::runCoreNds(Core &core) {
                 }
             }
             uint32_t nextCycles = std::min<uint32_t>(arm9.cycles, arm7.cycles);
-            if (nextCycles == 0xFFFFFFFFu || nextCycles > core.events.frontCycles)
-                nextCycles = core.events.frontCycles;
+            if (nextCycles == 0xFFFFFFFFu || nextCycles > core.events.frontCycles) nextCycles = core.events.frontCycles;
             core.globalCycles = std::max<uint32_t>(baseCycles, nextCycles);
         }
 #else
@@ -2422,19 +2776,23 @@ void Interpreter::runCoreNds(Core &core) {
 #if NOODS_JIT && NOODS_JIT_BLOCKS
                 auto remIndep9 = [&]() -> uint32_t { return evTarget - core.globalCycles; };
                 auto remShared9 = [&]() -> uint32_t {
-                    uint32_t safeEnd9 = arm7.halted ? evTarget : std::min<uint32_t>(evTarget, std::max<uint32_t>(core.globalCycles + 1u, arm7.cycles));
+                    uint32_t safeEnd9 =
+                        arm7.halted
+                            ? evTarget
+                            : std::min<uint32_t>(evTarget, std::max<uint32_t>(core.globalCycles + 1u, arm7.cycles));
                     return safeEnd9 - core.globalCycles;
                 };
                 int c9 = 0;
                 if (__builtin_expect(jitOn, 1))
-                    c9 = ArmPpcJit::fastDispatch(&arm9, &core, false, 0u, [&](bool indep) {
-                        return indep ? remIndep9() : remShared9(); });
-                if (__builtin_expect(c9 == 0, 0))
-                    c9 = arm9.runOpcode(remIndep9(), remShared9());
+                    c9 = ArmPpcJit::fastDispatch(&arm9, &core, false, 0u,
+                                                 [&](bool indep) { return indep ? remIndep9() : remShared9(); });
+                if (__builtin_expect(c9 == 0, 0)) c9 = arm9.runOpcode(remIndep9(), remShared9());
                 arm9.cycles = core.globalCycles + c9;
 #else
                 uint32_t remIndep9 = evTarget - core.globalCycles;
-                uint32_t safeEnd9 = arm7.halted ? evTarget : std::min<uint32_t>(evTarget, std::max<uint32_t>(core.globalCycles + 1u, arm7.cycles));
+                uint32_t safeEnd9 =
+                    arm7.halted ? evTarget
+                                : std::min<uint32_t>(evTarget, std::max<uint32_t>(core.globalCycles + 1u, arm7.cycles));
                 uint32_t remShared9 = safeEnd9 - core.globalCycles;
                 arm9.cycles = core.globalCycles + arm9.runOpcode(remIndep9, remShared9);
 #endif
@@ -2443,19 +2801,23 @@ void Interpreter::runCoreNds(Core &core) {
 #if NOODS_JIT && NOODS_JIT_BLOCKS
                 auto remIndep7 = [&]() -> uint32_t { return (evTarget - core.globalCycles + 1u) >> 1; };
                 auto remShared7 = [&]() -> uint32_t {
-                    uint32_t safeEnd7 = arm9.halted ? evTarget : std::min<uint32_t>(evTarget, std::max<uint32_t>(core.globalCycles + 2u, arm9.cycles));
+                    uint32_t safeEnd7 =
+                        arm9.halted
+                            ? evTarget
+                            : std::min<uint32_t>(evTarget, std::max<uint32_t>(core.globalCycles + 2u, arm9.cycles));
                     return (safeEnd7 - core.globalCycles + 1u) >> 1;
                 };
                 int c7 = 0;
                 if (__builtin_expect(jitOn, 1))
-                    c7 = ArmPpcJit::fastDispatch(&arm7, &core, true, 1u, [&](bool indep) {
-                        return indep ? remIndep7() : remShared7(); });
-                if (__builtin_expect(c7 == 0, 0))
-                    c7 = arm7.runOpcode(remIndep7(), remShared7());
+                    c7 = ArmPpcJit::fastDispatch(&arm7, &core, true, 1u,
+                                                 [&](bool indep) { return indep ? remIndep7() : remShared7(); });
+                if (__builtin_expect(c7 == 0, 0)) c7 = arm7.runOpcode(remIndep7(), remShared7());
                 arm7.cycles = core.globalCycles + (c7 << 1);
 #else
                 uint32_t remIndep7 = (evTarget - core.globalCycles + 1u) >> 1;
-                uint32_t safeEnd7 = arm9.halted ? evTarget : std::min<uint32_t>(evTarget, std::max<uint32_t>(core.globalCycles + 2u, arm9.cycles));
+                uint32_t safeEnd7 =
+                    arm9.halted ? evTarget
+                                : std::min<uint32_t>(evTarget, std::max<uint32_t>(core.globalCycles + 2u, arm9.cycles));
                 uint32_t remShared7 = (safeEnd7 - core.globalCycles + 1u) >> 1;
                 arm7.cycles = core.globalCycles + (arm7.runOpcode(remIndep7, remShared7) << 1);
 #endif
@@ -2490,13 +2852,13 @@ void Interpreter::runCoreNds(Core &core) {
 #if NOODS_MODEL_COUNTERS
             ModelCounters::attribute(ModelCounters::NDS_TASK + ev.task);
 #endif
-            if (ev.task == RESET_CYCLES)
-                target = 0;
+            if (ev.task == RESET_CYCLES) target = 0;
         }
     }
 }
 
-void Interpreter::runCoreDsi(Core &core) {
+void Interpreter::runCoreDsi(Core &core)
+{
     // Run the core in DSi mode
     Interpreter &arm9 = core.interpreter[0];
     Interpreter &arm7 = core.interpreter[1];
@@ -2512,7 +2874,8 @@ void Interpreter::runCoreDsi(Core &core) {
 
         // Run both CPUs until the next scheduled task
 #if NOODS_JIT && NOODS_JIT_BLOCKS
-        ArmPpcJit::linkMode = 0u; ArmPpcJit::linkLimit = 0u;
+        ArmPpcJit::linkMode = 0u;
+        ArmPpcJit::linkLimit = 0u;
 #endif
         while (core.events[0].cycles > core.globalCycles) {
             // Run the ARM9 twice as fast as usual
@@ -2523,8 +2886,7 @@ void Interpreter::runCoreDsi(Core &core) {
             }
 
             // Run the ARM7 at half speed and advance to the next opcode cycle
-            if (core.globalCycles >= arm7.cycles)
-                arm7.cycles = core.globalCycles + (arm7.runOpcode() << 1);
+            if (core.globalCycles >= arm7.cycles) arm7.cycles = core.globalCycles + (arm7.runOpcode() << 1);
             core.globalCycles = std::min<uint32_t>(arm9.cycles, arm7.cycles);
         }
 
@@ -2538,8 +2900,7 @@ void Interpreter::runCoreDsi(Core &core) {
             ArmPpcJit::pollEpoch++;
 #endif
             core.tasks[ev.task]();
-            if (ev.task == RESET_CYCLES)
-                target = 0;
+            if (ev.task == RESET_CYCLES) target = 0;
         }
     }
 }
@@ -2552,7 +2913,8 @@ uint32_t g_mpuPureFastStats[3]; // arm pure, thumb pure, condition false
 // Conservative instruction classes that cannot access DS data memory and do
 // not change PC, modes or status-register banking. Unrecognized forms retain
 // the original checked path. Instruction permission is checked separately.
-FORCE_INLINE int Interpreter::runOpcode(uint32_t remIndep, uint32_t remShared) {
+FORCE_INLINE int Interpreter::runOpcode(uint32_t remIndep, uint32_t remShared)
+{
     DISPATCH_STAT(++g_interpCount[arm7 ? 1 : 0]);
     if (!arm7 && __builtin_expect(core->cp15.mpuRestricted, 0)) {
         const uint32_t faultPc = *registers[15] - ((cpsr & BIT(5)) ? 2u : 4u);
@@ -2560,10 +2922,8 @@ FORCE_INLINE int Interpreter::runOpcode(uint32_t remIndep, uint32_t remShared) {
         // Fast gate: standard privileged layout (e.g. libnds default MPU) with executable code page
         // needs no per-instruction data check on mapped RAM/IO; only enter slow path on User mode,
         // custom data restrictions, or non-executable PC page.
-        if (!priv || !core->cp15.mpuFastPriv ||
-            !(core->cp15.getPagePerm(faultPc >> 12) & 0x04)) {
-            if (!core->cp15.checkAccessPage(faultPc, false, false, priv))
-                return takeAbort(0x0C, faultPc + 4);
+        if (!priv || !core->cp15.mpuFastPriv || !(core->cp15.getPagePerm(faultPc >> 12) & 0x04)) {
+            if (!core->cp15.checkAccessPage(faultPc, false, false, priv)) return takeAbort(0x0C, faultPc + 4);
 
 #if NOODS_MPU_PURE_FAST
             // The same checked interpreter dispatch with no rollback snapshot
@@ -2585,7 +2945,10 @@ FORCE_INLINE int Interpreter::runOpcode(uint32_t remIndep, uint32_t remShared) {
                     return (this->*thumbInstrs[(pureOp >> 6) & 0x3FF])(pureOp);
                 }
                 pipeline[1] = (((*registers[15] += 4) & 0xFFC) && pcData) ? U8TO32(pcData += 4, 0) : getOpcode32();
-                if (falseArm) { MPU_PATH_STAT(++g_mpuPureFastStats[2]); return 1; }
+                if (falseArm) {
+                    MPU_PATH_STAT(++g_mpuPureFastStats[2]);
+                    return 1;
+                }
                 MPU_PATH_STAT(++g_mpuPureFastStats[0]);
 #if NOODS_MPU_PURE_JIT && NOODS_JIT && NOODS_JIT_BLOCKS
                 if (Settings::armJit) return ArmPpcJit::executeArm(this, pureOp, remIndep, remShared);
@@ -2603,8 +2966,8 @@ FORCE_INLINE int Interpreter::runOpcode(uint32_t remIndep, uint32_t remShared) {
             // before their alignment behavior, including unsigned wraparound.
             const uint32_t strictOp = pipeline[0];
             if (!(cpsr & BIT(5)) && condition[((strictOp >> 24) & 0xF0) | (cpsr >> 28)] == 1 &&
-                (strictOp & 0x0F200000u) == 0x05000000u &&
-                ((strictOp >> 16) & 15u) != 15u && ((strictOp >> 12) & 15u) != 15u) {
+                (strictOp & 0x0F200000u) == 0x05000000u && ((strictOp >> 16) & 15u) != 15u &&
+                ((strictOp >> 12) & 15u) != 15u) {
                 const uint32_t base = *registers[(strictOp >> 16) & 15u];
                 const uint32_t imm = strictOp & 0xFFFu;
                 const uint32_t address = (strictOp & BIT(23)) ? base + imm : base - imm;
@@ -2612,15 +2975,17 @@ FORCE_INLINE int Interpreter::runOpcode(uint32_t remIndep, uint32_t remShared) {
                 // keep those on the original checked path as well.
                 const bool isWrite = !(strictOp & BIT(20));
                 const uint32_t page = address >> 12;
-                uint8_t *const dataPage = isWrite ? (uint8_t *)((uintptr_t)core->memory.writeMap9A[page] & ~(uintptr_t)1u) : core->memory.readMap9A[page];
+                uint8_t *const dataPage = isWrite
+                                              ? (uint8_t *)((uintptr_t)core->memory.writeMap9A[page] & ~(uintptr_t)1u)
+                                              : core->memory.readMap9A[page];
                 if (dataPage && core->cp15.checkAccessPage(address, isWrite, true, priv)) {
                     // A mapped, word-sized read has no MMIO effects. When the
                     // next opcode is also a direct pointer fetch, no mapping
                     // can change between the permission check and this load.
                     // Preserve Memory::read's aligned-word and ARM rotation rules.
                     const uint8_t *const data = dataPage + (address & 0xFFCu);
-                    if (!isWrite && !(strictOp & BIT(22)) && !core->memory.mpuDataCheckActive &&
-                        pcData && ((*registers[15] + 4u) & 0xFFCu) && !((uintptr_t)data & 3u)) {
+                    if (!isWrite && !(strictOp & BIT(22)) && !core->memory.mpuDataCheckActive && pcData &&
+                        ((*registers[15] + 4u) & 0xFFCu) && !((uintptr_t)data & 3u)) {
                         pipeline[0] = pipeline[1];
                         *registers[15] += 4;
                         pipeline[1] = U8TO32(pcData += 4, 0);
@@ -2650,7 +3015,8 @@ FORCE_INLINE int Interpreter::runOpcode(uint32_t remIndep, uint32_t remShared) {
                 const bool immBranch = (brOp & 0x0E000000u) == 0x0A000000u;
                 const bool regBranch = (brOp & 0x0FFFFFF0u) == 0x012FFF10u && (brOp & 15u) != 15u;
                 if (immBranch || regBranch) {
-                    const uint32_t target = immBranch ? (*registers[15] + 4u + uint32_t(int32_t(brOp << 8) >> 6)) : *registers[brOp & 15u];
+                    const uint32_t target =
+                        immBranch ? (*registers[15] + 4u + uint32_t(int32_t(brOp << 8) >> 6)) : *registers[brOp & 15u];
                     const bool thumbTarget = regBranch && (target & 1u);
                     const uint32_t alignedTarget = target & (thumbTarget ? ~1u : ~3u);
                     const uint32_t offset = alignedTarget & 0xFFFu;
@@ -2679,7 +3045,8 @@ FORCE_INLINE int Interpreter::runOpcode(uint32_t remIndep, uint32_t remShared) {
                             return 3;
                         }
                         pipeline[0] = pipeline[1];
-                        pipeline[1] = (((*registers[15] += 4) & 0xFFC) && pcData) ? U8TO32(pcData += 4, 0) : getOpcode32();
+                        pipeline[1] =
+                            (((*registers[15] += 4) & 0xFFC) && pcData) ? U8TO32(pcData += 4, 0) : getOpcode32();
                         return (this->*armInstrs[((brOp >> 16) & 0xFF0) | ((brOp >> 4) & 0xF)])(brOp);
                     }
                 }
@@ -2698,21 +3065,24 @@ FORCE_INLINE int Interpreter::runOpcode(uint32_t remIndep, uint32_t remShared) {
                 dataAbort = false;
                 cyc = (this->*thumbInstrs[(opcode >> 6) & 0x3FF])(opcode);
                 core->memory.mpuDataCheckActive = false;
-            }
-            else {
+            } else {
                 pipeline[1] = (((*registers[15] += 4) & 0xFFC) && pcData) ? U8TO32(pcData += 4, 0) : getOpcode32();
                 switch (condition[((opcode >> 24) & 0xF0) | (cpsr >> 28)]) {
-                    case 0: cyc = 1; break;
-                    case 2:
-                        core->memory.mpuDataCheckActive = true; dataAbort = false;
-                        cyc = handleReserved(opcode);
-                        core->memory.mpuDataCheckActive = false;
-                        break;
-                    default:
-                        core->memory.mpuDataCheckActive = true; dataAbort = false;
-                        cyc = (this->*armInstrs[((opcode >> 16) & 0xFF0) | ((opcode >> 4) & 0xF)])(opcode);
-                        core->memory.mpuDataCheckActive = false;
-                        break;
+                case 0:
+                    cyc = 1;
+                    break;
+                case 2:
+                    core->memory.mpuDataCheckActive = true;
+                    dataAbort = false;
+                    cyc = handleReserved(opcode);
+                    core->memory.mpuDataCheckActive = false;
+                    break;
+                default:
+                    core->memory.mpuDataCheckActive = true;
+                    dataAbort = false;
+                    cyc = (this->*armInstrs[((opcode >> 16) & 0xFF0) | ((opcode >> 4) & 0xF)])(opcode);
+                    core->memory.mpuDataCheckActive = false;
+                    break;
                 }
             }
             if (dataAbort) {
@@ -2742,33 +3112,41 @@ FORCE_INLINE int Interpreter::runOpcode(uint32_t remIndep, uint32_t remShared) {
 #else
         cyc = (this->*thumbInstrs[(opcode >> 6) & 0x3FF])(opcode);
 #endif
-    }
-    else { // ARM mode
+    } else { // ARM mode
         // Increment the program counter and fill the pipeline from pointer or fallback
         pipeline[1] = (((*registers[15] += 4) & 0xFFC) && pcData) ? U8TO32(pcData += 4, 0) : getOpcode32();
 
         // Execute an ARM instruction based on its condition
         switch (condition[((opcode >> 24) & 0xF0) | (cpsr >> 28)]) {
-            case 0: cyc = 1; break; // False
-            case 2: cyc = handleReserved(opcode); break; // Reserved
+        case 0:
+            cyc = 1;
+            break; // False
+        case 2:
+            cyc = handleReserved(opcode);
+            break; // Reserved
 #if NOODS_JIT
-            default: cyc = Settings::armJit ? ArmPpcJit::executeArm(this, opcode, remIndep, remShared)
-                                            : (this->*armInstrs[((opcode >> 16) & 0xFF0) | ((opcode >> 4) & 0xF)])(opcode); break;
+        default:
+            cyc = Settings::armJit ? ArmPpcJit::executeArm(this, opcode, remIndep, remShared)
+                                   : (this->*armInstrs[((opcode >> 16) & 0xFF0) | ((opcode >> 4) & 0xF)])(opcode);
+            break;
 #else
-            default: cyc = (this->*armInstrs[((opcode >> 16) & 0xFF0) | ((opcode >> 4) & 0xF)])(opcode); break;
+        default:
+            cyc = (this->*armInstrs[((opcode >> 16) & 0xFF0) | ((opcode >> 4) & 0xF)])(opcode);
+            break;
 #endif
         }
     }
-    if (arm7 && core->gbaMode)
-        core->memory.clearGbaDmaOpenBus();
+    if (arm7 && core->gbaMode) core->memory.clearGbaDmaOpenBus();
     return cyc;
 }
 
-void Interpreter::advanceGbaCycles(int c) {
+void Interpreter::advanceGbaCycles(int c)
+{
     cycles = (core->globalCycles += c);
 }
 
-void Interpreter::stallGbaDmaCycles(uint32_t c) {
+void Interpreter::stallGbaDmaCycles(uint32_t c)
+{
     if (!halted) {
         cycles = std::max(cycles, core->globalCycles) + c;
     }
@@ -2777,7 +3155,8 @@ void Interpreter::stallGbaDmaCycles(uint32_t c) {
 #if NOODS_GBA_ARM_BURST >= 3 || NOODS_GBA_DEDICATED
 __attribute__((noinline))
 #endif
-void Interpreter::runGbaOpcode() {
+void Interpreter::runGbaOpcode()
+{
     uint32_t opcode = pipeline[0];
     pipeline[0] = pipeline[1];
     uint16_t waitCnt = core->memory.getWaitCnt();
@@ -2793,8 +3172,7 @@ void Interpreter::runGbaOpcode() {
         int fCyc = core->gbaBus.fetchOpcode(*registers[15], false, waitCnt);
 #endif
         cycles = (core->globalCycles += fCyc);
-    }
-    else {
+    } else {
         pipeline[1] = (((*registers[15] += 4) & 0xFFC) && pcData) ? U8TO32(pcData += 4, 0) : getOpcode32();
         int fCyc = core->gbaBus.fetchOpcode(*registers[15], true, waitCnt);
         cycles = (core->globalCycles += fCyc);
@@ -2805,7 +3183,7 @@ void Interpreter::runGbaOpcode() {
     // 2. Allow any pending GBA DMA transfer ready by end of fetch to preempt bus before data phase,
     //    even if a scanline/audio task sits earlier in core->events!
     if (!halted && core->events.frontCycles <= cycles) {
-        for (size_t idx = 0; idx < core->events.size() && core->events[idx].cycles <= cycles; ) {
+        for (size_t idx = 0; idx < core->events.size() && core->events[idx].cycles <= cycles;) {
             SchedTask t = core->events[idx].task;
             if (t >= DMA7_TRANSFER0 && t <= DMA7_TRANSFER3) {
                 core->events.eraseAt(idx);
@@ -2832,12 +3210,17 @@ void Interpreter::runGbaOpcode() {
     int baseCyc;
     if (thumb) {
         baseCyc = (this->*thumbInstrs[(opcode >> 6) & 0x3FF])(opcode);
-    }
-    else {
+    } else {
         switch (condition[((opcode >> 24) & 0xF0) | (cpsr >> 28)]) {
-            case 0: baseCyc = 1; break;
-            case 2: baseCyc = handleReserved(opcode); break;
-            default: baseCyc = (this->*armInstrs[((opcode >> 16) & 0xFF0) | ((opcode >> 4) & 0xF)])(opcode); break;
+        case 0:
+            baseCyc = 1;
+            break;
+        case 2:
+            baseCyc = handleReserved(opcode);
+            break;
+        default:
+            baseCyc = (this->*armInstrs[((opcode >> 16) & 0xFF0) | ((opcode >> 4) & 0xF)])(opcode);
+            break;
         }
     }
     core->memory.gbaCpuExecActive = false;
@@ -2854,14 +3237,12 @@ void Interpreter::runGbaOpcode() {
             int iCyc = core->gbaBus.stepInternal(1, waitCnt);
             cycles = (core->globalCycles += iCyc);
         }
-    }
-    else if (core->gbaBus.hadDataAccess) {
+    } else if (core->gbaBus.hadDataAccess) {
         if (core->gbaBus.hadLoad) {
             int iCyc = core->gbaBus.stepInternal(1, waitCnt);
             cycles = (core->globalCycles += iCyc);
         }
-    }
-    else {
+    } else {
         int internal = baseCyc - 1;
         if (internal > 0) {
             int iCyc = core->gbaBus.stepInternal(internal, waitCnt);
@@ -2872,7 +3253,8 @@ void Interpreter::runGbaOpcode() {
     core->memory.clearGbaDmaOpenBus();
 }
 
-uint16_t Interpreter::getOpcode16() {
+uint16_t Interpreter::getOpcode16()
+{
     // Set the opcode pointer or fall back to a regular 16-bit opcode read
     if (!(pcData = (arm7 ? core->memory.readMap7 : core->memory.readMap9A)[*registers[15] >> 12])) {
         bool prev = core->memory.gbaCpuExecActive;
@@ -2885,7 +3267,8 @@ uint16_t Interpreter::getOpcode16() {
     return U8TO16(pcData, 0);
 }
 
-uint32_t Interpreter::getOpcode32() {
+uint32_t Interpreter::getOpcode32()
+{
     // Set the opcode pointer or fall back to a regular 32-bit opcode read
     if (!(pcData = (arm7 ? core->memory.readMap7 : core->memory.readMap9A)[*registers[15] >> 12])) {
         bool prev = core->memory.gbaCpuExecActive;
@@ -2898,7 +3281,8 @@ uint32_t Interpreter::getOpcode32() {
     return U8TO32(pcData, 0);
 }
 
-void Interpreter::halt(int bit) {
+void Interpreter::halt(int bit)
+{
     // Set a halt bit and disable the CPU if newly halted
     bool before = halted;
     halted |= BIT(bit);
@@ -2907,7 +3291,8 @@ void Interpreter::halt(int bit) {
     cycles = 0xFFFFFFFF;
 }
 
-void Interpreter::unhalt(int bit) {
+void Interpreter::unhalt(int bit)
+{
     // Clear a halt bit and enable the CPU if newly halted
     bool before = halted;
     halted &= ~BIT(bit);
@@ -2916,7 +3301,8 @@ void Interpreter::unhalt(int bit) {
     cycles = 0;
 }
 
-void Interpreter::sendInterrupt(int bit) {
+void Interpreter::sendInterrupt(int bit)
+{
     // Set the interrupt's request bit
     irf |= BIT(bit);
 
@@ -2930,18 +3316,19 @@ void Interpreter::sendInterrupt(int bit) {
     }
 }
 
-void Interpreter::interrupt() {
+void Interpreter::interrupt()
+{
     // Trigger an interrupt and unhalt the CPU if the conditions still hold
     if (ime && (ie & irf) && !(cpsr & BIT(7))) {
         uint32_t irqStart = halted ? core->globalCycles : std::max(core->globalCycles, cycles);
         int cyc = exception(0x18);
         unhalt(0);
-        if (core->gbaMode)
-            cycles = (core->globalCycles = irqStart + cyc);
+        if (core->gbaMode) cycles = (core->globalCycles = irqStart + cyc);
     }
 }
 
-int Interpreter::takeAbort(uint8_t vector, uint32_t lrVal) {
+int Interpreter::takeAbort(uint8_t vector, uint32_t lrVal)
+{
     setCpsr((cpsr & ~0x3F) | BIT(7) | 0x17, true); // ARM, IRQ off, Abort mode
     *registers[14] = lrVal;
     *registers[15] = (arm7 ? 0 : core->cp15.exceptionAddr) + vector;
@@ -2949,13 +3336,13 @@ int Interpreter::takeAbort(uint8_t vector, uint32_t lrVal) {
     return 3;
 }
 
-int Interpreter::exception(uint8_t vector) {
+int Interpreter::exception(uint8_t vector)
+{
     // Forward the call to HLE BIOS if enabled, unless on ARM9 with the exception address changed
-    if (bios && (arm7 || core->cp15.exceptionAddr))
-        return bios->execute(vector, registers);
+    if (bios && (arm7 || core->cp15.exceptionAddr)) return bios->execute(vector, registers);
 
     // Switch the CPU mode, save the return address, and jump to the exception vector
-    static const uint8_t modes[] = { 0x13, 0x1B, 0x13, 0x17, 0x17, 0x13, 0x12, 0x11 };
+    static const uint8_t modes[] = {0x13, 0x1B, 0x13, 0x17, 0x17, 0x13, 0x12, 0x11};
     setCpsr((cpsr & ~0x3F) | BIT(7) | modes[vector >> 2], true); // ARM, interrupts off, new mode
     *registers[14] = *registers[15] + ((*spsr & BIT(5)) >> 4);
     *registers[15] = (arm7 ? 0 : core->cp15.exceptionAddr) + vector;
@@ -2963,7 +3350,8 @@ int Interpreter::exception(uint8_t vector) {
     return 3;
 }
 
-int Interpreter::undefinedException(bool thumb) {
+int Interpreter::undefinedException(bool thumb)
+{
     // Match Dust's ARM7/ARM9 undefined-instruction entry: preserve the old CPSR
     // in the Undefined SPSR bank, clear Thumb state, disable IRQs, and branch to +4.
     setCpsr((cpsr & ~0x3F) | BIT(7) | 0x1B, true);
@@ -2973,7 +3361,8 @@ int Interpreter::undefinedException(bool thumb) {
     return 3;
 }
 
-void Interpreter::flushPipeline() {
+void Interpreter::flushPipeline()
+{
     // v1.118: the usual case - a DS CPU jumping to code in a mapped page, with both pipeline
     // words in that page - is served from one page-table lookup. It leaves exactly the state
     // the general code below does (R15, pipeline, pcData).
@@ -2987,7 +3376,7 @@ void Interpreter::flushPipeline() {
                     *registers[15] = targetPc + 2;
                     pipeline[0] = U8TO16(p, 0);
                     pipeline[1] = U8TO16(p, 2);
-                    pcData = const_cast<uint8_t*>(p) + 2;
+                    pcData = const_cast<uint8_t *>(p) + 2;
                     return;
                 }
             } else {
@@ -2997,7 +3386,7 @@ void Interpreter::flushPipeline() {
                     *registers[15] = targetPc + 4;
                     pipeline[0] = U8TO32(p, 0);
                     pipeline[1] = U8TO32(p, 4);
-                    pcData = const_cast<uint8_t*>(p) + 4;
+                    pcData = const_cast<uint8_t *>(p) + 4;
                     return;
                 }
             }
@@ -3012,8 +3401,7 @@ void Interpreter::flushPipeline() {
         *registers[15] = targetPc + 2;
         pipeline[0] = core->memory.read<uint16_t>(arm7, targetPc);
         pipeline[1] = getOpcode16();
-    }
-    else { // ARM mode
+    } else { // ARM mode
         targetPc = *registers[15] & ~0x3u;
         *registers[15] = targetPc + 4;
         pipeline[0] = core->memory.read<uint32_t>(arm7, targetPc);
@@ -3026,7 +3414,8 @@ void Interpreter::flushPipeline() {
     }
 }
 
-void Interpreter::swapRegisters(uint32_t value) {
+void Interpreter::swapRegisters(uint32_t value)
+{
     // Swap banked registers based on a CPU mode value
     switch (value & 0x0F) {
     case 0x00: // User
@@ -3116,10 +3505,10 @@ void Interpreter::swapRegisters(uint32_t value) {
     }
 }
 
-void Interpreter::setCpsr(uint32_t value, bool save) {
+void Interpreter::setCpsr(uint32_t value, bool save)
+{
     // Update registers if the CPU mode changed
-    if ((value & 0x0F) != (cpsr & 0x0F))
-        swapRegisters(value);
+    if ((value & 0x0F) != (cpsr & 0x0F)) swapRegisters(value);
 
     // Set the CPSR, saving the old value if requested
     if (save && spsr) *spsr = cpsr;
@@ -3130,25 +3519,36 @@ void Interpreter::setCpsr(uint32_t value, bool save) {
         core->schedule(SchedTask(ARM9_INTERRUPT + arm7), (arm7 && !core->gbaMode) + 1);
 }
 
-int Interpreter::handleReserved(uint32_t opcode) {
+int Interpreter::handleReserved(uint32_t opcode)
+{
     // The ARM9-exclusive BLX instruction uses the reserved condition code, so let it run
-    if ((opcode & 0xE000000) == 0xA000000)
-        return blx(opcode); // BLX label
+    if ((opcode & 0xE000000) == 0xA000000) return blx(opcode); // BLX label
 
     // If the special HLE BIOS opcode was jumped to, return from an HLE interrupt
-    if (bios && opcode == 0xFF000000)
-        return finishHleIrq();
+    if (bios && opcode == 0xFF000000) return finishHleIrq();
 
     // If a DLDI function was jumped to, HLE it and return
     if (core->dldi.isPatched()) {
         uint32_t **r = registers;
         switch (opcode) {
-            case DLDI_START: *r[0] = core->dldi.startup(); break;
-            case DLDI_INSERT: *r[0] = core->dldi.isInserted(); break;
-            case DLDI_READ: *r[0] = core->dldi.readSectors(arm7, *r[0], *r[1], *r[2]); break;
-            case DLDI_WRITE: *r[0] = core->dldi.writeSectors(arm7, *r[0], *r[1], *r[2]); break;
-            case DLDI_CLEAR: *r[0] = core->dldi.clearStatus(); break;
-            case DLDI_STOP: *r[0] = core->dldi.shutdown(); break;
+        case DLDI_START:
+            *r[0] = core->dldi.startup();
+            break;
+        case DLDI_INSERT:
+            *r[0] = core->dldi.isInserted();
+            break;
+        case DLDI_READ:
+            *r[0] = core->dldi.readSectors(arm7, *r[0], *r[1], *r[2]);
+            break;
+        case DLDI_WRITE:
+            *r[0] = core->dldi.writeSectors(arm7, *r[0], *r[1], *r[2]);
+            break;
+        case DLDI_CLEAR:
+            *r[0] = core->dldi.clearStatus();
+            break;
+        case DLDI_STOP:
+            *r[0] = core->dldi.shutdown();
+            break;
         }
         return bx(14);
     }
@@ -3157,7 +3557,8 @@ int Interpreter::handleReserved(uint32_t opcode) {
     return unkArm(opcode);
 }
 
-int Interpreter::handleHleIrq() {
+int Interpreter::handleHleIrq()
+{
     // Switch to IRQ mode, save the return address, and push registers to the stack
     setCpsr((cpsr & ~0x3F) | BIT(7) | 0x12, true);
     *registers[14] = *registers[15] + ((*spsr & BIT(5)) ? 2 : 0);
@@ -3170,11 +3571,11 @@ int Interpreter::handleHleIrq() {
     return core->gbaMode ? 21 : 3;
 }
 
-int Interpreter::finishHleIrq() {
+int Interpreter::finishHleIrq()
+{
     bool wasIntrWait = bios->shouldCheck();
     // Update the wait flags if in the middle of an HLE IntrWait function
-    if (wasIntrWait)
-        bios->checkWaitFlags();
+    if (wasIntrWait) bios->checkWaitFlags();
 
     // Pop registers from the stack, jump to the return address, and restore the mode
     ldmiaW((13 << 16) | BIT(0) | BIT(1) | BIT(2) | BIT(3) | BIT(12) | BIT(14));
@@ -3187,8 +3588,7 @@ int Interpreter::finishHleIrq() {
             // Returning out of SWI IntrWait / VBlankIntrWait BIOS body
             inGbaHaltSwi = false;
             advanceGbaCycles(42);
-        }
-        else if (inGbaHaltSwi) {
+        } else if (inGbaHaltSwi) {
             // Returning out of SWI Halt BIOS body
             inGbaHaltSwi = false;
             advanceGbaCycles(23);
@@ -3197,19 +3597,22 @@ int Interpreter::finishHleIrq() {
     return 3;
 }
 
-int Interpreter::unkArm(uint32_t opcode) {
+int Interpreter::unkArm(uint32_t opcode)
+{
     // Unknown ARM encodings enter Undefined mode rather than acting as NOPs.
     (void)opcode;
     return undefinedException(false);
 }
 
-int Interpreter::unkThumb(uint16_t opcode) {
+int Interpreter::unkThumb(uint16_t opcode)
+{
     // Unknown Thumb encodings enter the same Undefined vector with a Thumb LR offset.
     (void)opcode;
     return undefinedException(true);
 }
 
-void Interpreter::writeIme(uint8_t value) {
+void Interpreter::writeIme(uint8_t value)
+{
     // Write to the IME register
     ime = value & 0x01;
 
@@ -3218,7 +3621,8 @@ void Interpreter::writeIme(uint8_t value) {
         core->schedule(SchedTask(ARM9_INTERRUPT + arm7), core->gbaMode ? 3 : ((arm7 && !core->gbaMode) + 1));
 }
 
-void Interpreter::writeIe(uint32_t mask, uint32_t value) {
+void Interpreter::writeIe(uint32_t mask, uint32_t value)
+{
     // Write to the IE register
     mask &= (arm7 ? (core->gbaMode ? 0x3FFF : 0x01FF3FFF) : 0x003F3F7F);
     ie = (ie & ~mask) | (value & mask);
@@ -3228,18 +3632,19 @@ void Interpreter::writeIe(uint32_t mask, uint32_t value) {
         core->schedule(SchedTask(ARM9_INTERRUPT + arm7), core->gbaMode ? 3 : ((arm7 && !core->gbaMode) + 1));
 }
 
-void Interpreter::writeIrf(uint32_t mask, uint32_t value) {
+void Interpreter::writeIrf(uint32_t mask, uint32_t value)
+{
     // Write to the IF register
     // Setting a bit actually clears it to acknowledge an interrupt
     irf &= ~(value & mask);
 
     // On NDS hardware, the ARM9 GXFIFO IRQ (bit 21) is level-triggered and
     // immediately re-asserts if the configured FIFO condition still holds.
-    if (!arm7 && !core->gbaMode && (value & mask & BIT(21)))
-        core->gpu3D.checkGxFifoIrq();
+    if (!arm7 && !core->gbaMode && (value & mask & BIT(21))) core->gpu3D.checkGxFifoIrq();
 }
 
-void Interpreter::writePostFlg(uint8_t value) {
+void Interpreter::writePostFlg(uint8_t value)
+{
     // Write to the POSTFLG register
     // The first bit can be set, but never cleared
     // For some reason, the second bit is writable on the ARM9

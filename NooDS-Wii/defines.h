@@ -25,13 +25,17 @@
 #include <cstdio>
 
 // Control how many cycles of 3D GPU commands are batched
+// 512 gives bit-identical MKDS output to 128 (verified by framebuffer hashes) but ~4% less scheduler overhead
 #ifndef GPU3D_BATCH
 #define GPU3D_BATCH 512
 #endif
 
-// Cycles between a command reaching an idle geometry engine and the engine starting on it
+// Cycles between a command reaching an idle geometry engine and the engine starting on it.
+// Games that feed the FIFO a few words at a time otherwise wake the engine (and cut the running CPU block)
+// for almost every word. 256 gives bit-identical framebuffer/memory hashes on Pokemon White 2 and ~5-7% less
+// emulation time; 1024 hangs it, so do not raise this much further.
 #ifndef GPU3D_IDLE_DELAY
-#define GPU3D_IDLE_DELAY 2
+#define GPU3D_IDLE_DELAY 256
 #endif
 
 // Print critical logs in red if enabled
@@ -57,7 +61,7 @@
 
 // Compatibility toggle for systems that don't have fdopen
 #ifdef NO_FDOPEN
-#define fdopen(...) (0)
+#define fdopen(...)    (0)
 #define ftruncate(...) (0)
 #else
 #include <unistd.h>
@@ -86,7 +90,8 @@
 #ifndef NOODS_CLAIM_LINES
 #define NOODS_CLAIM_LINES 1
 #endif
-static inline void claimCacheLine(void *line) {
+static inline void claimCacheLine(void *line)
+{
 #if NOODS_CLAIM_LINES == 2
     __builtin_memset(line, 0xA5, 32);
 #elif defined(GEKKO) && NOODS_CLAIM_LINES
@@ -94,7 +99,9 @@ static inline void claimCacheLine(void *line) {
     if ((uintptr_t)line - 0x80000000u >= 0x40000000u) __builtin_trap();
 #endif
     // Names the 32 bytes as the output, so the compiler need not forget everything else it holds.
-    struct Line { uint8_t bytes[32]; };
+    struct Line {
+        uint8_t bytes[32];
+    };
     __asm__ volatile("dcbz %y0" : "=Z"(*static_cast<Line *>(line)));
 #else
     (void)line;
@@ -103,14 +110,16 @@ static inline void claimCacheLine(void *line) {
 
 // For a buffer filled front to back: claims the lines that start inside the record about to be
 // written. What lies past the record is not in use yet, and nothing before it is touched.
-static inline void claimAppended(void *record, size_t size, const void *bufferEnd) {
+static inline void claimAppended(void *record, size_t size, const void *bufferEnd)
+{
     uint8_t *line = (uint8_t *)(((uintptr_t)record + 31u) & ~(uintptr_t)31u);
     for (; line < (uint8_t *)record + size && line + 32 <= (const uint8_t *)bufferEnd; line += 32)
         claimCacheLine(line);
 }
 
 // For a block about to be overwritten from start to end: claims the lines that lie wholly in it.
-static inline void claimRange(void *start, size_t bytes) {
+static inline void claimRange(void *start, size_t bytes)
+{
     uint8_t *line = (uint8_t *)(((uintptr_t)start + 31u) & ~(uintptr_t)31u);
     for (uint8_t *const end = (uint8_t *)start + bytes; line + 32 <= end; line += 32)
         claimCacheLine(line);
@@ -120,26 +129,27 @@ static inline void claimRange(void *start, size_t bytes) {
 #define BIT(i) (1 << (i))
 
 // Macro to swap two values
-#define SWAP(a, b) { \
-    auto c = a; \
-    a = b; \
-    b = c; \
-}
+#define SWAP(a, b)                                                                                                     \
+    {                                                                                                                  \
+        auto c = a;                                                                                                    \
+        a = b;                                                                                                         \
+        b = c;                                                                                                         \
+    }
 
 // Macros that read a value larger than 8 bits from an 8-bit array
 #ifdef ENDIAN_BIG
-#define U8TO16(data, index) __builtin_bswap16(*(uint16_t*)&(data)[index])
-#define U8TO32(data, index) __builtin_bswap32(*(uint32_t*)&(data)[index])
-#define U8TO64(data, index) __builtin_bswap64(*(uint64_t*)&(data)[index])
+#define U8TO16(data, index) __builtin_bswap16(*(uint16_t *)&(data)[index])
+#define U8TO32(data, index) __builtin_bswap32(*(uint32_t *)&(data)[index])
+#define U8TO64(data, index) __builtin_bswap64(*(uint64_t *)&(data)[index])
 #else
-#define U8TO16(data, index) (*(uint16_t*)&(data)[index])
-#define U8TO32(data, index) (*(uint32_t*)&(data)[index])
-#define U8TO64(data, index) (*(uint64_t*)&(data)[index])
+#define U8TO16(data, index) (*(uint16_t *)&(data)[index])
+#define U8TO32(data, index) (*(uint32_t *)&(data)[index])
+#define U8TO64(data, index) (*(uint64_t *)&(data)[index])
 #endif
 
 // Macro that stores a 32-bit value to an 8-bit array
 #ifdef ENDIAN_BIG
-#define U32TO8(data, index, value) (*(uint32_t*)&(data)[index] = __builtin_bswap32(value))
+#define U32TO8(data, index, value) (*(uint32_t *)&(data)[index] = __builtin_bswap32(value))
 #else
-#define U32TO8(data, index, value) (*(uint32_t*)&(data)[index] = (value))
+#define U32TO8(data, index, value) (*(uint32_t *)&(data)[index] = (value))
 #endif

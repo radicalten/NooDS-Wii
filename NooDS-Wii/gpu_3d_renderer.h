@@ -35,7 +35,7 @@
 #endif
 
 extern "C" {
-    #include <tuxedo/thread.h>
+#include <tuxedo/thread.h>
 }
 
 class Core;
@@ -43,7 +43,7 @@ struct Vertex;
 struct _Polygon;
 
 class Gpu3DRenderer {
-public:
+  public:
     Gpu3DRenderer(Core *core);
     ~Gpu3DRenderer();
 
@@ -53,16 +53,36 @@ public:
     void drawScanline(int line);
     uint32_t *getLine(int line);
     void ensureCpuUnpacked();
-    uint8_t getLineAlphaClass(int line) { if (!hwFrame) return 2; ensureCpuUnpacked(); return hwLineAlphaClass[line]; }
-    bool isHwFrame() const { return hwFrame; }
-    const void *getDirectTex() const { return (hwFrame && hwDirectTex) ? hwDirectTex : nullptr; }
-    uint32_t getDirectTexGen() const { return hwDirectTexGen; }
-    bool isClearOpaque() const { return hwClearOpaque; }
+    uint8_t getLineAlphaClass(int line)
+    {
+        if (!hwFrame) return 2;
+        ensureCpuUnpacked();
+        return hwLineAlphaClass[line];
+    }
+    bool isHwFrame() const
+    {
+        return hwFrame;
+    }
+    const void *getDirectTex() const
+    {
+        return (hwFrame && hwDirectTex) ? hwDirectTex : nullptr;
+    }
+    uint32_t getDirectTexGen() const
+    {
+        return hwDirectTexGen;
+    }
+    bool isClearOpaque() const
+    {
+        return hwClearOpaque;
+    }
 #if NOODS_V161_GX_OVERLAY
     void prepareGxOverlay();
 #endif
 
-    uint16_t readDisp3DCnt() { return disp3DCnt; }
+    uint16_t readDisp3DCnt()
+    {
+        return disp3DCnt;
+    }
 
     void writeDisp3DCnt(uint16_t mask, uint16_t value);
     void writeEdgeColor(int index, uint16_t mask, uint16_t value);
@@ -73,7 +93,7 @@ public:
     void writeFogTable(int index, uint8_t value);
     void writeToonTable(int index, uint16_t mask, uint16_t value);
 
-private:
+  private:
     Core *core;
 
     bool resShift = false;
@@ -82,12 +102,12 @@ private:
     // row indexing (y * 512) stays unchanged; allocates 192 rows when
     // highRes3D == 0 (~2.53 MiB total, saving ~2.53 MiB) and grows to 384 rows
     // (~5.06 MiB total) on demand if highRes3D is enabled.
-    static constexpr size_t SW_LINE_COUNT_LO  = 192u;
-    static constexpr size_t SW_LINE_COUNT_HI  = 384u;
+    static constexpr size_t SW_LINE_COUNT_LO = 192u;
+    static constexpr size_t SW_LINE_COUNT_HI = 384u;
     static constexpr size_t SW_PIXEL_COUNT_LO = 512u * SW_LINE_COUNT_LO;
     static constexpr size_t SW_PIXEL_COUNT_HI = 512u * SW_LINE_COUNT_HI;
-    size_t swFb0Cap    = 0; // pixels currently allocated in framebuffer[0]
-    size_t swRestCap   = 0; // pixels currently allocated in fb1/depth/attrib/stencil
+    size_t swFb0Cap = 0;    // pixels currently allocated in framebuffer[0]
+    size_t swRestCap = 0;   // pixels currently allocated in fb1/depth/attrib/stencil
     size_t swRestLines = 0; // rows currently allocated in linePolyIndices
     uint32_t *framebuffer[2] = {};
     int32_t *depthBuffer[2] = {};
@@ -108,7 +128,7 @@ private:
     bool cachedUseFastTex[2048] = {};
     // v1.85: line-independent part of drawPolygon, computed once per polygon at line 0.
     struct PolyInvariant {
-        bool skip;                       // zero-area triangle: nothing to draw
+        bool skip; // zero-area triangle: nothing to draw
         bool shallowXMajorEdge, duplicateAdjacent, thinTriangle, horizontalLine;
         int start;
     };
@@ -122,7 +142,7 @@ private:
     // Tuxedo Thread Structures
     uint8_t activeThreads = 0;
     KThread threads[4]; // Supporting up to 4 parallel threads on the platform
-    uint8_t* threadStacks[4] = {};
+    uint8_t *threadStacks[4] = {};
     volatile int ready[192 * 2]; // Thread safe synchronization indicators
 
     uint16_t disp3DCnt = 0;
@@ -138,7 +158,7 @@ private:
 
     uint32_t *getLine1(int line);
 
-    static sptr drawThreadedEntryPoint(void* arg);
+    static sptr drawThreadedEntryPoint(void *arg);
     void drawThreaded(int thread);
     void drawScanline1(int line);
     void finishScanline(int line);
@@ -178,7 +198,9 @@ private:
     uint32_t gxTextureHash(_Polygon *polygon);
     // v1.101: out-of-line perspective span loop (see gpu_3d_renderer.cpp)
     struct SpanCtx {
-        _Polygon *polygon; int polygonIndex; int line;
+        _Polygon *polygon;
+        int polygonIndex;
+        int line;
         uint32_t x1, x2, x3, x4, x1e, x4e;
         uint32_t x1a, x2a, x3a, x4a;
         uint32_t w0, w1, z0, z1, r0, r1, g0, g1, b0, b1, sB0, sB1, tB0, tB1;

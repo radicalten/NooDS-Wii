@@ -26,25 +26,34 @@
 class Core;
 
 class Rtc {
-public:
-    Rtc(Core *core): core(core) {}
+  public:
+    Rtc(Core *core) : core(core) {}
     void saveState(FILE *file);
     void loadState(FILE *file);
 
-    void enableGpRtc() { gpRtc = true; }
+    void enableGpRtc()
+    {
+        gpRtc = true;
+    }
     void reset();
 
     uint8_t readRtc();
     uint16_t readGpData();
-    uint16_t readGpDirection() { return gpDirection; }
-    uint16_t readGpControl() { return gpControl; }
+    uint16_t readGpDirection()
+    {
+        return gpDirection;
+    }
+    uint16_t readGpControl()
+    {
+        return gpControl;
+    }
 
     void writeRtc(uint8_t value);
     void writeGpData(uint16_t value, uint16_t mask);
     void writeGpDirection(uint16_t value, uint16_t mask);
     void writeGpControl(uint16_t value, uint16_t mask);
 
-private:
+  private:
     Core *core;
     bool gpRtc = false;
 

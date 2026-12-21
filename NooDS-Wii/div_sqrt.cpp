@@ -20,7 +20,8 @@
 
 #include "core.h"
 
-void DivSqrt::saveState(FILE *file) {
+void DivSqrt::saveState(FILE *file)
+{
     flushDiv();
     updateSquareRoot();
     if (sqrtDirty && !(sqrtCnt & 0x8000)) {
@@ -39,7 +40,8 @@ void DivSqrt::saveState(FILE *file) {
     fwrite(&sqrtReadyCycle, sizeof(sqrtReadyCycle), 1, file);
 }
 
-void DivSqrt::loadState(FILE *file) {
+void DivSqrt::loadState(FILE *file)
+{
     // Read state data from the file
     fread(&divCnt, sizeof(divCnt), 1, file);
     fread(&divNumer, sizeof(divNumer), 1, file);
@@ -58,38 +60,37 @@ void DivSqrt::loadState(FILE *file) {
     sqrtDirty = (sqrtCnt & 0x8000) != 0;
 }
 
-void DivSqrt::divide() {
+void DivSqrt::divide()
+{
     divDirty = false;
     // Set the division by zero bit based on the full 64-bit denominator, even in 32-bit mode
     divDenom ? (divCnt &= ~BIT(14)) : (divCnt |= BIT(14));
 
     // Calculate the division result and remainder
     switch (divCnt & 0x3) { // Division mode
-    case 0: { // 32-bit / 32-bit
+    case 0: {               // 32-bit / 32-bit
         int32_t n = (int32_t)divNumer, d = (int32_t)divDenom;
         if (n == INT32_MIN && d == -1) { // Overflow
             divResult = n ^ (0xFFFFFFFFULL << 32);
             divRemResult = 0;
-        }
-        else if (d != 0) {
+        } else if (d != 0) {
             int32_t q = n / d;
             divResult = q;
             divRemResult = n - q * d;
-        }
-        else { // Division by 0
+        } else { // Division by 0
             divResult = ((n < 0) ? 1 : -1) ^ (0xFFFFFFFFULL << 32);
             divRemResult = n;
         }
         break;
     }
 
-    case 1: case 3: { // 64-bit / 32-bit
+    case 1:
+    case 3: { // 64-bit / 32-bit
         int32_t d = (int32_t)divDenom;
         if (divNumer == INT64_MIN && d == -1) { // Overflow
             divResult = divNumer;
             divRemResult = 0;
-        }
-        else if (d != 0) {
+        } else if (d != 0) {
             if (divNumer == (int64_t)(int32_t)divNumer && !((int32_t)divNumer == INT32_MIN && d == -1)) {
                 int32_t n = (int32_t)divNumer;
                 int32_t q = n / d;
@@ -100,20 +101,18 @@ void DivSqrt::divide() {
                 divResult = q;
                 divRemResult = divNumer - q * d;
             }
-        }
-        else { // Division by 0
+        } else { // Division by 0
             divResult = (divNumer < 0) ? 1 : -1;
             divRemResult = divNumer;
         }
         break;
     }
 
-    case 2: // 64-bit / 64-bit
+    case 2:                                            // 64-bit / 64-bit
         if (divNumer == INT64_MIN && divDenom == -1) { // Overflow
             divResult = divNumer;
             divRemResult = 0;
-        }
-        else if (divDenom != 0) {
+        } else if (divDenom != 0) {
             if (divNumer == (int64_t)(int32_t)divNumer && divDenom == (int64_t)(int32_t)divDenom &&
                 !((int32_t)divNumer == INT32_MIN && (int32_t)divDenom == -1)) {
                 int32_t n = (int32_t)divNumer, d = (int32_t)divDenom;
@@ -125,8 +124,7 @@ void DivSqrt::divide() {
                 divResult = q;
                 divRemResult = divNumer - q * divDenom;
             }
-        }
-        else { // Division by 0
+        } else { // Division by 0
             divResult = (divNumer < 0) ? 1 : -1;
             divRemResult = divNumer;
         }
@@ -134,17 +132,24 @@ void DivSqrt::divide() {
     }
 }
 
-void DivSqrt::squareRoot() {
+void DivSqrt::squareRoot()
+{
     uint64_t input = (sqrtCnt & 0x1) ? sqrtParam : (uint32_t)sqrtParam;
     if (input <= 0xFFFFFFFFULL) {
         uint32_t in32 = (uint32_t)input;
-        if (in32 == 0) { sqrtResult = 0; return; }
+        if (in32 == 0) {
+            sqrtResult = 0;
+            return;
+        }
         uint32_t bit = 1u << ((31 - __builtin_clz(in32)) & ~1);
         uint32_t result = 0;
         while (bit != 0) {
             uint32_t sum = result + bit;
             result >>= 1;
-            if (in32 >= sum) { in32 -= sum; result += bit; }
+            if (in32 >= sum) {
+                in32 -= sum;
+                result += bit;
+            }
             bit >>= 2;
         }
         sqrtResult = result;
@@ -155,31 +160,37 @@ void DivSqrt::squareRoot() {
     while (bit != 0) {
         uint64_t sum = result + bit;
         result >>= 1;
-        if (input >= sum) { input -= sum; result += bit; }
+        if (input >= sum) {
+            input -= sum;
+            result += bit;
+        }
         bit >>= 2;
     }
     sqrtResult = (uint32_t)result;
 }
 
-void DivSqrt::updateSquareRoot() {
-    if ((sqrtCnt & 0x8000) &&
-        (int32_t)(core->globalCycles - sqrtReadyCycle) >= 0) {
+void DivSqrt::updateSquareRoot()
+{
+    if ((sqrtCnt & 0x8000) && (int32_t)(core->globalCycles - sqrtReadyCycle) >= 0) {
         sqrtCnt &= (uint16_t)~0x8000;
     }
 }
 
-void DivSqrt::scheduleSquareRoot() {
+void DivSqrt::scheduleSquareRoot()
+{
     sqrtCnt |= 0x8000;
     sqrtDirty = true;
     sqrtReadyCycle = core->globalCycles + 26;
 }
 
-uint16_t DivSqrt::readSqrtCnt() {
+uint16_t DivSqrt::readSqrtCnt()
+{
     updateSquareRoot();
     return sqrtCnt;
 }
 
-uint32_t DivSqrt::readSqrtResult() {
+uint32_t DivSqrt::readSqrtResult()
+{
     updateSquareRoot();
     if (sqrtDirty && !(sqrtCnt & 0x8000)) {
         sqrtDirty = false;
@@ -188,43 +199,50 @@ uint32_t DivSqrt::readSqrtResult() {
     return sqrtResult;
 }
 
-void DivSqrt::resetCycles(uint32_t elapsedCycles) {
+void DivSqrt::resetCycles(uint32_t elapsedCycles)
+{
     updateSquareRoot();
     if (sqrtCnt & 0x8000) sqrtReadyCycle -= elapsedCycles;
 }
 
-void DivSqrt::writeDivCnt(uint16_t mask, uint16_t value) {
+void DivSqrt::writeDivCnt(uint16_t mask, uint16_t value)
+{
     // Write to the DIVCNT register and update the division result
     mask &= 0x0003;
     divCnt = (divCnt & ~mask) | (value & mask);
     divDirty = true;
 }
 
-void DivSqrt::writeDivNumerL(uint32_t mask, uint32_t value) {
+void DivSqrt::writeDivNumerL(uint32_t mask, uint32_t value)
+{
     // Write to the DIVNUMER register and update the division result
     divNumer = (divNumer & ~((uint64_t)mask)) | (value & mask);
     divDirty = true;
 }
 
-void DivSqrt::writeDivNumerH(uint32_t mask, uint32_t value) {
+void DivSqrt::writeDivNumerH(uint32_t mask, uint32_t value)
+{
     // Write to the DIVNUMER register and update the division result
     divNumer = (divNumer & ~((uint64_t)mask << 32)) | ((uint64_t)(value & mask) << 32);
     divDirty = true;
 }
 
-void DivSqrt::writeDivDenomL(uint32_t mask, uint32_t value) {
+void DivSqrt::writeDivDenomL(uint32_t mask, uint32_t value)
+{
     // Write to the DIVDENOM register and update the division result
     divDenom = (divDenom & ~((uint64_t)mask)) | (value & mask);
     divDirty = true;
 }
 
-void DivSqrt::writeDivDenomH(uint32_t mask, uint32_t value) {
+void DivSqrt::writeDivDenomH(uint32_t mask, uint32_t value)
+{
     // Write to the DIVDENOM register and update the division result
     divDenom = (divDenom & ~((uint64_t)mask << 32)) | ((uint64_t)(value & mask) << 32);
     divDirty = true;
 }
 
-void DivSqrt::writeSqrtCnt(uint16_t mask, uint16_t value) {
+void DivSqrt::writeSqrtCnt(uint16_t mask, uint16_t value)
+{
     // Control/input writes restart the hardware calculation; BUSY clears 26
     // ARM9 cycles after the last write, when the integer result is committed.
     updateSquareRoot();
@@ -233,14 +251,16 @@ void DivSqrt::writeSqrtCnt(uint16_t mask, uint16_t value) {
     scheduleSquareRoot();
 }
 
-void DivSqrt::writeSqrtParamL(uint32_t mask, uint32_t value) {
+void DivSqrt::writeSqrtParamL(uint32_t mask, uint32_t value)
+{
     // Write to the square-root parameter and restart the calculation.
     updateSquareRoot();
     sqrtParam = (sqrtParam & ~((uint64_t)mask)) | (value & mask);
     scheduleSquareRoot();
 }
 
-void DivSqrt::writeSqrtParamH(uint32_t mask, uint32_t value) {
+void DivSqrt::writeSqrtParamH(uint32_t mask, uint32_t value)
+{
     // Write to the square-root parameter and restart the calculation.
     updateSquareRoot();
     sqrtParam = (sqrtParam & ~((uint64_t)mask << 32)) | ((uint64_t)(value & mask) << 32);

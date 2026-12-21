@@ -26,18 +26,25 @@ class Core;
 
 class Input {
     friend class ArmPpcJit;
-public:
-    Input(Core *core): core(core) {}
+
+  public:
+    Input(Core *core) : core(core) {}
 
     void pressKey(int key);
     void releaseKey(int key);
     void pressScreen();
     void releaseScreen();
 
-    uint16_t readKeyInput() { return keyInput; }
-    uint16_t readExtKeyIn() { return extKeyIn; }
+    uint16_t readKeyInput()
+    {
+        return keyInput;
+    }
+    uint16_t readExtKeyIn()
+    {
+        return extKeyIn;
+    }
 
-private:
+  private:
     friend class ArmPpcJit; // guarded ARM9 KEYINPUT read uses the live key register
     Core *core;
 

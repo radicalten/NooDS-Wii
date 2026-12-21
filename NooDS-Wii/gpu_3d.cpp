@@ -24,7 +24,8 @@
 #if NOODS_GX_HW_TNL
 extern void *Noods_MEM2_Alloc(size_t size);
 [[noreturn]] void Noods_FatalOom(const char *what, size_t reqBytes);
-uint32_t g_gxHwTnlStats[8] = {}; // [0]=hwFrames, [1]=fallbacks, [2]=batches, [3]=verts, [4]=skinnedBatches, [5]=fallbackMask, [6]=posMtx, [7]=projMtx
+uint32_t g_gxHwTnlStats[8] = {}; // [0]=hwFrames, [1]=fallbacks, [2]=batches, [3]=verts, [4]=skinnedBatches,
+                                 // [5]=fallbackMask, [6]=posMtx, [7]=projMtx
 #endif
 #ifndef NOODS_GX_NORMAL_MATH
 #define NOODS_GX_NORMAL_MATH 0
@@ -36,7 +37,8 @@ uint32_t g_gxHwTnlStats[8] = {}; // [0]=hwFrames, [1]=fallbacks, [2]=batches, [3
 uint32_t g_gxNormalMathStats[4]; // eligible, fallback, checked, mismatches
 #endif
 
-Matrix Matrix::operator*(Matrix &mtx) {
+Matrix Matrix::operator*(Matrix &mtx)
+{
     // Multiply 2 matrices
     Matrix result(G3dNoInit{});
     for (int y = 0; y < 4; y++) {
@@ -45,46 +47,51 @@ Matrix Matrix::operator*(Matrix &mtx) {
         const int64_t d2 = data[y * 4 + 2];
         const int64_t d3 = data[y * 4 + 3];
         for (int x = 0; x < 4; x++) {
-            result.data[y * 4 + x] = (d0 * mtx.data[0 + x] + d1 * mtx.data[4 + x] +
-                d2 * mtx.data[8 + x] + d3 * mtx.data[12 + x]) >> 12;
+            result.data[y * 4 + x] =
+                (d0 * mtx.data[0 + x] + d1 * mtx.data[4 + x] + d2 * mtx.data[8 + x] + d3 * mtx.data[12 + x]) >> 12;
         }
     }
     return result;
 }
 
-static inline Matrix multScale(const uint32_t *params, const Matrix &m) {
+static inline Matrix multScale(const uint32_t *params, const Matrix &m)
+{
     Matrix r(G3dNoInit{});
     const int64_t sx = (int32_t)params[0];
     const int64_t sy = (int32_t)params[1];
     const int64_t sz = (int32_t)params[2];
     for (int x = 0; x < 4; x++) {
-        r.data[0 + x]  = (sx * m.data[0 + x]) >> 12;
-        r.data[4 + x]  = (sy * m.data[4 + x]) >> 12;
-        r.data[8 + x]  = (sz * m.data[8 + x]) >> 12;
+        r.data[0 + x] = (sx * m.data[0 + x]) >> 12;
+        r.data[4 + x] = (sy * m.data[4 + x]) >> 12;
+        r.data[8 + x] = (sz * m.data[8 + x]) >> 12;
         r.data[12 + x] = m.data[12 + x];
     }
     return r;
 }
 
-static inline Matrix multTrans(const uint32_t *params, const Matrix &m) {
+static inline Matrix multTrans(const uint32_t *params, const Matrix &m)
+{
     Matrix r(G3dNoInit{});
     const int64_t tx = (int32_t)params[0];
     const int64_t ty = (int32_t)params[1];
     const int64_t tz = (int32_t)params[2];
     for (int x = 0; x < 4; x++) {
-        r.data[0 + x]  = m.data[0 + x];
-        r.data[4 + x]  = m.data[4 + x];
-        r.data[8 + x]  = m.data[8 + x];
+        r.data[0 + x] = m.data[0 + x];
+        r.data[4 + x] = m.data[4 + x];
+        r.data[8 + x] = m.data[8 + x];
         r.data[12 + x] = m.data[12 + x] + ((tx * m.data[0 + x] + ty * m.data[4 + x] + tz * m.data[8 + x]) >> 12);
     }
     return r;
 }
 
-static inline Matrix mult33(const uint32_t *params, const Matrix &m) {
+static inline Matrix mult33(const uint32_t *params, const Matrix &m)
+{
     Matrix r(G3dNoInit{});
     uint32_t u = 0;
-    for (int i = 0; i < 9; i++) u |= (uint32_t)((int32_t)params[i] + 26754);
-    for (int i = 0; i < 12; i++) u |= (uint32_t)(m.data[i] + 26754);
+    for (int i = 0; i < 9; i++)
+        u |= (uint32_t)((int32_t)params[i] + 26754);
+    for (int i = 0; i < 12; i++)
+        u |= (uint32_t)(m.data[i] + 26754);
     if (__builtin_expect(u < 53508u, 1)) {
         for (int y = 0; y < 3; y++) {
             const int32_t p0 = (int32_t)params[y * 3 + 0];
@@ -110,11 +117,14 @@ static inline Matrix mult33(const uint32_t *params, const Matrix &m) {
     return r;
 }
 
-static inline Matrix mult43(const uint32_t *params, const Matrix &m) {
+static inline Matrix mult43(const uint32_t *params, const Matrix &m)
+{
     Matrix r(G3dNoInit{});
     uint32_t u = 0;
-    for (int i = 0; i < 12; i++) u |= (uint32_t)((int32_t)params[i] + 26754);
-    for (int i = 0; i < 12; i++) u |= (uint32_t)(m.data[i] + 26754);
+    for (int i = 0; i < 12; i++)
+        u |= (uint32_t)((int32_t)params[i] + 26754);
+    for (int i = 0; i < 12; i++)
+        u |= (uint32_t)(m.data[i] + 26754);
     if (__builtin_expect(u < 53508u, 1)) {
         for (int y = 0; y < 3; y++) {
             const int32_t p0 = (int32_t)params[y * 3 + 0];
@@ -149,12 +159,14 @@ static inline Matrix mult43(const uint32_t *params, const Matrix &m) {
     return r;
 }
 
-int32_t Vector::operator*(Vector &vtr) {
+int32_t Vector::operator*(Vector &vtr)
+{
     // Multiply 2 vectors
     return ((int64_t)x * vtr.x + (int64_t)y * vtr.y + (int64_t)z * vtr.z) >> 12;
 }
 
-Vector Vector::operator*(Matrix &mtx) {
+Vector Vector::operator*(Matrix &mtx)
+{
     // Multiply a vector with a matrix
     Vector result;
     result.x = ((int64_t)x * mtx.data[0] + (int64_t)y * mtx.data[4] + (int64_t)z * mtx.data[8]) >> 12;
@@ -163,28 +175,38 @@ Vector Vector::operator*(Matrix &mtx) {
     return result;
 }
 
-Vertex Vertex::operator*(Matrix &mtx) {
+Vertex Vertex::operator*(Matrix &mtx)
+{
     // Multiply a vertex with a matrix
     Vertex result = *this;
-    result.x = ((int64_t)x * mtx.data[0] + (int64_t)y * mtx.data[4] + (int64_t)z * mtx.data[8] + (int64_t)w * mtx.data[12]) >> 12;
-    result.y = ((int64_t)x * mtx.data[1] + (int64_t)y * mtx.data[5] + (int64_t)z * mtx.data[9] + (int64_t)w * mtx.data[13]) >> 12;
-    result.z = ((int64_t)x * mtx.data[2] + (int64_t)y * mtx.data[6] + (int64_t)z * mtx.data[10] + (int64_t)w * mtx.data[14]) >> 12;
-    result.w = ((int64_t)x * mtx.data[3] + (int64_t)y * mtx.data[7] + (int64_t)z * mtx.data[11] + (int64_t)w * mtx.data[15]) >> 12;
+    result.x =
+        ((int64_t)x * mtx.data[0] + (int64_t)y * mtx.data[4] + (int64_t)z * mtx.data[8] + (int64_t)w * mtx.data[12]) >>
+        12;
+    result.y =
+        ((int64_t)x * mtx.data[1] + (int64_t)y * mtx.data[5] + (int64_t)z * mtx.data[9] + (int64_t)w * mtx.data[13]) >>
+        12;
+    result.z =
+        ((int64_t)x * mtx.data[2] + (int64_t)y * mtx.data[6] + (int64_t)z * mtx.data[10] + (int64_t)w * mtx.data[14]) >>
+        12;
+    result.w =
+        ((int64_t)x * mtx.data[3] + (int64_t)y * mtx.data[7] + (int64_t)z * mtx.data[11] + (int64_t)w * mtx.data[15]) >>
+        12;
     return result;
 }
 
 const uint8_t Gpu3D::paramCounts[] = {
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x00-0x0F
-    1, 0, 1, 1, 1, 0, 16, 12, 16, 12, 9, 3, 3, 0, 0, 0, // 0x10-0x1F
-    1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, // 0x20-0x2F
-    1, 1, 1, 1, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x30-0x3F
-    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x40-0x4F
-    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x50-0x5F
-    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x60-0x6F
-    3, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x70-0x7F
+    0, 0, 0, 0, 0,  0, 0,  0,  0,  0,  0, 0, 0, 0, 0, 0, // 0x00-0x0F
+    1, 0, 1, 1, 1,  0, 16, 12, 16, 12, 9, 3, 3, 0, 0, 0, // 0x10-0x1F
+    1, 1, 1, 2, 1,  1, 1,  1,  1,  1,  1, 1, 0, 0, 0, 0, // 0x20-0x2F
+    1, 1, 1, 1, 32, 0, 0,  0,  0,  0,  0, 0, 0, 0, 0, 0, // 0x30-0x3F
+    1, 0, 0, 0, 0,  0, 0,  0,  0,  0,  0, 0, 0, 0, 0, 0, // 0x40-0x4F
+    1, 0, 0, 0, 0,  0, 0,  0,  0,  0,  0, 0, 0, 0, 0, 0, // 0x50-0x5F
+    1, 0, 0, 0, 0,  0, 0,  0,  0,  0,  0, 0, 0, 0, 0, 0, // 0x60-0x6F
+    3, 2, 1, 0, 0,  0, 0,  0,  0,  0,  0, 0, 0, 0, 0, 0, // 0x70-0x7F
 };
 
-void Gpu3D::saveState(FILE *file) {
+void Gpu3D::saveState(FILE *file)
+{
     // Write state data to the file
     fwrite(&state, sizeof(state), 1, file);
     fwrite(&pipeSize, sizeof(pipeSize), 1, file);
@@ -247,7 +269,8 @@ void Gpu3D::saveState(FILE *file) {
         fwrite(&fifo[i], sizeof(fifo[i]), 1, file);
 }
 
-void Gpu3D::loadState(FILE *file) {
+void Gpu3D::loadState(FILE *file)
+{
     // Read state data from the file
     fread(&state, sizeof(state), 1, file);
     fread(&pipeSize, sizeof(pipeSize), 1, file);
@@ -262,7 +285,8 @@ void Gpu3D::loadState(FILE *file) {
     fread(coordinateStack, sizeof(Matrix), sizeof(coordinateStack) / sizeof(Matrix), file);
     fread(&direction, sizeof(direction), 1, file);
 #if NOODS_GX_NORMAL_MATH
-    directionSmall = 2; invalidateNormalCache(); // the derived cache is not serialized
+    directionSmall = 2;
+    invalidateNormalCache(); // the derived cache is not serialized
 #endif
     fread(directionStack, sizeof(Matrix), sizeof(coordinateStack) / sizeof(Matrix), file);
     fread(&texture, sizeof(texture), 1, file);
@@ -298,7 +322,8 @@ void Gpu3D::loadState(FILE *file) {
     fread(halfVector, sizeof(Vector), sizeof(halfVector) / sizeof(Vector), file);
     fread(lightColor, 4, sizeof(lightColor) / 4, file);
     lightCacheDirty = true;
-    normalFastIdx = -1; invalidateNormalCache();
+    normalFastIdx = -1;
+    invalidateNormalCache();
     fread(shininess, 1, sizeof(shininess), file);
     fread(viewport, 2, sizeof(viewport) / 2, file);
     fread(viewportNext, 2, sizeof(viewportNext) / 2, file);
@@ -331,39 +356,35 @@ void Gpu3D::loadState(FILE *file) {
 }
 
 namespace {
-alignas(32) static const uint8_t kRgb5To6[32] = {
-    0, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31,
-    33, 35, 37, 39, 41, 43, 45, 47, 49, 51, 53, 55, 57, 59, 61, 63
-};
+alignas(32) static const uint8_t kRgb5To6[32] = {0,  3,  5,  7,  9,  11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31,
+                                                 33, 35, 37, 39, 41, 43, 45, 47, 49, 51, 53, 55, 57, 59, 61, 63};
 alignas(64) static const uint8_t kRgb6To8[64] = {
-    0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60,
-    65, 69, 73, 77, 81, 85, 89, 93, 97, 101, 105, 109, 113, 117, 121, 125,
-    130, 134, 138, 142, 146, 150, 154, 158, 162, 166, 170, 174, 178, 182, 186, 190,
-    195, 199, 203, 207, 211, 215, 219, 223, 227, 231, 235, 239, 243, 247, 251, 255
-};
-alignas(32) static const uint8_t kRgb5To8[32] = {
-    0, 12, 20, 28, 36, 44, 52, 60, 69, 77, 85, 93, 101, 109, 117, 125,
-    134, 142, 150, 158, 166, 174, 182, 190, 199, 207, 215, 223, 231, 239, 247, 255
-};
-static inline uint32_t rgb5ToRgb8Fast(uint32_t c) {
-    return ((uint32_t)kRgb5To8[c & 0x1Fu] << 24) |
-           ((uint32_t)kRgb5To8[(c >> 5) & 0x1Fu] << 16) |
+    0,   4,   8,   12,  16,  20,  24,  28,  32,  36,  40,  44,  48,  52,  56,  60,  65,  69,  73,  77,  81,  85,
+    89,  93,  97,  101, 105, 109, 113, 117, 121, 125, 130, 134, 138, 142, 146, 150, 154, 158, 162, 166, 170, 174,
+    178, 182, 186, 190, 195, 199, 203, 207, 211, 215, 219, 223, 227, 231, 235, 239, 243, 247, 251, 255};
+alignas(32) static const uint8_t kRgb5To8[32] = {0,   12,  20,  28,  36,  44,  52,  60,  69,  77,  85,
+                                                 93,  101, 109, 117, 125, 134, 142, 150, 158, 166, 174,
+                                                 182, 190, 199, 207, 215, 223, 231, 239, 247, 255};
+static inline uint32_t rgb5ToRgb8Fast(uint32_t c)
+{
+    return ((uint32_t)kRgb5To8[c & 0x1Fu] << 24) | ((uint32_t)kRgb5To8[(c >> 5) & 0x1Fu] << 16) |
            ((uint32_t)kRgb5To8[(c >> 10) & 0x1Fu] << 8);
 }
-static inline uint32_t rgb6ToRgb8Fast(uint32_t col) {
-    return ((uint32_t)kRgb6To8[col & 0x3Fu] << 24) |
-           ((uint32_t)kRgb6To8[(col >> 6) & 0x3Fu] << 16) |
+static inline uint32_t rgb6ToRgb8Fast(uint32_t col)
+{
+    return ((uint32_t)kRgb6To8[col & 0x3Fu] << 24) | ((uint32_t)kRgb6To8[(col >> 6) & 0x3Fu] << 16) |
            ((uint32_t)kRgb6To8[(col >> 12) & 0x3Fu] << 8);
 }
 } // namespace
 
-uint32_t Gpu3D::rgb5ToRgb6(uint16_t color) {
-    return ((uint32_t)kRgb5To6[(color >> 10) & 0x1Fu] << 12) |
-           ((uint32_t)kRgb5To6[(color >> 5) & 0x1Fu] << 6) |
+uint32_t Gpu3D::rgb5ToRgb6(uint16_t color)
+{
+    return ((uint32_t)kRgb5To6[(color >> 10) & 0x1Fu] << 12) | ((uint32_t)kRgb5To6[(color >> 5) & 0x1Fu] << 6) |
            (uint32_t)kRgb5To6[color & 0x1Fu];
 }
 
-Vertex Gpu3D::intersection(Vertex *vtx1, Vertex *vtx2, int32_t val1, int32_t val2) {
+Vertex Gpu3D::intersection(Vertex *vtx1, Vertex *vtx2, int32_t val1, int32_t val2)
+{
     // Calculate the interpolation coefficients
     const int64_t d1 = (int64_t)val1 + vtx1->w;
     const int64_t d2 = (int64_t)val2 + vtx2->w;
@@ -418,7 +439,8 @@ Vertex Gpu3D::intersection(Vertex *vtx1, Vertex *vtx2, int32_t val1, int32_t val
     return vertex;
 }
 
-bool Gpu3D::clipPolygon(Vertex *unclipped, Vertex *clipped, uint8_t *size) {
+bool Gpu3D::clipPolygon(Vertex *unclipped, Vertex *clipped, uint8_t *size)
+{
     // Fast accept/reject and plane bitmask via outcodes
     uint32_t anyOut = 0;
     {
@@ -438,16 +460,23 @@ bool Gpu3D::clipPolygon(Vertex *unclipped, Vertex *clipped, uint8_t *size) {
             anyOut |= out;
         }
         if (!anyOut) return false;
-        if (allOut) { *size = 0; return false; }
+        if (allOut) {
+            *size = 0;
+            return false;
+        }
     }
 
     return clipPolygonWithMask(unclipped, clipped, size, anyOut);
 }
 
-bool Gpu3D::clipPolygonWithMask(Vertex *unclipped, Vertex *clipped, uint8_t *size, uint32_t anyOut) {
+bool Gpu3D::clipPolygonWithMask(Vertex *unclipped, Vertex *clipped, uint8_t *size, uint32_t anyOut)
+{
     // Ping-pong buffers without per-plane memcpy, skipping planes with no out-of-bounds vertices
     bool clip = false;
-    struct VSlot { Vertex v; VSlot(): v(G3dNoInit{}) {} } scratchSlots[10];
+    struct VSlot {
+        Vertex v;
+        VSlot() : v(G3dNoInit{}) {}
+    } scratchSlots[10];
     Vertex *const scratch = &scratchSlots[0].v;
     Vertex *src = unclipped;
     Vertex *dst = clipped;
@@ -462,12 +491,30 @@ bool Gpu3D::clipPolygonWithMask(Vertex *unclipped, Vertex *clipped, uint8_t *siz
             Vertex *current = &src[j];
             int32_t currentVal, previousVal;
             switch (i) {
-                case 0: currentVal = current->x; previousVal = previous->x; break;
-                case 1: currentVal = -current->x; previousVal = -previous->x; break;
-                case 2: currentVal = current->y; previousVal = previous->y; break;
-                case 3: currentVal = -current->y; previousVal = -previous->y; break;
-                case 4: currentVal = current->z; previousVal = previous->z; break;
-                default: currentVal = -current->z; previousVal = -previous->z; break;
+            case 0:
+                currentVal = current->x;
+                previousVal = previous->x;
+                break;
+            case 1:
+                currentVal = -current->x;
+                previousVal = -previous->x;
+                break;
+            case 2:
+                currentVal = current->y;
+                previousVal = previous->y;
+                break;
+            case 3:
+                currentVal = -current->y;
+                previousVal = -previous->y;
+                break;
+            case 4:
+                currentVal = current->z;
+                previousVal = previous->z;
+                break;
+            default:
+                currentVal = -current->z;
+                previousVal = -previous->z;
+                break;
             }
             if (currentVal >= -current->w) {
                 if (previousVal < -previous->w) {
@@ -475,8 +522,7 @@ bool Gpu3D::clipPolygonWithMask(Vertex *unclipped, Vertex *clipped, uint8_t *siz
                     clip = true;
                 }
                 dst[outSize++] = *current;
-            }
-            else if (previousVal >= -previous->w) {
+            } else if (previousVal >= -previous->w) {
                 dst[outSize++] = intersection(current, previous, currentVal, previousVal);
                 clip = true;
             }
@@ -492,14 +538,13 @@ bool Gpu3D::clipPolygonWithMask(Vertex *unclipped, Vertex *clipped, uint8_t *siz
         }
     }
     *size = (uint8_t)curSize;
-    if (curSize > 0 && src != clipped)
-        memcpy(clipped, src, curSize * sizeof(Vertex));
+    if (curSize > 0 && src != clipped) memcpy(clipped, src, curSize * sizeof(Vertex));
     return clip;
 }
 
 
-
-bool Gpu3D::hasReadyRawCommand() {
+bool Gpu3D::hasReadyRawCommand()
+{
     if (rawFifo.entryCount == 0) return false;
     if (rawFifo.decCmds == 0) {
         const uint32_t *const rBuf = rawFifo.buf;
@@ -515,10 +560,15 @@ bool Gpu3D::hasReadyRawCommand() {
         }
         if (rawFifo.decCmds == 0) return false;
     }
-    return rawFifo.entryCount >= paramCounts[(uint8_t)rawFifo.decCmds];
+    // entryCount also counts parameterless commands, so it can reach the parameter count while the
+    // buffer still lacks the words: the runner then consumes nothing and a zero-delay reschedule
+    // would spin forever (Super Mario 64 DS after the title screen).
+    const uint32_t need = paramCounts[(uint8_t)rawFifo.decCmds];
+    return rawFifo.entryCount >= need && rawFifo.wordCount >= need;
 }
 
-void Gpu3D::flushRawToEntry() {
+void Gpu3D::flushRawToEntry()
+{
     if (rawFifo.wordCount == 0 && rawFifo.decCmds == 0) {
         rawFifo.entryCount = 0;
         return;
@@ -563,8 +613,8 @@ void Gpu3D::flushRawToEntry() {
     rawFifo.clear();
 }
 
-__attribute__((noinline))
-bool Gpu3D::runRawMultiCmd(uint8_t cmd) {
+__attribute__((noinline)) bool Gpu3D::runRawMultiCmd(uint8_t cmd)
+{
     const uint32_t n = paramCounts[cmd];
     if (__builtin_expect(rawFifo.wordCount < n, 0)) return false;
     uint32_t params[32];
@@ -573,7 +623,8 @@ bool Gpu3D::runRawMultiCmd(uint8_t cmd) {
     const uint32_t rMask = rCap - 1u;
     uint32_t rHead = rawFifo.head;
     if (__builtin_expect(rHead + n <= rCap, 1)) {
-        for (uint32_t k = 0; k < n; ++k) params[k] = rBuf[rHead + k];
+        for (uint32_t k = 0; k < n; ++k)
+            params[k] = rBuf[rHead + k];
         rHead = (rHead + n) & rMask;
     } else {
         for (uint32_t k = 0; k < n; ++k) {
@@ -583,27 +634,48 @@ bool Gpu3D::runRawMultiCmd(uint8_t cmd) {
     }
     rawFifo.head = rHead;
     rawFifo.wordCount -= n;
-    rawFifo.entryCount -= n;
+    rawFifo.entryCount = (rawFifo.entryCount > n) ? rawFifo.entryCount - n : 0;
     rawFifo.decCmds >>= 8;
 
     switch (cmd) {
-        case 0x16: mtxLoad44Cmd(params); break;
-        case 0x17: mtxLoad43Cmd(params); break;
-        case 0x18: mtxMult44Cmd(params); break;
-        case 0x19: mtxMult43Cmd(params); break;
-        case 0x1A: mtxMult33Cmd(params); break;
-        case 0x1B: mtxScaleCmd(params); break;
-        case 0x1C: mtxTransCmd(params); break;
-        case 0x34: shininessCmd(params); break;
-        case 0x70: boxTestCmd(params); break;
-        case 0x71: posTestCmd(params); break;
-        default: break;
+    case 0x16:
+        mtxLoad44Cmd(params);
+        break;
+    case 0x17:
+        mtxLoad43Cmd(params);
+        break;
+    case 0x18:
+        mtxMult44Cmd(params);
+        break;
+    case 0x19:
+        mtxMult43Cmd(params);
+        break;
+    case 0x1A:
+        mtxMult33Cmd(params);
+        break;
+    case 0x1B:
+        mtxScaleCmd(params);
+        break;
+    case 0x1C:
+        mtxTransCmd(params);
+        break;
+    case 0x34:
+        shininessCmd(params);
+        break;
+    case 0x70:
+        boxTestCmd(params);
+        break;
+    case 0x71:
+        posTestCmd(params);
+        break;
+    default:
+        break;
     }
     return true;
 }
 
-__attribute__((noinline))
-bool Gpu3D::runRawTailStep() {
+__attribute__((noinline)) bool Gpu3D::runRawTailStep()
+{
     const uint32_t *const rBuf = rawFifo.buf;
     const uint32_t rMask = rawFifo.cap - 1u;
     while (rawFifo.decCmds == 0) {
@@ -614,8 +686,7 @@ bool Gpu3D::runRawTailStep() {
     }
     const uint8_t cmd = (uint8_t)rawFifo.decCmds;
     const uint32_t need = paramCounts[cmd];
-    if (need > 2u)
-        return runRawMultiCmd(cmd);
+    if (need > 2u) return runRawMultiCmd(cmd);
     if (__builtin_expect(rawFifo.wordCount < need, 0)) return false;
     uint32_t p0 = 0, p1 = 0;
     if (need >= 1u) {
@@ -628,70 +699,123 @@ bool Gpu3D::runRawTailStep() {
         rawFifo.head = (rawFifo.head + 1u) & rMask;
         rawFifo.wordCount--;
     }
-    rawFifo.entryCount -= (need ? need : 1u);
+    {
+        const uint32_t used = need ? need : 1u;
+        rawFifo.entryCount = (rawFifo.entryCount > used) ? rawFifo.entryCount - used : 0;
+    }
     rawFifo.decCmds >>= 8;
 
     switch (cmd) {
-        case 0x10: matrixMode = p0 & 3u; break;
-        case 0x11: mtxPushCmd(); break;
-        case 0x12: mtxPopCmd(p0); break;
-        case 0x13: mtxStoreCmd(p0); break;
-        case 0x14: mtxRestoreCmd(p0); break;
-        case 0x15: mtxIdentityCmd(); break;
-        case 0x20:
-            savedVertex.color = rgb5ToRgb6((uint16_t)p0);
+    case 0x10:
+        matrixMode = p0 & 3u;
+        break;
+    case 0x11:
+        mtxPushCmd();
+        break;
+    case 0x12:
+        mtxPopCmd(p0);
+        break;
+    case 0x13:
+        mtxStoreCmd(p0);
+        break;
+    case 0x14:
+        mtxRestoreCmd(p0);
+        break;
+    case 0x15:
+        mtxIdentityCmd();
+        break;
+    case 0x20:
+        savedVertex.color = rgb5ToRgb6((uint16_t)p0);
 #if NOODS_GX_HW_TNL
-            hwCurRgb8 = rgb5ToRgb8Fast(p0);
-            hwCurRgba = hwCurRgb8 | (uint32_t)hwBatchAlpha8;
+        hwCurRgb8 = rgb5ToRgb8Fast(p0);
+        hwCurRgba = hwCurRgb8 | (uint32_t)hwBatchAlpha8;
 #endif
-            break;
-        case 0x21: normalCmd(p0); break;
-        case 0x22:
-            if (__builtin_expect(textureCoordMode != 1, 1)) {
-                s = savedVertex.s = (int16_t)(p0);
-                t = savedVertex.t = (int16_t)(p0 >> 16);
+        break;
+    case 0x21:
+        normalCmd(p0);
+        break;
+    case 0x22:
+        if (__builtin_expect(textureCoordMode != 1, 1)) {
+            s = savedVertex.s = (int16_t)(p0);
+            t = savedVertex.t = (int16_t)(p0 >> 16);
 #if NOODS_GX_HW_TNL
-                hwCurST = (p0 << 16) | (p0 >> 16);
+            hwCurST = (p0 << 16) | (p0 >> 16);
 #endif
-            } else {
-                texCoordCmd(p0);
-            }
-            break;
-        case 0x23:
-            savedVertex.x = (int16_t)(p0); savedVertex.y = (int16_t)(p0 >> 16); savedVertex.z = (int16_t)(p1);
-            goto do_tail_vtx;
-        case 0x24:
-            savedVertex.x = ((int32_t)(p0 << 22) >> 22) << 6;
-            savedVertex.y = ((int32_t)(p0 << 12) >> 22) << 6;
-            savedVertex.z = ((int32_t)(p0 << 2) >> 22) << 6;
-            goto do_tail_vtx;
-        case 0x25: savedVertex.x = (int16_t)(p0); savedVertex.y = (int16_t)(p0 >> 16); goto do_tail_vtx;
-        case 0x26: savedVertex.x = (int16_t)(p0); savedVertex.z = (int16_t)(p0 >> 16); goto do_tail_vtx;
-        case 0x27: savedVertex.y = (int16_t)(p0); savedVertex.z = (int16_t)(p0 >> 16); goto do_tail_vtx;
-        case 0x28:
-            savedVertex.x += (int32_t)(p0 << 22) >> 22;
-            savedVertex.y += (int32_t)(p0 << 12) >> 22;
-            savedVertex.z += (int32_t)(p0 << 2) >> 22;
-            goto do_tail_vtx;
-        case 0x29: polygonAttr = p0; break;
-        case 0x2A: texImageParamCmd(p0); break;
-        case 0x2B: savedPolygon.paletteAddr = p0 & 0x00001FFFu; break;
-        case 0x30: difAmbCmd(p0); break;
-        case 0x31: speEmiCmd(p0); break;
-        case 0x32: lightVectorCmd(p0); break;
-        case 0x33: lightColorCmd(p0); break;
-        case 0x40: beginVtxsCmd(p0); break;
-        case 0x41: break;
-        case 0x50: swapBuffersCmd(p0); break;
-        case 0x60: viewportCmd(p0); break;
-        case 0x72: vecTestCmd(p0); break;
-        default: LOG_CRIT("Unknown GXFIFO command: 0x%X\n", cmd); break;
+        } else {
+            texCoordCmd(p0);
+        }
+        break;
+    case 0x23:
+        savedVertex.x = (int16_t)(p0);
+        savedVertex.y = (int16_t)(p0 >> 16);
+        savedVertex.z = (int16_t)(p1);
+        goto do_tail_vtx;
+    case 0x24:
+        savedVertex.x = ((int32_t)(p0 << 22) >> 22) << 6;
+        savedVertex.y = ((int32_t)(p0 << 12) >> 22) << 6;
+        savedVertex.z = ((int32_t)(p0 << 2) >> 22) << 6;
+        goto do_tail_vtx;
+    case 0x25:
+        savedVertex.x = (int16_t)(p0);
+        savedVertex.y = (int16_t)(p0 >> 16);
+        goto do_tail_vtx;
+    case 0x26:
+        savedVertex.x = (int16_t)(p0);
+        savedVertex.z = (int16_t)(p0 >> 16);
+        goto do_tail_vtx;
+    case 0x27:
+        savedVertex.y = (int16_t)(p0);
+        savedVertex.z = (int16_t)(p0 >> 16);
+        goto do_tail_vtx;
+    case 0x28:
+        savedVertex.x += (int32_t)(p0 << 22) >> 22;
+        savedVertex.y += (int32_t)(p0 << 12) >> 22;
+        savedVertex.z += (int32_t)(p0 << 2) >> 22;
+        goto do_tail_vtx;
+    case 0x29:
+        polygonAttr = p0;
+        break;
+    case 0x2A:
+        texImageParamCmd(p0);
+        break;
+    case 0x2B:
+        savedPolygon.paletteAddr = p0 & 0x00001FFFu;
+        break;
+    case 0x30:
+        difAmbCmd(p0);
+        break;
+    case 0x31:
+        speEmiCmd(p0);
+        break;
+    case 0x32:
+        lightVectorCmd(p0);
+        break;
+    case 0x33:
+        lightColorCmd(p0);
+        break;
+    case 0x40:
+        beginVtxsCmd(p0);
+        break;
+    case 0x41:
+        break;
+    case 0x50:
+        swapBuffersCmd(p0);
+        break;
+    case 0x60:
+        viewportCmd(p0);
+        break;
+    case 0x72:
+        vecTestCmd(p0);
+        break;
+    default:
+        LOG_CRIT("Unknown GXFIFO command: 0x%X\n", cmd);
+        break;
     }
     return true;
 do_tail_vtx:
 #if NOODS_GX_HW_TNL
-    if (__builtin_expect(hwFastVtx && hwVertCountIn < HW_MAX_VERTS, 1)) {
-        uint32_t *w = reinterpret_cast<uint32_t*>(appendHwVert());
+    if (__builtin_expect(hwFastVtx && hwVertCountIn < HW_MAX_VERTS && !skipGeometry, 1)) {
+        uint32_t *w = reinterpret_cast<uint32_t *>(appendHwVert());
         w[0] = ((uint32_t)(uint16_t)savedVertex.x << 16) | (uint16_t)savedVertex.y;
         w[1] = ((uint32_t)(uint16_t)savedVertex.z << 16) | hwPosCur;
         w[2] = hwCurST;
@@ -699,11 +823,52 @@ do_tail_vtx:
         hwCurBatch->vertCount++;
     } else
 #endif
-    addVertex();
+        addVertex();
     return true;
 }
 
-void Gpu3D::runRawCommands() {
+#if NOODS_CMD_PROFILE
+uint32_t g_cmdTicks[128], g_cmdCnt[128];
+static uint32_t s_prevCmd, s_lastTick;
+static inline uint32_t cmdTb()
+{
+    uint32_t t;
+    asm volatile("mftb %0" : "=r"(t));
+    return t;
+}
+#define CMD_PROF_HIT(c)                                                                                                \
+    do {                                                                                                               \
+        uint32_t _t = cmdTb();                                                                                         \
+        g_cmdTicks[s_prevCmd & 127] += _t - s_lastTick;                                                                \
+        g_cmdCnt[(c) & 127]++;                                                                                         \
+        s_prevCmd = (c);                                                                                               \
+        s_lastTick = _t;                                                                                               \
+    } while (0)
+#define CMD_PROF_BEGIN()                                                                                               \
+    do {                                                                                                               \
+        s_prevCmd = 0x41;                                                                                              \
+        s_lastTick = cmdTb();                                                                                          \
+    } while (0)
+#define CMD_PROF_END()                                                                                                 \
+    do {                                                                                                               \
+        uint32_t _t = cmdTb();                                                                                         \
+        g_cmdTicks[s_prevCmd & 127] += _t - s_lastTick;                                                                \
+    } while (0)
+#else
+#define CMD_PROF_HIT(c)                                                                                                \
+    do {                                                                                                               \
+    } while (0)
+#define CMD_PROF_BEGIN()                                                                                               \
+    do {                                                                                                               \
+    } while (0)
+#define CMD_PROF_END()                                                                                                 \
+    do {                                                                                                               \
+    } while (0)
+#endif
+
+void Gpu3D::runRawCommands()
+{
+    CMD_PROF_BEGIN();
     uint32_t cycles = 0;
     const uint32_t *const rBuf = rawFifo.buf;
     const uint32_t rCap = rawFifo.cap;
@@ -726,128 +891,248 @@ void Gpu3D::runRawCommands() {
                     if (__builtin_expect(dec == 0, 0)) continue;
                 }
                 const uint8_t cmd = (uint8_t)dec;
+                CMD_PROF_HIT(cmd);
                 switch (cmd) {
-                    case 0x22: {
-                        const uint32_t p0 = *rPtr++;
-                        fCount--; dec >>= 8;
-                        if (__builtin_expect(textureCoordMode != 1, 1)) {
-                            s = savedVertex.s = (int16_t)(p0);
-                            t = savedVertex.t = (int16_t)(p0 >> 16);
+                case 0x22: {
+                    const uint32_t p0 = *rPtr++;
+                    fCount--;
+                    dec >>= 8;
+                    if (__builtin_expect(textureCoordMode != 1, 1)) {
+                        s = savedVertex.s = (int16_t)(p0);
+                        t = savedVertex.t = (int16_t)(p0 >> 16);
 #if NOODS_GX_HW_TNL
-                            hwCurST = (p0 << 16) | (p0 >> 16);
+                        hwCurST = (p0 << 16) | (p0 >> 16);
 #endif
-                        } else {
-                            texCoordCmd(p0);
-                        }
-                        break;
+                    } else {
+                        texCoordCmd(p0);
                     }
-                    case 0x21: {
-                        const uint32_t p0 = *rPtr++;
-                        fCount--; dec >>= 8;
-                        normalCmd(p0);
-                        break;
-                    }
-                    case 0x23: {
-                        const uint32_t p0 = *rPtr++;
-                        const uint32_t p1 = *rPtr++;
-                        fCount -= 2u; dec >>= 8;
-                        savedVertex.x = (int16_t)(p0);
-                        savedVertex.y = (int16_t)(p0 >> 16);
-                        savedVertex.z = (int16_t)(p1);
-                        goto do_fast_vtx;
-                    }
-                    case 0x28: {
-                        const uint32_t p0 = *rPtr++;
-                        fCount--; dec >>= 8;
-                        savedVertex.x += (int32_t)(p0 << 22) >> 22;
-                        savedVertex.y += (int32_t)(p0 << 12) >> 22;
-                        savedVertex.z += (int32_t)(p0 << 2) >> 22;
-                        goto do_fast_vtx;
-                    }
-                    case 0x25: {
-                        const uint32_t p0 = *rPtr++;
-                        fCount--; dec >>= 8;
-                        savedVertex.x = (int16_t)(p0);
-                        savedVertex.y = (int16_t)(p0 >> 16);
-                        goto do_fast_vtx;
-                    }
-                    case 0x26: {
-                        const uint32_t p0 = *rPtr++;
-                        fCount--; dec >>= 8;
-                        savedVertex.x = (int16_t)(p0);
-                        savedVertex.z = (int16_t)(p0 >> 16);
-                        goto do_fast_vtx;
-                    }
-                    case 0x27: {
-                        const uint32_t p0 = *rPtr++;
-                        fCount--; dec >>= 8;
-                        savedVertex.y = (int16_t)(p0);
-                        savedVertex.z = (int16_t)(p0 >> 16);
-                        goto do_fast_vtx;
-                    }
-                    case 0x24: {
-                        const uint32_t p0 = *rPtr++;
-                        fCount--; dec >>= 8;
-                        savedVertex.x = ((int32_t)(p0 << 22) >> 22) << 6;
-                        savedVertex.y = ((int32_t)(p0 << 12) >> 22) << 6;
-                        savedVertex.z = ((int32_t)(p0 << 2) >> 22) << 6;
-                        goto do_fast_vtx;
-                    }
-                    case 0x20: {
-                        const uint32_t p0 = *rPtr++;
-                        fCount--; dec >>= 8;
-                        savedVertex.color = rgb5ToRgb6((uint16_t)p0);
+                    break;
+                }
+                case 0x21: {
+                    const uint32_t p0 = *rPtr++;
+                    fCount--;
+                    dec >>= 8;
+                    normalCmd(p0);
+                    break;
+                }
+                case 0x23: {
+                    const uint32_t p0 = *rPtr++;
+                    const uint32_t p1 = *rPtr++;
+                    fCount -= 2u;
+                    dec >>= 8;
+                    savedVertex.x = (int16_t)(p0);
+                    savedVertex.y = (int16_t)(p0 >> 16);
+                    savedVertex.z = (int16_t)(p1);
+                    goto do_fast_vtx;
+                }
+                case 0x28: {
+                    const uint32_t p0 = *rPtr++;
+                    fCount--;
+                    dec >>= 8;
+                    savedVertex.x += (int32_t)(p0 << 22) >> 22;
+                    savedVertex.y += (int32_t)(p0 << 12) >> 22;
+                    savedVertex.z += (int32_t)(p0 << 2) >> 22;
+                    goto do_fast_vtx;
+                }
+                case 0x25: {
+                    const uint32_t p0 = *rPtr++;
+                    fCount--;
+                    dec >>= 8;
+                    savedVertex.x = (int16_t)(p0);
+                    savedVertex.y = (int16_t)(p0 >> 16);
+                    goto do_fast_vtx;
+                }
+                case 0x26: {
+                    const uint32_t p0 = *rPtr++;
+                    fCount--;
+                    dec >>= 8;
+                    savedVertex.x = (int16_t)(p0);
+                    savedVertex.z = (int16_t)(p0 >> 16);
+                    goto do_fast_vtx;
+                }
+                case 0x27: {
+                    const uint32_t p0 = *rPtr++;
+                    fCount--;
+                    dec >>= 8;
+                    savedVertex.y = (int16_t)(p0);
+                    savedVertex.z = (int16_t)(p0 >> 16);
+                    goto do_fast_vtx;
+                }
+                case 0x24: {
+                    const uint32_t p0 = *rPtr++;
+                    fCount--;
+                    dec >>= 8;
+                    savedVertex.x = ((int32_t)(p0 << 22) >> 22) << 6;
+                    savedVertex.y = ((int32_t)(p0 << 12) >> 22) << 6;
+                    savedVertex.z = ((int32_t)(p0 << 2) >> 22) << 6;
+                    goto do_fast_vtx;
+                }
+                case 0x20: {
+                    const uint32_t p0 = *rPtr++;
+                    fCount--;
+                    dec >>= 8;
+                    savedVertex.color = rgb5ToRgb6((uint16_t)p0);
 #if NOODS_GX_HW_TNL
-                        hwCurRgb8 = rgb5ToRgb8Fast(p0);
-                        hwCurRgba = hwCurRgb8 | (uint32_t)hwBatchAlpha8;
+                    hwCurRgb8 = rgb5ToRgb8Fast(p0);
+                    hwCurRgba = hwCurRgb8 | (uint32_t)hwBatchAlpha8;
 #endif
-                        break;
-                    }
-                    case 0x40: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; beginVtxsCmd(p0); break; }
-                    case 0x41: fCount--; dec >>= 8; break;
-                    case 0x10: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; matrixMode = p0 & 3u; break; }
-                    case 0x11: fCount--; dec >>= 8; mtxPushCmd(); break;
-                    case 0x12: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; mtxPopCmd(p0); break; }
-                    case 0x13: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; mtxStoreCmd(p0); break; }
-                    case 0x14: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; mtxRestoreCmd(p0); break; }
-                    case 0x15: fCount--; dec >>= 8; mtxIdentityCmd(); break;
-                    case 0x29: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; polygonAttr = p0; break; }
-                    case 0x2A: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; texImageParamCmd(p0); break; }
-                    case 0x2B: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; savedPolygon.paletteAddr = p0 & 0x00001FFFu; break; }
-                    case 0x30: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; difAmbCmd(p0); break; }
-                    case 0x31: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; speEmiCmd(p0); break; }
-                    case 0x32: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; lightVectorCmd(p0); break; }
-                    case 0x33: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; lightColorCmd(p0); break; }
-                    case 0x50: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; swapBuffersCmd(p0); break; }
-                    case 0x60: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; viewportCmd(p0); break; }
-                    case 0x72: { const uint32_t p0 = *rPtr++; fCount--; dec >>= 8; vecTestCmd(p0); break; }
-                    case 0x16: case 0x17: case 0x18: case 0x19: case 0x1A: case 0x1B: case 0x1C:
-                    case 0x34: case 0x70: case 0x71: {
-                        const uint32_t used = (uint32_t)(rPtr - rStart);
-                        rawFifo.head = (rHead + used) & rMask;
-                        rawFifo.wordCount = rWords - used;
-                        rawFifo.entryCount = fCount;
-                        rawFifo.decCmds = dec;
-                        const bool ok = runRawMultiCmd(cmd);
-                        rHead = rawFifo.head;
-                        rWords = rawFifo.wordCount;
-                        fCount = rawFifo.entryCount;
-                        dec = rawFifo.decCmds;
-                        if (!ok) goto stop_raw_batch;
-                        cycles += 2;
-                        goto next_raw_segment;
-                    }
-                    default:
-                        fCount--; dec >>= 8;
-                        LOG_CRIT("Unknown GXFIFO command: 0x%X\n", cmd);
-                        break;
+                    break;
+                }
+                case 0x40: {
+                    const uint32_t p0 = *rPtr++;
+                    fCount--;
+                    dec >>= 8;
+                    beginVtxsCmd(p0);
+                    break;
+                }
+                case 0x41:
+                    fCount--;
+                    dec >>= 8;
+                    break;
+                case 0x10: {
+                    const uint32_t p0 = *rPtr++;
+                    fCount--;
+                    dec >>= 8;
+                    matrixMode = p0 & 3u;
+                    break;
+                }
+                case 0x11:
+                    fCount--;
+                    dec >>= 8;
+                    mtxPushCmd();
+                    break;
+                case 0x12: {
+                    const uint32_t p0 = *rPtr++;
+                    fCount--;
+                    dec >>= 8;
+                    mtxPopCmd(p0);
+                    break;
+                }
+                case 0x13: {
+                    const uint32_t p0 = *rPtr++;
+                    fCount--;
+                    dec >>= 8;
+                    mtxStoreCmd(p0);
+                    break;
+                }
+                case 0x14: {
+                    const uint32_t p0 = *rPtr++;
+                    fCount--;
+                    dec >>= 8;
+                    mtxRestoreCmd(p0);
+                    break;
+                }
+                case 0x15:
+                    fCount--;
+                    dec >>= 8;
+                    mtxIdentityCmd();
+                    break;
+                case 0x29: {
+                    const uint32_t p0 = *rPtr++;
+                    fCount--;
+                    dec >>= 8;
+                    polygonAttr = p0;
+                    break;
+                }
+                case 0x2A: {
+                    const uint32_t p0 = *rPtr++;
+                    fCount--;
+                    dec >>= 8;
+                    texImageParamCmd(p0);
+                    break;
+                }
+                case 0x2B: {
+                    const uint32_t p0 = *rPtr++;
+                    fCount--;
+                    dec >>= 8;
+                    savedPolygon.paletteAddr = p0 & 0x00001FFFu;
+                    break;
+                }
+                case 0x30: {
+                    const uint32_t p0 = *rPtr++;
+                    fCount--;
+                    dec >>= 8;
+                    difAmbCmd(p0);
+                    break;
+                }
+                case 0x31: {
+                    const uint32_t p0 = *rPtr++;
+                    fCount--;
+                    dec >>= 8;
+                    speEmiCmd(p0);
+                    break;
+                }
+                case 0x32: {
+                    const uint32_t p0 = *rPtr++;
+                    fCount--;
+                    dec >>= 8;
+                    lightVectorCmd(p0);
+                    break;
+                }
+                case 0x33: {
+                    const uint32_t p0 = *rPtr++;
+                    fCount--;
+                    dec >>= 8;
+                    lightColorCmd(p0);
+                    break;
+                }
+                case 0x50: {
+                    const uint32_t p0 = *rPtr++;
+                    fCount--;
+                    dec >>= 8;
+                    swapBuffersCmd(p0);
+                    break;
+                }
+                case 0x60: {
+                    const uint32_t p0 = *rPtr++;
+                    fCount--;
+                    dec >>= 8;
+                    viewportCmd(p0);
+                    break;
+                }
+                case 0x72: {
+                    const uint32_t p0 = *rPtr++;
+                    fCount--;
+                    dec >>= 8;
+                    vecTestCmd(p0);
+                    break;
+                }
+                case 0x16:
+                case 0x17:
+                case 0x18:
+                case 0x19:
+                case 0x1A:
+                case 0x1B:
+                case 0x1C:
+                case 0x34:
+                case 0x70:
+                case 0x71: {
+                    const uint32_t used = (uint32_t)(rPtr - rStart);
+                    rawFifo.head = (rHead + used) & rMask;
+                    rawFifo.wordCount = rWords - used;
+                    rawFifo.entryCount = fCount;
+                    rawFifo.decCmds = dec;
+                    const bool ok = runRawMultiCmd(cmd);
+                    rHead = rawFifo.head;
+                    rWords = rawFifo.wordCount;
+                    fCount = rawFifo.entryCount;
+                    dec = rawFifo.decCmds;
+                    if (!ok) goto stop_raw_batch;
+                    cycles += 2;
+                    goto next_raw_segment;
+                }
+                default:
+                    fCount--;
+                    dec >>= 8;
+                    LOG_CRIT("Unknown GXFIFO command: 0x%X\n", cmd);
+                    break;
                 }
                 cycles += 2;
                 continue;
             do_fast_vtx:
 #if NOODS_GX_HW_TNL
-                if (__builtin_expect(hwFastVtx && hwVertCountIn < HW_MAX_VERTS, 1)) {
-                    uint32_t *w = reinterpret_cast<uint32_t*>(appendHwVert());
+                if (__builtin_expect(hwFastVtx && hwVertCountIn < HW_MAX_VERTS && !skipGeometry, 1)) {
+                    uint32_t *w = reinterpret_cast<uint32_t *>(appendHwVert());
                     w[0] = ((uint32_t)(uint16_t)savedVertex.x << 16) | (uint16_t)savedVertex.y;
                     w[1] = ((uint32_t)(uint16_t)savedVertex.z << 16) | hwPosCur;
                     w[2] = hwCurST;
@@ -855,7 +1140,7 @@ void Gpu3D::runRawCommands() {
                     hwCurBatch->vertCount++;
                 } else
 #endif
-                addVertex();
+                    addVertex();
                 cycles += 2;
             }
             const uint32_t used = (uint32_t)(rPtr - rStart);
@@ -878,10 +1163,14 @@ void Gpu3D::runRawCommands() {
             if (!ok) goto stop_raw_batch;
             cycles += 2;
         }
-    next_raw_segment:
-        ;
+    next_raw_segment:;
     }
 stop_raw_batch:
+    CMD_PROF_END();
+    // The entry count can lag the words already queued, and the fast loop above consumes the words.
+    // An unsigned wrap here made the engine look full: it halted the ARM9, which then could not send
+    // the data the engine was waiting for (Super Mario 64 DS after the title screen).
+    if (__builtin_expect(fCount > 0x80000000u, 0)) fCount = 0;
     rawFifo.head = rHead;
     rawFifo.wordCount = rWords;
     rawFifo.entryCount = fCount;
@@ -892,7 +1181,8 @@ stop_raw_batch:
     pipeSize = pSize;
 
     const uint32_t fifoEntries = fCount - pSize;
-    gxStat = (gxStat & ~0x01FF0000u) | (fifoEntries << 16);
+    const uint32_t statEntries = (fifoEntries > 256u) ? 256u : fifoEntries;
+    gxStat = (gxStat & ~0x01FF0000u) | (statEntries << 16);
     if (fifoEntries == 0) gxStat |= BIT(26);
     if (fCount == 0) gxStat &= ~BIT(27);
 
@@ -903,18 +1193,18 @@ stop_raw_batch:
 
     checkGxFifoIrq();
 
-    if (fifoEntries <= 256u)
-        core->interpreter[0].unhalt(1);
+    if (fifoEntries <= 256u) core->interpreter[0].unhalt(1);
 
     if (state != GX_HALTED) {
-        if (hasReadyRawCommand())
+        if (cycles != 0 && hasReadyRawCommand())
             core->schedule(GPU3D_COMMANDS, cycles);
         else
             state = GX_IDLE;
     }
 }
 
-void Gpu3D::runCommands() {
+void Gpu3D::runCommands()
+{
     if (__builtin_expect(fifo.empty(), 1)) {
         if (__builtin_expect(rawFifo.entryCount > 0, 1)) {
             runRawCommands();
@@ -924,6 +1214,7 @@ void Gpu3D::runCommands() {
         return;
     }
 
+    CMD_PROF_BEGIN();
     uint32_t cycles = 0;
     uint32_t params[32];
     const Entry *const fBuf = fifo.buf;
@@ -940,7 +1231,8 @@ void Gpu3D::runCommands() {
     auto popMulti = [&](uint32_t n) __attribute__((always_inline)) -> bool {
         if (__builtin_expect(fCount < n, 0)) return false;
         if (__builtin_expect(fPtr + n <= fBufEnd, 1)) {
-            for (uint32_t i = 0; i < n; ++i) params[i] = fPtr[i].param;
+            for (uint32_t i = 0; i < n; ++i)
+                params[i] = fPtr[i].param;
             fPtr += n;
             if (__builtin_expect(fPtr == fBufEnd, 0)) fPtr = fBuf;
         } else {
@@ -956,106 +1248,193 @@ void Gpu3D::runCommands() {
     while (cycles < GPU3D_BATCH && fCount > 0) {
         const uint8_t cmd = fPtr->command;
         const uint32_t p0 = fPtr->param;
+        CMD_PROF_HIT(cmd + 0x80 * 0);
 
         switch (cmd) {
-            case 0x10: popOne(); matrixMode = p0 & 3u; break; // MTX_MODE
-            case 0x11: popOne(); mtxPushCmd(); break; // MTX_PUSH
-            case 0x12: popOne(); mtxPopCmd(p0); break; // MTX_POP
-            case 0x13: popOne(); mtxStoreCmd(p0); break; // MTX_STORE
-            case 0x14: popOne(); mtxRestoreCmd(p0); break; // MTX_RESTORE
-            case 0x15: popOne(); mtxIdentityCmd(); break; // MTX_IDENTITY
-            case 0x16: if (!popMulti(16)) goto stop_batch; mtxLoad44Cmd(params); break; // MTX_LOAD_4x4
-            case 0x17: if (!popMulti(12)) goto stop_batch; mtxLoad43Cmd(params); break; // MTX_LOAD_4x3
-            case 0x18: if (!popMulti(16)) goto stop_batch; mtxMult44Cmd(params); break; // MTX_MULT_4x4
-            case 0x19: if (!popMulti(12)) goto stop_batch; mtxMult43Cmd(params); break; // MTX_MULT_4x3
-            case 0x1A: if (!popMulti(9))  goto stop_batch; mtxMult33Cmd(params); break; // MTX_MULT_3x3
-            case 0x1B: if (!popMulti(3))  goto stop_batch; mtxScaleCmd(params); break; // MTX_SCALE
-            case 0x1C: if (!popMulti(3))  goto stop_batch; mtxTransCmd(params); break; // MTX_TRANS
-            case 0x20: // COLOR
-                popOne();
-                savedVertex.color = rgb5ToRgb6((uint16_t)p0);
+        case 0x10:
+            popOne();
+            matrixMode = p0 & 3u;
+            break; // MTX_MODE
+        case 0x11:
+            popOne();
+            mtxPushCmd();
+            break; // MTX_PUSH
+        case 0x12:
+            popOne();
+            mtxPopCmd(p0);
+            break; // MTX_POP
+        case 0x13:
+            popOne();
+            mtxStoreCmd(p0);
+            break; // MTX_STORE
+        case 0x14:
+            popOne();
+            mtxRestoreCmd(p0);
+            break; // MTX_RESTORE
+        case 0x15:
+            popOne();
+            mtxIdentityCmd();
+            break; // MTX_IDENTITY
+        case 0x16:
+            if (!popMulti(16)) goto stop_batch;
+            mtxLoad44Cmd(params);
+            break; // MTX_LOAD_4x4
+        case 0x17:
+            if (!popMulti(12)) goto stop_batch;
+            mtxLoad43Cmd(params);
+            break; // MTX_LOAD_4x3
+        case 0x18:
+            if (!popMulti(16)) goto stop_batch;
+            mtxMult44Cmd(params);
+            break; // MTX_MULT_4x4
+        case 0x19:
+            if (!popMulti(12)) goto stop_batch;
+            mtxMult43Cmd(params);
+            break; // MTX_MULT_4x3
+        case 0x1A:
+            if (!popMulti(9)) goto stop_batch;
+            mtxMult33Cmd(params);
+            break; // MTX_MULT_3x3
+        case 0x1B:
+            if (!popMulti(3)) goto stop_batch;
+            mtxScaleCmd(params);
+            break; // MTX_SCALE
+        case 0x1C:
+            if (!popMulti(3)) goto stop_batch;
+            mtxTransCmd(params);
+            break; // MTX_TRANS
+        case 0x20: // COLOR
+            popOne();
+            savedVertex.color = rgb5ToRgb6((uint16_t)p0);
 #if NOODS_GX_HW_TNL
-                hwCurRgb8 = rgb5ToRgb8Fast(p0);
-                hwCurRgba = hwCurRgb8 | (uint32_t)hwBatchAlpha8;
+            hwCurRgb8 = rgb5ToRgb8Fast(p0);
+            hwCurRgba = hwCurRgb8 | (uint32_t)hwBatchAlpha8;
 #endif
-                break;
-            case 0x21: popOne(); normalCmd(p0); break; // NORMAL
-            case 0x22: // TEXCOORD
-                popOne();
-                if (__builtin_expect(textureCoordMode != 1, 1)) {
-                    s = savedVertex.s = (int16_t)(p0);
-                    t = savedVertex.t = (int16_t)(p0 >> 16);
+            break;
+        case 0x21:
+            popOne();
+            normalCmd(p0);
+            break; // NORMAL
+        case 0x22: // TEXCOORD
+            popOne();
+            if (__builtin_expect(textureCoordMode != 1, 1)) {
+                s = savedVertex.s = (int16_t)(p0);
+                t = savedVertex.t = (int16_t)(p0 >> 16);
 #if NOODS_GX_HW_TNL
-                    hwCurST = (p0 << 16) | (p0 >> 16);
+                hwCurST = (p0 << 16) | (p0 >> 16);
 #endif
-                } else {
-                    texCoordCmd(p0);
-                }
-                break;
-            case 0x23: { // VTX_16 (2 entries)
-                if (__builtin_expect(fCount < 2u, 0)) goto stop_batch;
-                if (__builtin_expect(++fPtr == fBufEnd, 0)) fPtr = fBuf;
-                const uint32_t p1 = fPtr->param;
-                if (__builtin_expect(++fPtr == fBufEnd, 0)) fPtr = fBuf;
-                fCount -= 2u;
-                savedVertex.x = (int16_t)(p0);
-                savedVertex.y = (int16_t)(p0 >> 16);
-                savedVertex.z = (int16_t)(p1);
-                goto do_vtx;
+            } else {
+                texCoordCmd(p0);
             }
-            case 0x24: // VTX_10
-                popOne();
-                savedVertex.x = ((int32_t)(p0 << 22) >> 22) << 6;
-                savedVertex.y = ((int32_t)(p0 << 12) >> 22) << 6;
-                savedVertex.z = ((int32_t)(p0 << 2) >> 22) << 6;
-                goto do_vtx;
-            case 0x25: // VTX_XY
-                popOne();
-                savedVertex.x = (int16_t)(p0);
-                savedVertex.y = (int16_t)(p0 >> 16);
-                goto do_vtx;
-            case 0x26: // VTX_XZ
-                popOne();
-                savedVertex.x = (int16_t)(p0);
-                savedVertex.z = (int16_t)(p0 >> 16);
-                goto do_vtx;
-            case 0x27: // VTX_YZ
-                popOne();
-                savedVertex.y = (int16_t)(p0);
-                savedVertex.z = (int16_t)(p0 >> 16);
-                goto do_vtx;
-            case 0x28: // VTX_DIFF
-                popOne();
-                savedVertex.x += (int32_t)(p0 << 22) >> 22;
-                savedVertex.y += (int32_t)(p0 << 12) >> 22;
-                savedVertex.z += (int32_t)(p0 << 2) >> 22;
-                goto do_vtx;
-            case 0x29: popOne(); polygonAttr = p0; break; // POLYGON_ATTR
-            case 0x2A: popOne(); texImageParamCmd(p0); break; // TEXIMAGE_PARAM
-            case 0x2B: popOne(); savedPolygon.paletteAddr = p0 & 0x00001FFFu; break; // PLTT_BASE
-            case 0x30: popOne(); difAmbCmd(p0); break; // DIF_AMB
-            case 0x31: popOne(); speEmiCmd(p0); break; // SPE_EMI
-            case 0x32: popOne(); lightVectorCmd(p0); break; // LIGHT_VECTOR
-            case 0x33: popOne(); lightColorCmd(p0); break; // LIGHT_COLOR
-            case 0x34: if (!popMulti(32)) goto stop_batch; shininessCmd(params); break; // SHININESS
-            case 0x40: popOne(); beginVtxsCmd(p0); break; // BEGIN_VTXS
-            case 0x41: popOne(); break; // END_VTXS
-            case 0x50: popOne(); swapBuffersCmd(p0); break; // SWAP_BUFFERS
-            case 0x60: popOne(); viewportCmd(p0); break; // VIEWPORT
-            case 0x70: if (!popMulti(3)) goto stop_batch; boxTestCmd(params); break; // BOX_TEST
-            case 0x71: if (!popMulti(2)) goto stop_batch; posTestCmd(params); break; // POS_TEST
-            case 0x72: popOne(); vecTestCmd(p0); break; // VEC_TEST
-            default:
-                popOne();
-                LOG_CRIT("Unknown GXFIFO command: 0x%X\n", cmd);
-                break;
+            break;
+        case 0x23: { // VTX_16 (2 entries)
+            if (__builtin_expect(fCount < 2u, 0)) goto stop_batch;
+            if (__builtin_expect(++fPtr == fBufEnd, 0)) fPtr = fBuf;
+            const uint32_t p1 = fPtr->param;
+            if (__builtin_expect(++fPtr == fBufEnd, 0)) fPtr = fBuf;
+            fCount -= 2u;
+            savedVertex.x = (int16_t)(p0);
+            savedVertex.y = (int16_t)(p0 >> 16);
+            savedVertex.z = (int16_t)(p1);
+            goto do_vtx;
+        }
+        case 0x24: // VTX_10
+            popOne();
+            savedVertex.x = ((int32_t)(p0 << 22) >> 22) << 6;
+            savedVertex.y = ((int32_t)(p0 << 12) >> 22) << 6;
+            savedVertex.z = ((int32_t)(p0 << 2) >> 22) << 6;
+            goto do_vtx;
+        case 0x25: // VTX_XY
+            popOne();
+            savedVertex.x = (int16_t)(p0);
+            savedVertex.y = (int16_t)(p0 >> 16);
+            goto do_vtx;
+        case 0x26: // VTX_XZ
+            popOne();
+            savedVertex.x = (int16_t)(p0);
+            savedVertex.z = (int16_t)(p0 >> 16);
+            goto do_vtx;
+        case 0x27: // VTX_YZ
+            popOne();
+            savedVertex.y = (int16_t)(p0);
+            savedVertex.z = (int16_t)(p0 >> 16);
+            goto do_vtx;
+        case 0x28: // VTX_DIFF
+            popOne();
+            savedVertex.x += (int32_t)(p0 << 22) >> 22;
+            savedVertex.y += (int32_t)(p0 << 12) >> 22;
+            savedVertex.z += (int32_t)(p0 << 2) >> 22;
+            goto do_vtx;
+        case 0x29:
+            popOne();
+            polygonAttr = p0;
+            break; // POLYGON_ATTR
+        case 0x2A:
+            popOne();
+            texImageParamCmd(p0);
+            break; // TEXIMAGE_PARAM
+        case 0x2B:
+            popOne();
+            savedPolygon.paletteAddr = p0 & 0x00001FFFu;
+            break; // PLTT_BASE
+        case 0x30:
+            popOne();
+            difAmbCmd(p0);
+            break; // DIF_AMB
+        case 0x31:
+            popOne();
+            speEmiCmd(p0);
+            break; // SPE_EMI
+        case 0x32:
+            popOne();
+            lightVectorCmd(p0);
+            break; // LIGHT_VECTOR
+        case 0x33:
+            popOne();
+            lightColorCmd(p0);
+            break; // LIGHT_COLOR
+        case 0x34:
+            if (!popMulti(32)) goto stop_batch;
+            shininessCmd(params);
+            break; // SHININESS
+        case 0x40:
+            popOne();
+            beginVtxsCmd(p0);
+            break; // BEGIN_VTXS
+        case 0x41:
+            popOne();
+            break; // END_VTXS
+        case 0x50:
+            popOne();
+            swapBuffersCmd(p0);
+            break; // SWAP_BUFFERS
+        case 0x60:
+            popOne();
+            viewportCmd(p0);
+            break; // VIEWPORT
+        case 0x70:
+            if (!popMulti(3)) goto stop_batch;
+            boxTestCmd(params);
+            break; // BOX_TEST
+        case 0x71:
+            if (!popMulti(2)) goto stop_batch;
+            posTestCmd(params);
+            break; // POS_TEST
+        case 0x72:
+            popOne();
+            vecTestCmd(p0);
+            break; // VEC_TEST
+        default:
+            popOne();
+            LOG_CRIT("Unknown GXFIFO command: 0x%X\n", cmd);
+            break;
         }
         cycles += 2;
         continue;
     do_vtx:
 #if NOODS_GX_HW_TNL
-        if (__builtin_expect(hwFastVtx && hwVertCountIn < HW_MAX_VERTS, 1)) {
-            uint32_t *w = reinterpret_cast<uint32_t*>(appendHwVert());
+        if (__builtin_expect(hwFastVtx && hwVertCountIn < HW_MAX_VERTS && !skipGeometry, 1)) {
+            uint32_t *w = reinterpret_cast<uint32_t *>(appendHwVert());
             w[0] = ((uint32_t)(uint16_t)savedVertex.x << 16) | (uint16_t)savedVertex.y;
             w[1] = ((uint32_t)(uint16_t)savedVertex.z << 16) | hwPosCur;
             w[2] = hwCurST;
@@ -1063,10 +1442,11 @@ void Gpu3D::runCommands() {
             hwCurBatch->vertCount++;
         } else
 #endif
-        addVertex();
+            addVertex();
         cycles += 2;
     }
 stop_batch:
+    CMD_PROF_END();
     const uint32_t fHead = (uint32_t)(fPtr - fBuf);
     fifo.head = fHead;
     fifo.count = fCount;
@@ -1076,9 +1456,10 @@ stop_batch:
     pipeSize = pSize;
 
     // Update the FIFO status
-    gxStat = (gxStat & ~0x01FF0000) | ((fifo.size() - pipeSize) << 16); // FIFO entries
-    if (fifo.size() - pipeSize == 0) gxStat |= BIT(26); // FIFO empty
-    if (fifo.size() == 0) gxStat &= ~BIT(27); // Commands not executing
+    const uint32_t statEntries = (fifo.size() - pipeSize > 256u) ? 256u : (uint32_t)(fifo.size() - pipeSize);
+    gxStat = (gxStat & ~0x01FF0000u) | (statEntries << 16); // FIFO entries
+    if (fifo.size() - pipeSize == 0) gxStat |= BIT(26);     // FIFO empty
+    if (fifo.size() == 0) gxStat &= ~BIT(27);               // Commands not executing
 
     // If the FIFO becomes less than half full, trigger GXFIFO DMA transfers
     // If the FIFO is already less than half full when a DMA starts, it will automatically activate
@@ -1091,8 +1472,7 @@ stop_batch:
     checkGxFifoIrq();
 
     // Unhalt the CPU if the FIFO was full but now has space free
-    if (fifo.size() - pipeSize <= 256)
-        core->interpreter[0].unhalt(1);
+    if (fifo.size() - pipeSize <= 256) core->interpreter[0].unhalt(1);
 
     // Keep executing commands as long as they're ready
     if (state != GX_HALTED) {
@@ -1103,7 +1483,8 @@ stop_batch:
     }
 }
 
-void Gpu3D::processVertices(bool skipZ) {
+void Gpu3D::processVertices(bool skipZ)
+{
     const int n = vertexCountIn;
     if (processCount == n) {
         memcpy(viewport, viewportNext, sizeof(viewport));
@@ -1133,7 +1514,9 @@ void Gpu3D::processVertices(bool skipZ) {
             const int32_t vw = v.w;
             if (__builtin_expect(vw == 0, 0)) continue;
             const int32_t vx = v.x, vy = v.y;
-            if (__builtin_expect((((uint32_t)(vx + 0x1FFFFF) | (uint32_t)(vy + 0x1FFFFF) | (uint32_t)(vw + 0x1FFFFF)) < 0x3FFFFFu), 1)) {
+            if (__builtin_expect(
+                    (((uint32_t)(vx + 0x1FFFFF) | (uint32_t)(vy + 0x1FFFFF) | (uint32_t)(vw + 0x1FFFFF)) < 0x3FFFFFu),
+                    1)) {
                 v.x = (((vx + vw) * wi2) / vw + x) & xMask;
                 v.y = (((vw - vy) * hi2) / vw + y) & yMask;
                 continue;
@@ -1163,8 +1546,9 @@ void Gpu3D::processVertices(bool skipZ) {
         if (__builtin_expect(vw == 0, 0)) continue;
         const int32_t vx = v.x, vy = v.y, vz = v.z;
         // Exact 32-bit integer X/Y path (even viewport halves factor & doubles safe range to 2^21)
-        if (__builtin_expect(evenWH &&
-            (((uint32_t)(vx + 0x1FFFFF) | (uint32_t)(vy + 0x1FFFFF) | (uint32_t)(vw + 0x1FFFFF)) < 0x3FFFFFu), 1)) {
+        if (__builtin_expect(evenWH && (((uint32_t)(vx + 0x1FFFFF) | (uint32_t)(vy + 0x1FFFFF) |
+                                         (uint32_t)(vw + 0x1FFFFF)) < 0x3FFFFFu),
+                             1)) {
             v.x = (((vx + vw) * wi2) / vw + x) & xMask;
             v.y = (((vw - vy) * hi2) / vw + y) & yMask;
             if (__builtin_expect((uint32_t)(vz + 0x1FFFF) < 0x3FFFFu, 1)) {
@@ -1224,39 +1608,45 @@ void Gpu3D::processVertices(bool skipZ) {
 }
 
 #if NOODS_GX_HW_TNL
-void Gpu3D::initHwTnlBuffers() {
+void Gpu3D::initHwTnlBuffers()
+{
     if (hwVerts1) return;
-    static_assert(HW_MAX_VERTS * sizeof(HwVertex) <= sizeof(vertices1), "hwVerts exceeds vertices1");
     static_assert(HW_MAX_BATCHES * sizeof(HwBatch) <= sizeof(polygons1), "hwBatches exceeds polygons1");
     // Alias HW T&L vertex and batch buffers directly onto vertices1/2 and polygons1/2
     // so HW T&L adds only ~201 KiB of MEM2 (matrices + viewports) and never starves
     // runtime save/heap allocations on large 256 MiB ROMs like Pokemon Black.
-    hwVerts1   = reinterpret_cast<HwVertex*>(vertices1);
-    hwVerts2   = reinterpret_cast<HwVertex*>(vertices2);
-    hwBatches1 = reinterpret_cast<HwBatch*>(polygons1);
-    hwBatches2 = reinterpret_cast<HwBatch*>(polygons2);
-    hwPosMtx1  = (HwPosMtx*)Noods_MEM2_Alloc(HW_MAX_POS_MTX * sizeof(HwPosMtx));
-    if (!hwPosMtx1)  Noods_FatalOom("gpu3d_hwPosMtx1", HW_MAX_POS_MTX * sizeof(HwPosMtx));
-    hwPosMtx2  = (HwPosMtx*)Noods_MEM2_Alloc(HW_MAX_POS_MTX * sizeof(HwPosMtx));
-    if (!hwPosMtx2)  Noods_FatalOom("gpu3d_hwPosMtx2", HW_MAX_POS_MTX * sizeof(HwPosMtx));
-    hwProjMtx1 = (HwProjMtx*)Noods_MEM2_Alloc(HW_MAX_PROJ_MTX * sizeof(HwProjMtx));
+    hwVerts1 = (HwVertex *)Noods_MEM2_Alloc(HW_MAX_VERTS * sizeof(HwVertex));
+    if (!hwVerts1) Noods_FatalOom("gpu3d_hwVerts1", HW_MAX_VERTS * sizeof(HwVertex));
+    hwVerts2 = (HwVertex *)Noods_MEM2_Alloc(HW_MAX_VERTS * sizeof(HwVertex));
+    if (!hwVerts2) Noods_FatalOom("gpu3d_hwVerts2", HW_MAX_VERTS * sizeof(HwVertex));
+    hwBatches1 = reinterpret_cast<HwBatch *>(polygons1);
+    hwBatches2 = reinterpret_cast<HwBatch *>(polygons2);
+    hwPosMtx1 = (HwPosMtx *)Noods_MEM2_Alloc(HW_MAX_POS_MTX * sizeof(HwPosMtx));
+    if (!hwPosMtx1) Noods_FatalOom("gpu3d_hwPosMtx1", HW_MAX_POS_MTX * sizeof(HwPosMtx));
+    hwPosMtx2 = (HwPosMtx *)Noods_MEM2_Alloc(HW_MAX_POS_MTX * sizeof(HwPosMtx));
+    if (!hwPosMtx2) Noods_FatalOom("gpu3d_hwPosMtx2", HW_MAX_POS_MTX * sizeof(HwPosMtx));
+    hwProjMtx1 = (HwProjMtx *)Noods_MEM2_Alloc(HW_MAX_PROJ_MTX * sizeof(HwProjMtx));
     if (!hwProjMtx1) Noods_FatalOom("gpu3d_hwProjMtx1", HW_MAX_PROJ_MTX * sizeof(HwProjMtx));
-    hwProjMtx2 = (HwProjMtx*)Noods_MEM2_Alloc(HW_MAX_PROJ_MTX * sizeof(HwProjMtx));
+    hwProjMtx2 = (HwProjMtx *)Noods_MEM2_Alloc(HW_MAX_PROJ_MTX * sizeof(HwProjMtx));
     if (!hwProjMtx2) Noods_FatalOom("gpu3d_hwProjMtx2", HW_MAX_PROJ_MTX * sizeof(HwProjMtx));
-    hwVp1      = (HwViewport*)Noods_MEM2_Alloc(HW_MAX_VIEWPORTS * sizeof(HwViewport));
-    if (!hwVp1)      Noods_FatalOom("gpu3d_hwVp1", HW_MAX_VIEWPORTS * sizeof(HwViewport));
-    hwVp2      = (HwViewport*)Noods_MEM2_Alloc(HW_MAX_VIEWPORTS * sizeof(HwViewport));
-    if (!hwVp2)      Noods_FatalOom("gpu3d_hwVp2", HW_MAX_VIEWPORTS * sizeof(HwViewport));
-    hwVertsIn   = reinterpret_cast<HwVertex*>(verticesIn);
-    hwVertsOut  = reinterpret_cast<HwVertex*>(verticesOut);
-    hwBatchesIn = reinterpret_cast<HwBatch*>(polygonsIn);
-    hwBatchesOut= reinterpret_cast<HwBatch*>(polygonsOut);
-    hwPosMtxIn = hwPosMtx1;   hwPosMtxOut = hwPosMtx2;
-    hwProjMtxIn = hwProjMtx1; hwProjMtxOut = hwProjMtx2;
-    hwVpIn = hwVp1;           hwVpOut = hwVp2;
+    hwVp1 = (HwViewport *)Noods_MEM2_Alloc(HW_MAX_VIEWPORTS * sizeof(HwViewport));
+    if (!hwVp1) Noods_FatalOom("gpu3d_hwVp1", HW_MAX_VIEWPORTS * sizeof(HwViewport));
+    hwVp2 = (HwViewport *)Noods_MEM2_Alloc(HW_MAX_VIEWPORTS * sizeof(HwViewport));
+    if (!hwVp2) Noods_FatalOom("gpu3d_hwVp2", HW_MAX_VIEWPORTS * sizeof(HwViewport));
+    hwVertsIn = (verticesIn == vertices1) ? hwVerts1 : hwVerts2;
+    hwVertsOut = (verticesOut == vertices1) ? hwVerts1 : hwVerts2;
+    hwBatchesIn = reinterpret_cast<HwBatch *>(polygonsIn);
+    hwBatchesOut = reinterpret_cast<HwBatch *>(polygonsOut);
+    hwPosMtxIn = hwPosMtx1;
+    hwPosMtxOut = hwPosMtx2;
+    hwProjMtxIn = hwProjMtx1;
+    hwProjMtxOut = hwProjMtx2;
+    hwVpIn = hwVp1;
+    hwVpOut = hwVp2;
 }
 
-void Gpu3D::resetHwTnlFrame() {
+void Gpu3D::resetHwTnlFrame()
+{
     hwVertCountIn = 0;
     hwBatchCountIn = 0;
     hwPosCountIn = 0;
@@ -1272,9 +1662,12 @@ void Gpu3D::resetHwTnlFrame() {
     hwFastVtx = 0;
     hwBatchOpen = false;
     hwTnlFailed = false;
-    hwPosDirty = true; hwFastVtx = 0;
-    hwProjDirty = true; hwFastVtx = 0;
-    hwVpDirty = true; hwFastVtx = 0;
+    hwPosDirty = true;
+    hwFastVtx = 0;
+    hwProjDirty = true;
+    hwFastVtx = 0;
+    hwVpDirty = true;
+    hwFastVtx = 0;
     hwWBufferIn = savedPolygon.wBuffer;
 #if NOODS_HW3D && !NOODS_GX_ACCURACY_FALLBACK
     if (hwFallbackNextFrames > 0) {
@@ -1282,8 +1675,8 @@ void Gpu3D::resetHwTnlFrame() {
         hwTnlActive = false;
     } else if (Settings::gx3D && !Settings::highRes3D && !Settings::threaded3D) {
         if (!hwVerts1) initHwTnlBuffers();
-        hwTnlActive = (hwVerts1 && hwVerts2 && hwBatches1 && hwBatches2 &&
-                       hwPosMtx1 && hwPosMtx2 && hwProjMtx1 && hwProjMtx2 && hwVp1 && hwVp2);
+        hwTnlActive = (hwVerts1 && hwVerts2 && hwBatches1 && hwBatches2 && hwPosMtx1 && hwPosMtx2 && hwProjMtx1 &&
+                       hwProjMtx2 && hwVp1 && hwVp2);
     } else {
         hwTnlActive = false;
     }
@@ -1292,7 +1685,8 @@ void Gpu3D::resetHwTnlFrame() {
 #endif
 }
 
-bool Gpu3D::snapshotHwPos() {
+bool Gpu3D::snapshotHwPos()
+{
     if (hwPosCountIn >= HW_MAX_POS_MTX) {
         hwTnlFailed = true;
         hwFallbackNextFrames = 4;
@@ -1309,12 +1703,18 @@ bool Gpu3D::snapshotHwPos() {
     constexpr float kInv4096 = 1.0f / 4096.0f;
     HwPosMtx &dst = hwPosMtxIn[hwPosCountIn];
     claimAppended(&dst, sizeof(dst), hwPosMtxIn + HW_MAX_POS_MTX);
-    dst.m[0][0] = (float)c[0] * kInv4096;  dst.m[0][1] = (float)c[4] * kInv4096;
-    dst.m[0][2] = (float)c[8] * kInv4096;  dst.m[0][3] = (float)c[12] * kInv4096;
-    dst.m[1][0] = (float)c[1] * kInv4096;  dst.m[1][1] = (float)c[5] * kInv4096;
-    dst.m[1][2] = (float)c[9] * kInv4096;  dst.m[1][3] = (float)c[13] * kInv4096;
-    dst.m[2][0] = (float)c[2] * kInv4096;  dst.m[2][1] = (float)c[6] * kInv4096;
-    dst.m[2][2] = (float)c[10] * kInv4096; dst.m[2][3] = (float)c[14] * kInv4096;
+    dst.m[0][0] = (float)c[0] * kInv4096;
+    dst.m[0][1] = (float)c[4] * kInv4096;
+    dst.m[0][2] = (float)c[8] * kInv4096;
+    dst.m[0][3] = (float)c[12] * kInv4096;
+    dst.m[1][0] = (float)c[1] * kInv4096;
+    dst.m[1][1] = (float)c[5] * kInv4096;
+    dst.m[1][2] = (float)c[9] * kInv4096;
+    dst.m[1][3] = (float)c[13] * kInv4096;
+    dst.m[2][0] = (float)c[2] * kInv4096;
+    dst.m[2][1] = (float)c[6] * kInv4096;
+    dst.m[2][2] = (float)c[10] * kInv4096;
+    dst.m[2][3] = (float)c[14] * kInv4096;
     hwPosCur = hwPosCountIn++;
     hwPosDirty = false;
     return true;
@@ -1323,7 +1723,8 @@ bool Gpu3D::snapshotHwPos() {
 #ifndef NOODS_GX_HWTNL_GENERAL_PROJ
 #define NOODS_GX_HWTNL_GENERAL_PROJ 1
 #endif
-bool Gpu3D::snapshotHwProj() {
+bool Gpu3D::snapshotHwProj()
+{
     if (hwProjCountIn >= HW_MAX_PROJ_MTX) {
         hwTnlFailed = true;
         hwFallbackNextFrames = 4;
@@ -1372,9 +1773,18 @@ bool Gpu3D::snapshotHwProj() {
         const float s = 1.0f / (float)p[15];
         dst.type = 1; // GX_ORTHOGRAPHIC (general affine folded into posMtx)
         dst.foldIntoPos = 1;
-        dst.m[0][0] = (float)p[0] * s; dst.m[0][1] = (float)p[4] * s; dst.m[0][2] = (float)p[8] * s;  dst.m[0][3] = (float)p[12] * s;
-        dst.m[1][0] = (float)p[1] * s; dst.m[1][1] = (float)p[5] * s; dst.m[1][2] = (float)p[9] * s;  dst.m[1][3] = (float)p[13] * s;
-        dst.m[2][0] = 0.5f * (float)p[2] * s; dst.m[2][1] = 0.5f * (float)p[6] * s; dst.m[2][2] = 0.5f * (float)p[10] * s; dst.m[2][3] = 0.5f * ((float)p[14] * s - 1.0f);
+        dst.m[0][0] = (float)p[0] * s;
+        dst.m[0][1] = (float)p[4] * s;
+        dst.m[0][2] = (float)p[8] * s;
+        dst.m[0][3] = (float)p[12] * s;
+        dst.m[1][0] = (float)p[1] * s;
+        dst.m[1][1] = (float)p[5] * s;
+        dst.m[1][2] = (float)p[9] * s;
+        dst.m[1][3] = (float)p[13] * s;
+        dst.m[2][0] = 0.5f * (float)p[2] * s;
+        dst.m[2][1] = 0.5f * (float)p[6] * s;
+        dst.m[2][2] = 0.5f * (float)p[10] * s;
+        dst.m[2][3] = 0.5f * ((float)p[14] * s - 1.0f);
         dst.m[3][3] = 1.0f;
     } else if (NOODS_GX_HWTNL_GENERAL_PROJ && p[15] != 0 && (p[3] | p[7] | p[11]) != 0) {
         // A game that loads a combined view-projection matrix: clip = M * (x,y,z,1) with a general W row.
@@ -1397,9 +1807,18 @@ bool Gpu3D::snapshotHwProj() {
         dst.type = 0;
         dst.foldIntoPos = 2; // general: m[0..2] = X, Y, -W rows; m[3][0..1] = GX m22, m23
         const float k = 1.0f / 4096.0f;
-        dst.m[0][0] = (float)p[0]  * k; dst.m[0][1] = (float)p[4] * k; dst.m[0][2] = (float)p[8]  * k; dst.m[0][3] = (float)p[12] * k;
-        dst.m[1][0] = (float)p[1]  * k; dst.m[1][1] = (float)p[5] * k; dst.m[1][2] = (float)p[9]  * k; dst.m[1][3] = (float)p[13] * k;
-        dst.m[2][0] = -(float)p[3] * k; dst.m[2][1] = -(float)p[7] * k; dst.m[2][2] = -(float)p[11] * k; dst.m[2][3] = -(float)p[15] * k;
+        dst.m[0][0] = (float)p[0] * k;
+        dst.m[0][1] = (float)p[4] * k;
+        dst.m[0][2] = (float)p[8] * k;
+        dst.m[0][3] = (float)p[12] * k;
+        dst.m[1][0] = (float)p[1] * k;
+        dst.m[1][1] = (float)p[5] * k;
+        dst.m[1][2] = (float)p[9] * k;
+        dst.m[1][3] = (float)p[13] * k;
+        dst.m[2][0] = -(float)p[3] * k;
+        dst.m[2][1] = -(float)p[7] * k;
+        dst.m[2][2] = -(float)p[11] * k;
+        dst.m[2][3] = -(float)p[15] * k;
         dst.m[3][0] = (float)(0.5 * (1.0 - a));
         dst.m[3][1] = (float)(0.5 * b);
     } else {
@@ -1413,7 +1832,8 @@ bool Gpu3D::snapshotHwProj() {
     return true;
 }
 
-bool Gpu3D::snapshotHwVp() {
+bool Gpu3D::snapshotHwVp()
+{
     if (hwVpCountIn >= HW_MAX_VIEWPORTS) {
         hwTnlFailed = true;
         hwFallbackNextFrames = 4;
@@ -1421,13 +1841,17 @@ bool Gpu3D::snapshotHwVp() {
         return false;
     }
     HwViewport &vp = hwVpIn[hwVpCountIn];
-    vp.x = viewport[0]; vp.y = viewport[1]; vp.w = viewport[2]; vp.h = viewport[3];
+    vp.x = viewport[0];
+    vp.y = viewport[1];
+    vp.w = viewport[2];
+    vp.h = viewport[3];
     hwVpCur = (uint8_t)(hwVpCountIn++);
     hwVpDirty = false;
     return true;
 }
 
-void Gpu3D::startHwBatch() {
+void Gpu3D::startHwBatch()
+{
     if (hwTnlFailed) return;
     // Reuse previous empty batch if it recorded 0 vertices
     if (hwBatchOpen && hwBatchCountIn > 0 && hwBatchesIn[hwBatchCountIn - 1].vertCount == 0) {
@@ -1457,20 +1881,17 @@ void Gpu3D::startHwBatch() {
     b.alpha = savedPolygon.alpha;
     b.id = savedPolygon.id;
     b.flags = 0;
-    b.bits = (savedPolygon.repeatS ? 1u : 0u) |
-             (savedPolygon.repeatT ? 2u : 0u) |
-             (savedPolygon.flipS ? 4u : 0u) |
-             (savedPolygon.flipT ? 8u : 0u) |
-             (savedPolygon.transparent0 ? 16u : 0u) |
-             (savedPolygon.transNewDepth ? 32u : 0u) |
-             (savedPolygon.depthTestEqual ? 64u : 0u) |
+    b.bits = (savedPolygon.repeatS ? 1u : 0u) | (savedPolygon.repeatT ? 2u : 0u) | (savedPolygon.flipS ? 4u : 0u) |
+             (savedPolygon.flipT ? 8u : 0u) | (savedPolygon.transparent0 ? 16u : 0u) |
+             (savedPolygon.transNewDepth ? 32u : 0u) | (savedPolygon.depthTestEqual ? 64u : 0u) |
              (savedPolygon.fog ? 128u : 0u);
     hwCurBatch = &b;
     hwFastVtx = 0;
     hwBatchOpen = true;
 }
 
-void Gpu3D::splitHwBatchIfActive() {
+void Gpu3D::splitHwBatchIfActive()
+{
     if (!hwBatchOpen || hwTnlFailed || hwBatchCountIn == 0) return;
     HwBatch &prev = hwBatchesIn[hwBatchCountIn - 1];
     if (prev.vertCount == 0) {
@@ -1479,11 +1900,8 @@ void Gpu3D::splitHwBatchIfActive() {
         prev.sizeS = savedPolygon.sizeS;
         prev.sizeT = savedPolygon.sizeT;
         prev.textureFmt = savedPolygon.textureFmt;
-        prev.bits = (prev.bits & 0xE0u) |
-                    (savedPolygon.repeatS ? 1u : 0u) |
-                    (savedPolygon.repeatT ? 2u : 0u) |
-                    (savedPolygon.flipS ? 4u : 0u) |
-                    (savedPolygon.flipT ? 8u : 0u) |
+        prev.bits = (prev.bits & 0xE0u) | (savedPolygon.repeatS ? 1u : 0u) | (savedPolygon.repeatT ? 2u : 0u) |
+                    (savedPolygon.flipS ? 4u : 0u) | (savedPolygon.flipT ? 8u : 0u) |
                     (savedPolygon.transparent0 ? 16u : 0u);
         return;
     }
@@ -1520,7 +1938,8 @@ void Gpu3D::splitHwBatchIfActive() {
     }
 }
 
-void Gpu3D::addVertexHw() {
+void Gpu3D::addVertexHw()
+{
     if (__builtin_expect(!hwBatchOpen | hwTnlFailed, 0)) return;
     if (__builtin_expect(hwVertCountIn >= HW_MAX_VERTS, 0)) {
         hwTnlFailed = true;
@@ -1530,9 +1949,18 @@ void Gpu3D::addVertexHw() {
         return;
     }
     if (__builtin_expect((uint8_t)hwPosDirty | (uint8_t)hwProjDirty | (uint8_t)hwVpDirty, 0)) {
-        if (hwPosDirty && !snapshotHwPos()) { hwFastVtx = 0; return; }
-        if (hwProjDirty && !snapshotHwProj()) { hwFastVtx = 0; return; }
-        if (hwVpDirty && !snapshotHwVp()) { hwFastVtx = 0; return; }
+        if (hwPosDirty && !snapshotHwPos()) {
+            hwFastVtx = 0;
+            return;
+        }
+        if (hwProjDirty && !snapshotHwProj()) {
+            hwFastVtx = 0;
+            return;
+        }
+        if (hwVpDirty && !snapshotHwVp()) {
+            hwFastVtx = 0;
+            return;
+        }
     }
 
     HwBatch &b = hwBatchesIn[hwBatchCountIn - 1];
@@ -1542,8 +1970,7 @@ void Gpu3D::addVertexHw() {
         b.projMtxIdx = hwProjCur;
         b.vpIdx = hwVpCur;
     } else if (__builtin_expect((hwPosCur != b.posMtxIdx) | (hwProjCur != b.projMtxIdx), 0)) {
-        if (hwPosCur != b.posMtxIdx)
-            b.flags |= HW_FLAG_SKINNED;
+        if (hwPosCur != b.posMtxIdx) b.flags |= HW_FLAG_SKINNED;
         if (hwProjCur != b.projMtxIdx) {
             hwTnlFailed = true;
             hwFastVtx = 0;
@@ -1562,13 +1989,15 @@ void Gpu3D::addVertexHw() {
 
     if (__builtin_expect(textureCoordMode == 3, 0)) {
         const int32_t *tm = texture.data;
-        const int32_t rx = (int32_t)((((int64_t)x * tm[0] + (int64_t)y * tm[4] + (int64_t)z * tm[8]) >> 12) + ((int32_t)s << 12));
-        const int32_t ry = (int32_t)((((int64_t)x * tm[1] + (int64_t)y * tm[5] + (int64_t)z * tm[9]) >> 12) + ((int32_t)t << 12));
+        const int32_t rx =
+            (int32_t)((((int64_t)x * tm[0] + (int64_t)y * tm[4] + (int64_t)z * tm[8]) >> 12) + ((int32_t)s << 12));
+        const int32_t ry =
+            (int32_t)((((int64_t)x * tm[1] + (int64_t)y * tm[5] + (int64_t)z * tm[9]) >> 12) + ((int32_t)t << 12));
         v.s = (int16_t)(rx >> 12);
         v.t = (int16_t)(ry >> 12);
         hwFastVtx = 0;
     } else {
-        uint32_t *w = reinterpret_cast<uint32_t*>(&v);
+        uint32_t *w = reinterpret_cast<uint32_t *>(&v);
         w[2] = hwCurST;
         hwFastVtx = 1;
     }
@@ -1578,18 +2007,18 @@ void Gpu3D::addVertexHw() {
 }
 #endif
 
-void Gpu3D::swapBuffers() {
+void Gpu3D::swapBuffers()
+{
 #if NOODS_GX_HW_TNL
     if (hwTnlActive) {
-        if (hwBatchOpen && hwBatchCountIn > 0 && hwBatchesIn[hwBatchCountIn - 1].vertCount == 0)
-            hwBatchCountIn--;
+        if (hwBatchOpen && hwBatchCountIn > 0 && hwBatchesIn[hwBatchCountIn - 1].vertCount == 0) hwBatchCountIn--;
         if (!hwTnlFailed) {
             SWAP(verticesOut, verticesIn);
             SWAP(polygonsOut, polygonsIn);
-            hwVertsIn   = reinterpret_cast<HwVertex*>(verticesIn);
-            hwVertsOut  = reinterpret_cast<HwVertex*>(verticesOut);
-            hwBatchesIn = reinterpret_cast<HwBatch*>(polygonsIn);
-            hwBatchesOut= reinterpret_cast<HwBatch*>(polygonsOut);
+            hwVertsIn = (verticesIn == vertices1) ? hwVerts1 : hwVerts2;
+            hwVertsOut = (verticesOut == vertices1) ? hwVerts1 : hwVerts2;
+            hwBatchesIn = reinterpret_cast<HwBatch *>(polygonsIn);
+            hwBatchesOut = reinterpret_cast<HwBatch *>(polygonsOut);
             SWAP(hwPosMtxOut, hwPosMtxIn);
             SWAP(hwProjMtxOut, hwProjMtxIn);
             SWAP(hwVpOut, hwVpIn);
@@ -1618,8 +2047,7 @@ void Gpu3D::swapBuffers() {
                         break;
                     }
                 }
-                if (allUntextured && hwFallbackNextFrames < 16)
-                    hwFallbackNextFrames = 16;
+                if (allUntextured && hwFallbackNextFrames < 16) hwFallbackNextFrames = 16;
             }
 #endif
         } else {
@@ -1634,7 +2062,8 @@ void Gpu3D::swapBuffers() {
         processCount = 0;
         resetHwTnlFrame();
         core->gpu.invalidate3D();
-        if ((!fifo.empty() && fifo.size() >= paramCounts[fifo.front().command]) || (fifo.empty() && hasReadyRawCommand())) {
+        if ((!fifo.empty() && fifo.size() >= paramCounts[fifo.front().command]) ||
+            (fifo.empty() && hasReadyRawCommand())) {
             core->schedule(GPU3D_COMMANDS, 2);
             state = GX_RUNNING;
         } else {
@@ -1647,8 +2076,8 @@ void Gpu3D::swapBuffers() {
     // On pure-GX commercial frames (above overlay threshold), GX never reads p->wShift,
     // and when W-buffering is active GX never reads v.z either.
 #if NOODS_HW3D && !NOODS_GX_ACCURACY_FALLBACK
-    const bool pureGx = Settings::gx3D && !Settings::highRes3D && !Settings::threaded3D &&
-                        polygonCountIn > NOODS_GX_OVERLAY_MAX_POLYS;
+    const bool pureGx =
+        Settings::gx3D && !Settings::highRes3D && !Settings::threaded3D && polygonCountIn > NOODS_GX_OVERLAY_MAX_POLYS;
     const bool skipZ = pureGx && polygonsIn[0].wBuffer;
 #else
     const bool pureGx = false;
@@ -1667,8 +2096,7 @@ void Gpu3D::swapBuffers() {
             // Find the polygon's greatest W value
             uint32_t value = verticesIn[p->vertices].w;
             for (int j = 1; j < p->size; j++)
-                if ((uint32_t)verticesIn[p->vertices + j].w > value)
-                    value = verticesIn[p->vertices + j].w;
+                if ((uint32_t)verticesIn[p->vertices + j].w > value) value = verticesIn[p->vertices + j].w;
 
             // Reduce precision in 4-bit increments until the value fits in a 16-bit range
             while ((value >> p->wShift) > 0xFFFF)
@@ -1700,16 +2128,15 @@ void Gpu3D::swapBuffers() {
                 break;
             }
         }
-        if (allUntextured && hwFallbackNextFrames < 16)
-            hwFallbackNextFrames = 16;
+        if (allUntextured && hwFallbackNextFrames < 16) hwFallbackNextFrames = 16;
     }
 #endif
 #if NOODS_GX_HW_TNL
     if (hwVerts1) {
-        hwVertsIn   = reinterpret_cast<HwVertex*>(verticesIn);
-        hwVertsOut  = reinterpret_cast<HwVertex*>(verticesOut);
-        hwBatchesIn = reinterpret_cast<HwBatch*>(polygonsIn);
-        hwBatchesOut= reinterpret_cast<HwBatch*>(polygonsOut);
+        hwVertsIn = (verticesIn == vertices1) ? hwVerts1 : hwVerts2;
+        hwVertsOut = (verticesOut == vertices1) ? hwVerts1 : hwVerts2;
+        hwBatchesIn = reinterpret_cast<HwBatch *>(polygonsIn);
+        hwBatchesOut = reinterpret_cast<HwBatch *>(polygonsOut);
     }
     resetHwTnlFrame();
 #endif
@@ -1721,13 +2148,13 @@ void Gpu3D::swapBuffers() {
     if ((!fifo.empty() && fifo.size() >= paramCounts[fifo.front().command]) || (fifo.empty() && hasReadyRawCommand())) {
         core->schedule(GPU3D_COMMANDS, 2);
         state = GX_RUNNING;
-    }
-    else {
+    } else {
         state = GX_IDLE;
     }
 }
 
-void Gpu3D::updateClipMatrix() {
+void Gpu3D::updateClipMatrix()
+{
     if (clipDirty) {
         const int32_t *p = projection.data;
         if (__builtin_expect((p[1] | p[2] | p[3] | p[4] | p[6] | p[7] | p[8] | p[9] | p[12] | p[13]) == 0, 1)) {
@@ -1756,14 +2183,17 @@ void Gpu3D::updateClipMatrix() {
         const uint64_t a1 = (uint64_t)(m[4 + c] < 0 ? -(int64_t)m[4 + c] : (int64_t)m[4 + c]);
         const uint64_t a2 = (uint64_t)(m[8 + c] < 0 ? -(int64_t)m[8 + c] : (int64_t)m[8 + c]);
         const uint64_t colSum = a0 + a1 + a2;
-        clipColMax[c] = (colSum == 0ULL) ? 0x7FFFFFFFu : ((colSum >= 0x80000000ULL) ? 0u : (uint32_t)(0x7FFFFFFFULL / colSum));
+        clipColMax[c] =
+            (colSum == 0ULL) ? 0x7FFFFFFFu : ((colSum >= 0x80000000ULL) ? 0u : (uint32_t)(0x7FFFFFFFULL / colSum));
         if (colSum > maxSum) maxSum = colSum;
     }
-    clipMaxCoord = (maxSum == 0ULL) ? 0x7FFFFFFFu : ((maxSum >= 0x80000000ULL) ? 0u : (uint32_t)(0x7FFFFFFFULL / maxSum));
+    clipMaxCoord =
+        (maxSum == 0ULL) ? 0x7FFFFFFFu : ((maxSum >= 0x80000000ULL) ? 0u : (uint32_t)(0x7FFFFFFFULL / maxSum));
     clipSmall = (clipMaxCoord > 0x8000u) ? 1 : (clipMaxCoord ? 3 : 0);
 }
 
-void Gpu3D::addVertexSlow(Vertex &v, int32_t x, int32_t y, int32_t z) {
+void Gpu3D::addVertexSlow(Vertex &v, int32_t x, int32_t y, int32_t z)
+{
     const int32_t *m = clip.data;
     const uint32_t ax = (uint32_t)(x < 0 ? -x : x);
     const uint32_t ay = (uint32_t)(y < 0 ? -y : y);
@@ -1778,29 +2208,30 @@ void Gpu3D::addVertexSlow(Vertex &v, int32_t x, int32_t y, int32_t z) {
         return;
     }
     const int64_t lx = x, ly = y, lz = z;
-    v.x = (am < clipColMax[0])
-        ? (int32_t)((uint32_t)m[12] + (uint32_t)((x * m[0] + y * m[4] + z * m[8]) >> 12))
-        : (int32_t)((uint32_t)m[12] + (uint32_t)((lx * m[0] + ly * m[4] + lz * m[8]) >> 12));
-    v.y = (am < clipColMax[1])
-        ? (int32_t)((uint32_t)m[13] + (uint32_t)((x * m[1] + y * m[5] + z * m[9]) >> 12))
-        : (int32_t)((uint32_t)m[13] + (uint32_t)((lx * m[1] + ly * m[5] + lz * m[9]) >> 12));
-    v.z = (am < clipColMax[2])
-        ? (int32_t)((uint32_t)m[14] + (uint32_t)((x * m[2] + y * m[6] + z * m[10]) >> 12))
-        : (int32_t)((uint32_t)m[14] + (uint32_t)((lx * m[2] + ly * m[6] + lz * m[10]) >> 12));
-    v.w = (am < clipColMax[3])
-        ? (int32_t)((uint32_t)m[15] + (uint32_t)((x * m[3] + y * m[7] + z * m[11]) >> 12))
-        : (int32_t)((uint32_t)m[15] + (uint32_t)((lx * m[3] + ly * m[7] + lz * m[11]) >> 12));
+    v.x = (am < clipColMax[0]) ? (int32_t)((uint32_t)m[12] + (uint32_t)((x * m[0] + y * m[4] + z * m[8]) >> 12))
+                               : (int32_t)((uint32_t)m[12] + (uint32_t)((lx * m[0] + ly * m[4] + lz * m[8]) >> 12));
+    v.y = (am < clipColMax[1]) ? (int32_t)((uint32_t)m[13] + (uint32_t)((x * m[1] + y * m[5] + z * m[9]) >> 12))
+                               : (int32_t)((uint32_t)m[13] + (uint32_t)((lx * m[1] + ly * m[5] + lz * m[9]) >> 12));
+    v.z = (am < clipColMax[2]) ? (int32_t)((uint32_t)m[14] + (uint32_t)((x * m[2] + y * m[6] + z * m[10]) >> 12))
+                               : (int32_t)((uint32_t)m[14] + (uint32_t)((lx * m[2] + ly * m[6] + lz * m[10]) >> 12));
+    v.w = (am < clipColMax[3]) ? (int32_t)((uint32_t)m[15] + (uint32_t)((x * m[3] + y * m[7] + z * m[11]) >> 12))
+                               : (int32_t)((uint32_t)m[15] + (uint32_t)((lx * m[3] + ly * m[7] + lz * m[11]) >> 12));
 }
 
-void Gpu3D::texCoordMode3(Vertex &v, int32_t x, int32_t y, int32_t z) {
+void Gpu3D::texCoordMode3(Vertex &v, int32_t x, int32_t y, int32_t z)
+{
     const int32_t *tm = texture.data;
-    const int32_t rx = (int32_t)((((int64_t)x * tm[0] + (int64_t)y * tm[4] + (int64_t)z * tm[8]) >> 12) + ((int32_t)s << 12));
-    const int32_t ry = (int32_t)((((int64_t)x * tm[1] + (int64_t)y * tm[5] + (int64_t)z * tm[9]) >> 12) + ((int32_t)t << 12));
+    const int32_t rx =
+        (int32_t)((((int64_t)x * tm[0] + (int64_t)y * tm[4] + (int64_t)z * tm[8]) >> 12) + ((int32_t)s << 12));
+    const int32_t ry =
+        (int32_t)((((int64_t)x * tm[1] + (int64_t)y * tm[5] + (int64_t)z * tm[9]) >> 12) + ((int32_t)t << 12));
     v.s = rx >> 12;
     v.t = ry >> 12;
 }
 
-void Gpu3D::addVertex() {
+void Gpu3D::addVertex()
+{
+    if (__builtin_expect(skipGeometry, 0)) return;
 #if NOODS_GX_HW_TNL
     if (__builtin_expect(hwTnlActive, 1)) {
         addVertexHw();
@@ -1822,12 +2253,12 @@ void Gpu3D::addVertex() {
     }
 
     // Update the clip matrix & column bound lazily via cold out-of-line helper
-    if (__builtin_expect(clipDirty || clipSmall == 2, 0))
-        updateClipMatrix();
+    if (__builtin_expect(clipDirty || clipSmall == 2, 0)) updateClipMatrix();
 
     // Transform the vertex: w is always 1<<12.
     if (__builtin_expect(clipSmall == 1 &&
-        (((uint32_t)(x + 0x8000) | (uint32_t)(y + 0x8000) | (uint32_t)(z + 0x8000)) < 0x10000u), 1)) {
+                             (((uint32_t)(x + 0x8000) | (uint32_t)(y + 0x8000) | (uint32_t)(z + 0x8000)) < 0x10000u),
+                         1)) {
         const int32_t *m = clip.data;
         v.x = (int32_t)((uint32_t)m[12] + (uint32_t)((x * m[0] + y * m[4] + z * m[8]) >> 12));
         v.y = (int32_t)((uint32_t)m[13] + (uint32_t)((x * m[1] + y * m[5] + z * m[9]) >> 12));
@@ -1843,14 +2274,29 @@ void Gpu3D::addVertex() {
 
     // Move to the next polygon if one has been completed
     switch (polygonType) {
-        case 0: if (vertexCount == 3) { addPolygon(); vertexCount = 0; } break; // Separate triangles
-        case 1: if (vertexCount == 4) { addPolygon(); vertexCount = 0; } break; // Separate quads
-        case 2: if (vertexCount >= 3) addPolygon(); break; // Triangle strips
-        case 3: if (vertexCount >= 4 && (vertexCount & 1) == 0) addPolygon(); break; // Quad strips
+    case 0:
+        if (vertexCount == 3) {
+            addPolygon();
+            vertexCount = 0;
+        }
+        break; // Separate triangles
+    case 1:
+        if (vertexCount == 4) {
+            addPolygon();
+            vertexCount = 0;
+        }
+        break; // Separate quads
+    case 2:
+        if (vertexCount >= 3) addPolygon();
+        break; // Triangle strips
+    case 3:
+        if (vertexCount >= 4 && (vertexCount & 1) == 0) addPolygon();
+        break; // Quad strips
     }
 }
 
-void Gpu3D::addPolygon() {
+void Gpu3D::addPolygon()
+{
     // Set the polygon vertex information
     if (polygonCountIn >= 2048) return;
     int size = 3 + (polygonType & 1);
@@ -1866,19 +2312,16 @@ void Gpu3D::addPolygon() {
         const Vertex &v = unclipped[j];
         const int32_t vx = v.x, vy = v.y, vz = v.z, vw = v.w;
         uint32_t out;
-        if (__builtin_expect((((uint32_t)(vx + 0x40000000) | (uint32_t)(vy + 0x40000000) |
-                               (uint32_t)(vz + 0x40000000) | (uint32_t)(vw + 0x40000000)) < 0x80000000u), 1)) {
-            out = (((uint32_t)(vx + vw) >> 31)) |
-                  (((uint32_t)(vw - vx) >> 31) << 1) |
-                  (((uint32_t)(vy + vw) >> 31) << 2) |
-                  (((uint32_t)(vw - vy) >> 31) << 3) |
-                  (((uint32_t)(vz + vw) >> 31) << 4) |
-                  (((uint32_t)(vw - vz) >> 31) << 5);
+        if (__builtin_expect((((uint32_t)(vx + 0x40000000) | (uint32_t)(vy + 0x40000000) | (uint32_t)(vz + 0x40000000) |
+                               (uint32_t)(vw + 0x40000000)) < 0x80000000u),
+                             1)) {
+            out = (((uint32_t)(vx + vw) >> 31)) | (((uint32_t)(vw - vx) >> 31) << 1) |
+                  (((uint32_t)(vy + vw) >> 31) << 2) | (((uint32_t)(vw - vy) >> 31) << 3) |
+                  (((uint32_t)(vz + vw) >> 31) << 4) | (((uint32_t)(vw - vz) >> 31) << 5);
         } else {
             const int32_t nw = -vw;
-            out = (uint32_t)(vx < nw) | ((uint32_t)(-vx < nw) << 1) |
-                  ((uint32_t)(vy < nw) << 2) | ((uint32_t)(-vy < nw) << 3) |
-                  ((uint32_t)(vz < nw) << 4) | ((uint32_t)(-vz < nw) << 5);
+            out = (uint32_t)(vx < nw) | ((uint32_t)(-vx < nw) << 1) | ((uint32_t)(vy < nw) << 2) |
+                  ((uint32_t)(-vy < nw) << 3) | ((uint32_t)(vz < nw) << 4) | ((uint32_t)(-vz < nw) << 5);
         }
         allOut &= out;
         anyOut |= out;
@@ -1890,9 +2333,9 @@ void Gpu3D::addPolygon() {
         cull = true;
     }
 #if NOODS_HW3D && !NOODS_GX_ACCURACY_FALLBACK
-    else if (__builtin_expect(renderFront && renderBack &&
-                              Settings::gx3D && !Settings::highRes3D && !Settings::threaded3D &&
-                              polygonCountIn > NOODS_GX_OVERLAY_MAX_POLYS, 0)) {
+    else if (__builtin_expect(renderFront && renderBack && Settings::gx3D && !Settings::highRes3D &&
+                                  !Settings::threaded3D && polygonCountIn > NOODS_GX_OVERLAY_MAX_POLYS,
+                              0)) {
         // Pure-GX hardware renderer never reads savedPolygon.clockwise; skip cross+dot on double-sided polygons
         if (polygonType == 2) clockwise = !clockwise;
     }
@@ -1949,7 +2392,8 @@ void Gpu3D::addPolygon() {
     // Discard polygons that should be culled or are outside of the view area
     if (cull) {
         switch (polygonType) {
-        case 0: case 1:
+        case 0:
+        case 1:
             vertexCountIn -= size;
             return;
         case 2:
@@ -1990,8 +2434,12 @@ void Gpu3D::addPolygon() {
     polygonCountIn++;
 }
 
-void Gpu3D::clipAndStorePolygon(Vertex *unclipped, uint32_t anyOut, uint8_t size) {
-    struct VSlot { Vertex v; VSlot(): v(G3dNoInit{}) {} } quadSlots[4], clippedSlots[10];
+void Gpu3D::clipAndStorePolygon(Vertex *unclipped, uint32_t anyOut, uint8_t size)
+{
+    struct VSlot {
+        Vertex v;
+        VSlot() : v(G3dNoInit{}) {}
+    } quadSlots[4], clippedSlots[10];
     if (polygonType == 3) {
         Vertex *const qb = &quadSlots[0].v;
         qb[0] = unclipped[0];
@@ -2005,7 +2453,8 @@ void Gpu3D::clipAndStorePolygon(Vertex *unclipped, uint32_t anyOut, uint8_t size
 
     if (savedPolygon.size == 0) {
         switch (polygonType) {
-        case 0: case 1:
+        case 0:
+        case 1:
             vertexCountIn -= size;
             return;
         case 2:
@@ -2036,7 +2485,8 @@ void Gpu3D::clipAndStorePolygon(Vertex *unclipped, uint32_t anyOut, uint8_t size
 
     if (clip) {
         switch (polygonType) {
-        case 0: case 1:
+        case 0:
+        case 1:
             vertexCountIn -= size;
             for (int i = 0; i < savedPolygon.size; i++) {
                 if (vertexCountIn >= 6144) return;
@@ -2079,12 +2529,14 @@ void Gpu3D::clipAndStorePolygon(Vertex *unclipped, uint32_t anyOut, uint8_t size
     polygonCountIn++;
 }
 
-void Gpu3D::mtxModeCmd(uint32_t param) {
+void Gpu3D::mtxModeCmd(uint32_t param)
+{
     // Set the matrix mode
     matrixMode = param & 0x00000003;
 }
 
-void Gpu3D::mtxPushCmd() {
+void Gpu3D::mtxPushCmd()
+{
     // Push the current matrix onto a stack
     switch (matrixMode) {
     case 0: // Projection stack
@@ -2092,21 +2544,20 @@ void Gpu3D::mtxPushCmd() {
             // Push to the single projection stack slot and increment the pointer
             projectionStack = projection;
             gxStat |= BIT(13);
-        }
-        else {
+        } else {
             // Indicate a matrix stack overflow error
             gxStat |= BIT(15);
         }
         break;
 
-    case 1: case 2: { // Coordinate and directional stacks
+    case 1:
+    case 2: { // Coordinate and directional stacks
         // Get the stack pointer to push to
         uint8_t pointer = (gxStat >> 8) & 0x1F;
 
         // Indicate a matrix stack overflow error
         // Even though the 31st slot exists, it still causes an overflow error
-        if (pointer >= 30)
-            gxStat |= BIT(15);
+        if (pointer >= 30) gxStat |= BIT(15);
 
         // Push to the current coordinate and directional stack slots and increment the pointer
         if (pointer < 31) {
@@ -2124,11 +2575,11 @@ void Gpu3D::mtxPushCmd() {
     }
 
     // Clear the busy bit if no more matrix commands are queued
-    if (--matrixQueue == 0)
-        gxStat &= ~BIT(14);
+    if (--matrixQueue == 0) gxStat &= ~BIT(14);
 }
 
-void Gpu3D::mtxPopCmd(uint32_t param) {
+void Gpu3D::mtxPopCmd(uint32_t param)
+{
     // Pop a matrix from a stack
     switch (matrixMode) {
     case 0: // Projection stack
@@ -2138,23 +2589,23 @@ void Gpu3D::mtxPopCmd(uint32_t param) {
             projection = projectionStack;
             clipDirty = true;
 #if NOODS_GX_HW_TNL
-            hwProjDirty = true; hwFastVtx = 0;
+            hwProjDirty = true;
+            hwFastVtx = 0;
 #endif
-        }
-        else {
+        } else {
             // Indicate a matrix stack underflow error
             gxStat |= BIT(15);
         }
         break;
 
-    case 1: case 2: { // Coordinate and directional stacks
+    case 1:
+    case 2: { // Coordinate and directional stacks
         // Get the stack pointer to pop from
         uint8_t pointer = ((gxStat >> 8) & 0x1F) - ((int8_t)(param << 2) >> 2);
 
         // Indicate a matrix stack underflow or overflow error
         // Even though the 31st slot exists, it still causes an overflow error
-        if (pointer >= 30)
-            gxStat |= BIT(15);
+        if (pointer >= 30) gxStat |= BIT(15);
 
         // Pop from the current coordinate and directional stack slots and update the pointer
         if (pointer < 31) {
@@ -2162,11 +2613,13 @@ void Gpu3D::mtxPopCmd(uint32_t param) {
             coordinate = coordinateStack[pointer];
             direction = directionStack[pointer];
 #if NOODS_GX_NORMAL_MATH
-            directionSmall = 2; invalidateNormalCache();
+            directionSmall = 2;
+            invalidateNormalCache();
 #endif
             clipDirty = true;
 #if NOODS_GX_HW_TNL
-            hwPosDirty = true; hwFastVtx = 0;
+            hwPosDirty = true;
+            hwFastVtx = 0;
 #endif
         }
         break;
@@ -2179,11 +2632,11 @@ void Gpu3D::mtxPopCmd(uint32_t param) {
     }
 
     // Clear the busy bit if no more matrix commands are queued
-    if (--matrixQueue == 0)
-        gxStat &= ~BIT(14);
+    if (--matrixQueue == 0) gxStat &= ~BIT(14);
 }
 
-void Gpu3D::mtxStoreCmd(uint32_t param) {
+void Gpu3D::mtxStoreCmd(uint32_t param)
+{
     // Store a matrix to the stack
     switch (matrixMode) {
     case 0: // Projection stack
@@ -2191,7 +2644,8 @@ void Gpu3D::mtxStoreCmd(uint32_t param) {
         projectionStack = projection;
         break;
 
-    case 1: case 2: { // Coordinate and directional stacks
+    case 1:
+    case 2: { // Coordinate and directional stacks
         // Get the stack address to store to
         int address = param & 0x0000001F;
 
@@ -2212,7 +2666,8 @@ void Gpu3D::mtxStoreCmd(uint32_t param) {
     }
 }
 
-void Gpu3D::mtxRestoreCmd(uint32_t param) {
+void Gpu3D::mtxRestoreCmd(uint32_t param)
+{
     // Restore a matrix from the stack
     switch (matrixMode) {
     case 0: // Projection stack
@@ -2220,11 +2675,13 @@ void Gpu3D::mtxRestoreCmd(uint32_t param) {
         projection = projectionStack;
         clipDirty = true;
 #if NOODS_GX_HW_TNL
-        hwProjDirty = true; hwFastVtx = 0;
+        hwProjDirty = true;
+        hwFastVtx = 0;
 #endif
         break;
 
-    case 1: case 2: { // Coordinate and directional stacks
+    case 1:
+    case 2: { // Coordinate and directional stacks
         // Get the stack address to store to
         int address = param & 0x0000001F;
 
@@ -2236,14 +2693,16 @@ void Gpu3D::mtxRestoreCmd(uint32_t param) {
         coordinate = coordinateStack[address];
         direction = directionStack[address];
 #if NOODS_GX_NORMAL_MATH
-        directionSmall = 2; invalidateNormalCache();
+        directionSmall = 2;
+        invalidateNormalCache();
 #endif
         clipDirty = true;
 #if NOODS_GX_HW_TNL
-        hwPosDirty = true; hwFastVtx = 0;
+        hwPosDirty = true;
+        hwFastVtx = 0;
 #endif
         break;
-   }
+    }
 
     case 3: // Texture stack
         // Restore from the single texture stack slot
@@ -2252,14 +2711,16 @@ void Gpu3D::mtxRestoreCmd(uint32_t param) {
     }
 }
 
-void Gpu3D::mtxIdentityCmd() {
+void Gpu3D::mtxIdentityCmd()
+{
     // Set a matrix to the identity matrix
     switch (matrixMode) {
     case 0: // Projection stack
         projection = Matrix();
         clipDirty = true;
 #if NOODS_GX_HW_TNL
-        hwProjDirty = true; hwFastVtx = 0;
+        hwProjDirty = true;
+        hwFastVtx = 0;
 #endif
         break;
 
@@ -2267,7 +2728,8 @@ void Gpu3D::mtxIdentityCmd() {
         coordinate = Matrix();
         clipDirty = true;
 #if NOODS_GX_HW_TNL
-        hwPosDirty = true; hwFastVtx = 0;
+        hwPosDirty = true;
+        hwFastVtx = 0;
 #endif
         break;
 
@@ -2275,11 +2737,13 @@ void Gpu3D::mtxIdentityCmd() {
         coordinate = Matrix();
         direction = Matrix();
 #if NOODS_GX_NORMAL_MATH
-        directionSmall = 2; invalidateNormalCache();
+        directionSmall = 2;
+        invalidateNormalCache();
 #endif
         clipDirty = true;
 #if NOODS_GX_HW_TNL
-        hwPosDirty = true; hwFastVtx = 0;
+        hwPosDirty = true;
+        hwFastVtx = 0;
 #endif
         break;
 
@@ -2289,9 +2753,10 @@ void Gpu3D::mtxIdentityCmd() {
     }
 }
 
-void Gpu3D::mtxLoad44Cmd(const uint32_t *params) {
+void Gpu3D::mtxLoad44Cmd(const uint32_t *params)
+{
     // Convert the parameters to a 4x4 matrix
-    Matrix matrix = *(Matrix*)&params[0];
+    Matrix matrix = *(Matrix *)&params[0];
 
     // Set a matrix to the 4x4 matrix
     switch (matrixMode) {
@@ -2299,7 +2764,8 @@ void Gpu3D::mtxLoad44Cmd(const uint32_t *params) {
         projection = matrix;
         clipDirty = true;
 #if NOODS_GX_HW_TNL
-        hwProjDirty = true; hwFastVtx = 0;
+        hwProjDirty = true;
+        hwFastVtx = 0;
 #endif
         break;
 
@@ -2307,7 +2773,8 @@ void Gpu3D::mtxLoad44Cmd(const uint32_t *params) {
         coordinate = matrix;
         clipDirty = true;
 #if NOODS_GX_HW_TNL
-        hwPosDirty = true; hwFastVtx = 0;
+        hwPosDirty = true;
+        hwFastVtx = 0;
 #endif
         break;
 
@@ -2315,11 +2782,13 @@ void Gpu3D::mtxLoad44Cmd(const uint32_t *params) {
         coordinate = matrix;
         direction = matrix;
 #if NOODS_GX_NORMAL_MATH
-        directionSmall = 2; invalidateNormalCache();
+        directionSmall = 2;
+        invalidateNormalCache();
 #endif
         clipDirty = true;
 #if NOODS_GX_HW_TNL
-        hwPosDirty = true; hwFastVtx = 0;
+        hwPosDirty = true;
+        hwFastVtx = 0;
 #endif
         break;
 
@@ -2329,7 +2798,8 @@ void Gpu3D::mtxLoad44Cmd(const uint32_t *params) {
     }
 }
 
-void Gpu3D::mtxLoad43Cmd(const uint32_t *params) {
+void Gpu3D::mtxLoad43Cmd(const uint32_t *params)
+{
     // Convert the parameters to a 4x3 matrix
     Matrix matrix;
     for (int i = 0; i < 4; i++)
@@ -2341,7 +2811,8 @@ void Gpu3D::mtxLoad43Cmd(const uint32_t *params) {
         projection = matrix;
         clipDirty = true;
 #if NOODS_GX_HW_TNL
-        hwProjDirty = true; hwFastVtx = 0;
+        hwProjDirty = true;
+        hwFastVtx = 0;
 #endif
         break;
 
@@ -2349,7 +2820,8 @@ void Gpu3D::mtxLoad43Cmd(const uint32_t *params) {
         coordinate = matrix;
         clipDirty = true;
 #if NOODS_GX_HW_TNL
-        hwPosDirty = true; hwFastVtx = 0;
+        hwPosDirty = true;
+        hwFastVtx = 0;
 #endif
         break;
 
@@ -2357,11 +2829,13 @@ void Gpu3D::mtxLoad43Cmd(const uint32_t *params) {
         coordinate = matrix;
         direction = matrix;
 #if NOODS_GX_NORMAL_MATH
-        directionSmall = 2; invalidateNormalCache();
+        directionSmall = 2;
+        invalidateNormalCache();
 #endif
         clipDirty = true;
 #if NOODS_GX_HW_TNL
-        hwPosDirty = true; hwFastVtx = 0;
+        hwPosDirty = true;
+        hwFastVtx = 0;
 #endif
         break;
 
@@ -2371,9 +2845,10 @@ void Gpu3D::mtxLoad43Cmd(const uint32_t *params) {
     }
 }
 
-void Gpu3D::mtxMult44Cmd(const uint32_t *params) {
+void Gpu3D::mtxMult44Cmd(const uint32_t *params)
+{
     // Convert the parameters to a 4x4 matrix
-    Matrix matrix = *(Matrix*)&params[0];
+    Matrix matrix = *(Matrix *)&params[0];
 
     // Multiply a matrix by the 4x4 matrix
     switch (matrixMode) {
@@ -2381,7 +2856,8 @@ void Gpu3D::mtxMult44Cmd(const uint32_t *params) {
         projection = matrix * projection;
         clipDirty = true;
 #if NOODS_GX_HW_TNL
-        hwProjDirty = true; hwFastVtx = 0;
+        hwProjDirty = true;
+        hwFastVtx = 0;
 #endif
         break;
 
@@ -2389,7 +2865,8 @@ void Gpu3D::mtxMult44Cmd(const uint32_t *params) {
         coordinate = matrix * coordinate;
         clipDirty = true;
 #if NOODS_GX_HW_TNL
-        hwPosDirty = true; hwFastVtx = 0;
+        hwPosDirty = true;
+        hwFastVtx = 0;
 #endif
         break;
 
@@ -2397,11 +2874,13 @@ void Gpu3D::mtxMult44Cmd(const uint32_t *params) {
         coordinate = matrix * coordinate;
         direction = matrix * direction;
 #if NOODS_GX_NORMAL_MATH
-        directionSmall = 2; invalidateNormalCache();
+        directionSmall = 2;
+        invalidateNormalCache();
 #endif
         clipDirty = true;
 #if NOODS_GX_HW_TNL
-        hwPosDirty = true; hwFastVtx = 0;
+        hwPosDirty = true;
+        hwFastVtx = 0;
 #endif
         break;
 
@@ -2411,14 +2890,16 @@ void Gpu3D::mtxMult44Cmd(const uint32_t *params) {
     }
 }
 
-void Gpu3D::mtxMult43Cmd(const uint32_t *params) {
+void Gpu3D::mtxMult43Cmd(const uint32_t *params)
+{
     // Multiply a matrix by the 4x3 matrix
     switch (matrixMode) {
     case 0: // Projection stack
         projection = mult43(params, projection);
         clipDirty = true;
 #if NOODS_GX_HW_TNL
-        hwProjDirty = true; hwFastVtx = 0;
+        hwProjDirty = true;
+        hwFastVtx = 0;
 #endif
         break;
 
@@ -2426,7 +2907,8 @@ void Gpu3D::mtxMult43Cmd(const uint32_t *params) {
         coordinate = mult43(params, coordinate);
         clipDirty = true;
 #if NOODS_GX_HW_TNL
-        hwPosDirty = true; hwFastVtx = 0;
+        hwPosDirty = true;
+        hwFastVtx = 0;
 #endif
         break;
 
@@ -2434,11 +2916,13 @@ void Gpu3D::mtxMult43Cmd(const uint32_t *params) {
         coordinate = mult43(params, coordinate);
         direction = mult43(params, direction);
 #if NOODS_GX_NORMAL_MATH
-        directionSmall = 2; invalidateNormalCache();
+        directionSmall = 2;
+        invalidateNormalCache();
 #endif
         clipDirty = true;
 #if NOODS_GX_HW_TNL
-        hwPosDirty = true; hwFastVtx = 0;
+        hwPosDirty = true;
+        hwFastVtx = 0;
 #endif
         break;
 
@@ -2448,14 +2932,16 @@ void Gpu3D::mtxMult43Cmd(const uint32_t *params) {
     }
 }
 
-void Gpu3D::mtxMult33Cmd(const uint32_t *params) {
+void Gpu3D::mtxMult33Cmd(const uint32_t *params)
+{
     // Multiply a matrix by the 3x3 matrix
     switch (matrixMode) {
     case 0: // Projection stack
         projection = mult33(params, projection);
         clipDirty = true;
 #if NOODS_GX_HW_TNL
-        hwProjDirty = true; hwFastVtx = 0;
+        hwProjDirty = true;
+        hwFastVtx = 0;
 #endif
         break;
 
@@ -2463,7 +2949,8 @@ void Gpu3D::mtxMult33Cmd(const uint32_t *params) {
         coordinate = mult33(params, coordinate);
         clipDirty = true;
 #if NOODS_GX_HW_TNL
-        hwPosDirty = true; hwFastVtx = 0;
+        hwPosDirty = true;
+        hwFastVtx = 0;
 #endif
         break;
 
@@ -2471,11 +2958,13 @@ void Gpu3D::mtxMult33Cmd(const uint32_t *params) {
         coordinate = mult33(params, coordinate);
         direction = mult33(params, direction);
 #if NOODS_GX_NORMAL_MATH
-        directionSmall = 2; invalidateNormalCache();
+        directionSmall = 2;
+        invalidateNormalCache();
 #endif
         clipDirty = true;
 #if NOODS_GX_HW_TNL
-        hwPosDirty = true; hwFastVtx = 0;
+        hwPosDirty = true;
+        hwFastVtx = 0;
 #endif
         break;
 
@@ -2485,22 +2974,26 @@ void Gpu3D::mtxMult33Cmd(const uint32_t *params) {
     }
 }
 
-void Gpu3D::mtxScaleCmd(const uint32_t *params) {
+void Gpu3D::mtxScaleCmd(const uint32_t *params)
+{
     // Multiply a matrix by the scale matrix
     switch (matrixMode) {
     case 0: // Projection stack
         projection = multScale(params, projection);
         clipDirty = true;
 #if NOODS_GX_HW_TNL
-        hwProjDirty = true; hwFastVtx = 0;
+        hwProjDirty = true;
+        hwFastVtx = 0;
 #endif
         break;
 
-    case 1: case 2: // Coordinate stack
+    case 1:
+    case 2: // Coordinate stack
         coordinate = multScale(params, coordinate);
         clipDirty = true;
 #if NOODS_GX_HW_TNL
-        hwPosDirty = true; hwFastVtx = 0;
+        hwPosDirty = true;
+        hwFastVtx = 0;
 #endif
         break;
 
@@ -2510,14 +3003,16 @@ void Gpu3D::mtxScaleCmd(const uint32_t *params) {
     }
 }
 
-void Gpu3D::mtxTransCmd(const uint32_t *params) {
+void Gpu3D::mtxTransCmd(const uint32_t *params)
+{
     // Multiply a matrix by the translation matrix
     switch (matrixMode) {
     case 0: // Projection stack
         projection = multTrans(params, projection);
         clipDirty = true;
 #if NOODS_GX_HW_TNL
-        hwProjDirty = true; hwFastVtx = 0;
+        hwProjDirty = true;
+        hwFastVtx = 0;
 #endif
         break;
 
@@ -2525,7 +3020,8 @@ void Gpu3D::mtxTransCmd(const uint32_t *params) {
         coordinate = multTrans(params, coordinate);
         clipDirty = true;
 #if NOODS_GX_HW_TNL
-        hwPosDirty = true; hwFastVtx = 0;
+        hwPosDirty = true;
+        hwFastVtx = 0;
 #endif
         break;
 
@@ -2533,11 +3029,13 @@ void Gpu3D::mtxTransCmd(const uint32_t *params) {
         coordinate = multTrans(params, coordinate);
         direction = multTrans(params, direction);
 #if NOODS_GX_NORMAL_MATH
-        directionSmall = 2; invalidateNormalCache();
+        directionSmall = 2;
+        invalidateNormalCache();
 #endif
         clipDirty = true;
 #if NOODS_GX_HW_TNL
-        hwPosDirty = true; hwFastVtx = 0;
+        hwPosDirty = true;
+        hwFastVtx = 0;
 #endif
         break;
 
@@ -2547,7 +3045,8 @@ void Gpu3D::mtxTransCmd(const uint32_t *params) {
     }
 }
 
-void Gpu3D::colorCmd(uint32_t param) {
+void Gpu3D::colorCmd(uint32_t param)
+{
     // Set the vertex color
     savedVertex.color = rgb5ToRgb6(param);
 #if NOODS_GX_HW_TNL
@@ -2556,21 +3055,31 @@ void Gpu3D::colorCmd(uint32_t param) {
 #endif
 }
 
-void Gpu3D::rebuildLightCache() {
+void Gpu3D::rebuildLightCache()
+{
     emiR = (emissionColor >> 0) & 0x3F;
     emiG = (emissionColor >> 6) & 0x3F;
     emiB = (emissionColor >> 12) & 0x3F;
-    const int32_t specR = (specularColor >> 0) & 0x3F, specG = (specularColor >> 6) & 0x3F, specB = (specularColor >> 12) & 0x3F;
-    const int32_t diffR = (diffuseColor >> 0) & 0x3F,  diffG = (diffuseColor >> 6) & 0x3F,  diffB = (diffuseColor >> 12) & 0x3F;
-    const int32_t ambR  = (ambientColor >> 0) & 0x3F,  ambG  = (ambientColor >> 6) & 0x3F,  ambB  = (ambientColor >> 12) & 0x3F;
+    const int32_t specR = (specularColor >> 0) & 0x3F, specG = (specularColor >> 6) & 0x3F,
+                  specB = (specularColor >> 12) & 0x3F;
+    const int32_t diffR = (diffuseColor >> 0) & 0x3F, diffG = (diffuseColor >> 6) & 0x3F,
+                  diffB = (diffuseColor >> 12) & 0x3F;
+    const int32_t ambR = (ambientColor >> 0) & 0x3F, ambG = (ambientColor >> 6) & 0x3F,
+                  ambB = (ambientColor >> 12) & 0x3F;
     for (int i = 0; i < 4; i++) {
         const uint32_t lc = lightColor[i];
         const int32_t lr = (lc >> 0) & 0x3F;
         const int32_t lg = (lc >> 6) & 0x3F;
         const int32_t lb = (lc >> 12) & 0x3F;
-        specLR[i] = specR * lr; specLG[i] = specG * lg; specLB[i] = specB * lb;
-        diffLR[i] = diffR * lr; diffLG[i] = diffG * lg; diffLB[i] = diffB * lb;
-        ambLR[i]  = (ambR * lr) >> 6; ambLG[i] = (ambG * lg) >> 6; ambLB[i] = (ambB * lb) >> 6;
+        specLR[i] = specR * lr;
+        specLG[i] = specG * lg;
+        specLB[i] = specB * lb;
+        diffLR[i] = diffR * lr;
+        diffLG[i] = diffG * lg;
+        diffLB[i] = diffB * lb;
+        ambLR[i] = (ambR * lr) >> 6;
+        ambLG[i] = (ambG * lg) >> 6;
+        ambLB[i] = (ambB * lb) >> 6;
         const int32_t br = emiR + ambLR[i];
         const int32_t bg = emiG + ambLG[i];
         const int32_t bb = emiB + ambLB[i];
@@ -2596,13 +3105,22 @@ void Gpu3D::rebuildLightCache() {
 #define NOODS_NORMAL_HASH(k) ((((k) ^ ((k) >> 10) ^ ((k) >> 20))) & (kNormalCacheSize - 1u))
 #endif
 #endif
-
-void Gpu3D::normalCmd(uint32_t param) {
+#if NOODS_CMD_PROFILE
+uint32_t g_nrm[16];
+#define NRM_CNT(i) (g_nrm[i]++)
+#else
+#define NRM_CNT(i)                                                                                                     \
+    do {                                                                                                               \
+    } while (0)
+#endif
+void Gpu3D::normalCmd(uint32_t param)
+{
 #if NOODS_GX_NORMAL_MATH
     if (__builtin_expect(textureCoordMode != 2, 1)) {
         const uint32_t key = param & 0x3FFFFFFFu;
         NormalCacheEntry &ce = normalCache[NOODS_NORMAL_HASH(key)];
         if (__builtin_expect(ce.epoch == normalCacheEpoch && ce.key == key, 1)) {
+            NRM_CNT(0);
             savedVertex.color = ce.color;
 #if NOODS_GX_HW_TNL
             hwCurRgb8 = ce.rgb8;
@@ -2618,6 +3136,7 @@ void Gpu3D::normalCmd(uint32_t param) {
             const int32_t nx = (ix * m[0] + iy * m[4] + iz * m[8]) >> 9;
             const int32_t ny = (ix * m[1] + iy * m[5] + iz * m[9]) >> 9;
             const int32_t nz = (ix * m[2] + iy * m[6] + iz * m[10]) >> 9;
+            NRM_CNT(1);
             int32_t dl = -((fastLvX * nx + fastLvY * ny + fastLvZ * nz) >> 12);
             if (dl <= 0) {
                 savedVertex.color = fastBaseColor;
@@ -2625,7 +3144,9 @@ void Gpu3D::normalCmd(uint32_t param) {
                 hwCurRgb8 = fastBaseRgb8;
                 hwCurRgba = fastBaseRgb8 | (uint32_t)hwBatchAlpha8;
 #endif
-                ce.key = key; ce.epoch = normalCacheEpoch; ce.color = fastBaseColor;
+                ce.key = key;
+                ce.epoch = normalCacheEpoch;
+                ce.color = fastBaseColor;
 #if NOODS_GX_HW_TNL
                 ce.rgb8 = fastBaseRgb8;
 #endif
@@ -2641,16 +3162,24 @@ void Gpu3D::normalCmd(uint32_t param) {
             const uint32_t col = (b << 12) | (g << 6) | r;
             savedVertex.color = col;
 #if NOODS_GX_HW_TNL
-            const uint32_t rgb8 = ((uint32_t)kRgb6To8[r] << 24) | ((uint32_t)kRgb6To8[g] << 16) | ((uint32_t)kRgb6To8[b] << 8);
+            const uint32_t rgb8 =
+                ((uint32_t)kRgb6To8[r] << 24) | ((uint32_t)kRgb6To8[g] << 16) | ((uint32_t)kRgb6To8[b] << 8);
             hwCurRgb8 = rgb8;
             hwCurRgba = rgb8 | (uint32_t)hwBatchAlpha8;
             ce.rgb8 = rgb8;
 #endif
-            ce.key = key; ce.epoch = normalCacheEpoch; ce.color = col;
+            ce.key = key;
+            ce.epoch = normalCacheEpoch;
+            ce.color = col;
             return;
         }
+        NRM_CNT(2);
+        if (normalFastIdx >= 0) NRM_CNT(3);
+        if (directionSmall != 1) NRM_CNT(4);
         normalCmdSlow(param);
-        ce.key = key; ce.epoch = normalCacheEpoch; ce.color = savedVertex.color;
+        ce.key = key;
+        ce.epoch = normalCacheEpoch;
+        ce.color = savedVertex.color;
 #if NOODS_GX_HW_TNL
         ce.rgb8 = hwCurRgb8;
 #endif
@@ -2660,7 +3189,8 @@ void Gpu3D::normalCmd(uint32_t param) {
     normalCmdSlow(param);
 }
 
-void Gpu3D::normalCmdSlow(uint32_t param) {
+void Gpu3D::normalCmdSlow(uint32_t param)
+{
     // Get the normal vector directly into registers
     const int32_t ix = ((int32_t)(param << 22) >> 22) << 3;
     const int32_t iy = ((int32_t)(param << 12) >> 22) << 3;
@@ -2669,8 +3199,10 @@ void Gpu3D::normalCmdSlow(uint32_t param) {
     // Transform the texture coordinates
     if (__builtin_expect(textureCoordMode == 2, 0)) {
         const int32_t *tm = texture.data;
-        const int32_t rx = (int32_t)((((int64_t)ix * tm[0] + (int64_t)iy * tm[4] + (int64_t)iz * tm[8]) >> 12) + ((int32_t)s << 12));
-        const int32_t ry = (int32_t)((((int64_t)ix * tm[1] + (int64_t)iy * tm[5] + (int64_t)iz * tm[9]) >> 12) + ((int32_t)t << 12));
+        const int32_t rx =
+            (int32_t)((((int64_t)ix * tm[0] + (int64_t)iy * tm[4] + (int64_t)iz * tm[8]) >> 12) + ((int32_t)s << 12));
+        const int32_t ry =
+            (int32_t)((((int64_t)ix * tm[1] + (int64_t)iy * tm[5] + (int64_t)iz * tm[9]) >> 12) + ((int32_t)t << 12));
         savedVertex.s = rx >> 12;
         savedVertex.t = ry >> 12;
 #if NOODS_GX_HW_TNL
@@ -2682,8 +3214,8 @@ void Gpu3D::normalCmdSlow(uint32_t param) {
     if (!enabledLights) {
         savedVertex.color = emissionColor;
 #if NOODS_GX_HW_TNL
-    hwCurRgb8 = rgb6ToRgb8Fast(emissionColor);
-    hwCurRgba = hwCurRgb8 | (uint32_t)hwBatchAlpha8;
+        hwCurRgb8 = rgb6ToRgb8Fast(emissionColor);
+        hwCurRgba = hwCurRgb8 | (uint32_t)hwBatchAlpha8;
 #endif
         return;
     }
@@ -2697,7 +3229,10 @@ void Gpu3D::normalCmdSlow(uint32_t param) {
         for (int row = 0; row < 3; ++row)
             for (int col = 0; col < 3; ++col) {
                 const int32_t v = m[row * 4 + col];
-                if (v <= -131072 || v >= 131072) { ds = 0; break; }
+                if (v <= -131072 || v >= 131072) {
+                    ds = 0;
+                    break;
+                }
                 if (v <= -43690 || v >= 43690) ds = 3;
             }
         directionSmall = ds;
@@ -2714,20 +3249,30 @@ void Gpu3D::normalCmdSlow(uint32_t param) {
         nz = (int32_t)(((int64_t)ix * m[2] + (int64_t)iy * m[6] + (int64_t)iz * m[10]) >> 12);
     }
 
-    if (__builtin_expect(lightCacheDirty, 0))
-        rebuildLightCache();
+    if (__builtin_expect(lightCacheDirty, 0)) rebuildLightCache();
 
     const uint8_t lflags = lightFlags;
+#if NOODS_CMD_PROFILE
+    NRM_CNT(6 + __builtin_popcount(enabledLights & 15u));
+    NRM_CNT(11 + (lflags & 3u));
+#endif
 #if NOODS_GX_NORMAL_MATH
     // Populate single-light no-specular fast index when preconditions hold
-    if (normalFastIdx < 0 && textureCoordMode != 2 && (enabledLights & (enabledLights - 1)) == 0 && (lflags & 3u) == 2u) {
+    if (normalFastIdx < 0 && textureCoordMode != 2 && (enabledLights & (enabledLights - 1)) == 0 &&
+        (lflags & 3u) == 2u) {
         const int i = __builtin_ctz((unsigned)enabledLights);
         const Vector &lv = lightVector[i];
         if (((uint32_t)(lv.x + 5460) | (uint32_t)(lv.y + 5460) | (uint32_t)(lv.z + 5460)) < 10920u) {
             normalFastIdx = (int8_t)i;
-            fastLvX = lv.x; fastLvY = lv.y; fastLvZ = lv.z;
-            fastDiffR = diffLR[i]; fastDiffG = diffLG[i]; fastDiffB = diffLB[i];
-            fastBaseR = lightBaseR[i]; fastBaseG = lightBaseG[i]; fastBaseB = lightBaseB[i];
+            fastLvX = lv.x;
+            fastLvY = lv.y;
+            fastLvZ = lv.z;
+            fastDiffR = diffLR[i];
+            fastDiffG = diffLG[i];
+            fastDiffB = diffLB[i];
+            fastBaseR = lightBaseR[i];
+            fastBaseG = lightBaseG[i];
+            fastBaseB = lightBaseB[i];
             fastBaseColor = lightBaseColor[i];
             fastBaseRgb8 = rgb6ToRgb8Fast(fastBaseColor);
         }
@@ -2735,7 +3280,8 @@ void Gpu3D::normalCmdSlow(uint32_t param) {
 #endif
 
     int32_t r = emiR, g = emiG, b = emiB;
-    if (__builtin_expect((((uint32_t)(nx + 0x20000) | (uint32_t)(ny + 0x20000) | (uint32_t)(nz + 0x20000)) < 0x40000u), 1)) {
+    if (__builtin_expect((((uint32_t)(nx + 0x20000) | (uint32_t)(ny + 0x20000) | (uint32_t)(nz + 0x20000)) < 0x40000u),
+                         1)) {
         if (__builtin_expect((lflags & 1u) == 0, 1)) {
             for (uint8_t lmask = enabledLights; lmask; lmask &= (uint8_t)(lmask - 1)) {
                 const int i = __builtin_ctz((unsigned)lmask);
@@ -2856,7 +3402,8 @@ void Gpu3D::normalCmdSlow(uint32_t param) {
 #endif
 }
 
-void Gpu3D::texCoordCmd(uint32_t param) {
+void Gpu3D::texCoordCmd(uint32_t param)
+{
     // Set the untransformed texture coordinates
     s = (int16_t)(param >> 0);
     t = (int16_t)(param >> 16);
@@ -2873,8 +3420,7 @@ void Gpu3D::texCoordCmd(uint32_t param) {
         // Save the transformed coordinates
         savedVertex.s = rx >> 8;
         savedVertex.t = ry >> 8;
-    }
-    else {
+    } else {
         savedVertex.s = s;
         savedVertex.t = t;
     }
@@ -2883,7 +3429,8 @@ void Gpu3D::texCoordCmd(uint32_t param) {
 #endif
 }
 
-void Gpu3D::vtx16Cmd(const uint32_t *params) {
+void Gpu3D::vtx16Cmd(const uint32_t *params)
+{
     // Set the X, Y, and Z coordinates
     savedVertex.x = (int16_t)(params[0] >> 0);
     savedVertex.y = (int16_t)(params[0] >> 16);
@@ -2891,7 +3438,8 @@ void Gpu3D::vtx16Cmd(const uint32_t *params) {
     addVertex();
 }
 
-void Gpu3D::vtx10Cmd(uint32_t param) {
+void Gpu3D::vtx10Cmd(uint32_t param)
+{
     // Set the X, Y, and Z coordinates
     savedVertex.x = (int16_t)((param & 0x000003FF) << 6);
     savedVertex.y = (int16_t)((param & 0x000FFC00) >> 4);
@@ -2899,28 +3447,32 @@ void Gpu3D::vtx10Cmd(uint32_t param) {
     addVertex();
 }
 
-void Gpu3D::vtxXYCmd(uint32_t param) {
+void Gpu3D::vtxXYCmd(uint32_t param)
+{
     // Set the X and Y coordinates
     savedVertex.x = (int16_t)(param >> 0);
     savedVertex.y = (int16_t)(param >> 16);
     addVertex();
 }
 
-void Gpu3D::vtxXZCmd(uint32_t param) {
+void Gpu3D::vtxXZCmd(uint32_t param)
+{
     // Set the X and Z coordinates
     savedVertex.x = (int16_t)(param >> 0);
     savedVertex.z = (int16_t)(param >> 16);
     addVertex();
 }
 
-void Gpu3D::vtxYZCmd(uint32_t param) {
+void Gpu3D::vtxYZCmd(uint32_t param)
+{
     // Set the Y and Z coordinates
     savedVertex.y = (int16_t)(param >> 0);
     savedVertex.z = (int16_t)(param >> 16);
     addVertex();
 }
 
-void Gpu3D::vtxDiffCmd(uint32_t param) {
+void Gpu3D::vtxDiffCmd(uint32_t param)
+{
     // Add offsets to the X, Y, and Z coordinates
     savedVertex.x += ((int16_t)((param & 0x000003FF) << 6) / 8) >> 3;
     savedVertex.y += ((int16_t)((param & 0x000FFC00) >> 4) / 8) >> 3;
@@ -2928,13 +3480,15 @@ void Gpu3D::vtxDiffCmd(uint32_t param) {
     addVertex();
 }
 
-void Gpu3D::polygonAttrCmd(uint32_t param) {
+void Gpu3D::polygonAttrCmd(uint32_t param)
+{
     // Set the polygon attributes
     // Values are not actually applied until the next vertex list
     polygonAttr = param;
 }
 
-void Gpu3D::texImageParamCmd(uint32_t param) {
+void Gpu3D::texImageParamCmd(uint32_t param)
+{
     // Set the texture parameters
     savedPolygon.textureAddr = (param & 0x0000FFFF) << 3;
     savedPolygon.sizeS = 8 << ((param & 0x00700000) >> 20);
@@ -2951,14 +3505,16 @@ void Gpu3D::texImageParamCmd(uint32_t param) {
 #if NOODS_GX_HW_TNL
         if (newTexMode == 3) hwFastVtx = 0;
 #endif
-        normalFastIdx = -1; invalidateNormalCache();
+        normalFastIdx = -1;
+        invalidateNormalCache();
     }
 #if NOODS_GX_HW_TNL
     if (hwTnlActive && hwBatchOpen) splitHwBatchIfActive();
 #endif
 }
 
-void Gpu3D::plttBaseCmd(uint32_t param) {
+void Gpu3D::plttBaseCmd(uint32_t param)
+{
     // Set the palette base address
     savedPolygon.paletteAddr = param & 0x00001FFF;
 #if NOODS_GX_HW_TNL
@@ -2966,34 +3522,38 @@ void Gpu3D::plttBaseCmd(uint32_t param) {
 #endif
 }
 
-void Gpu3D::difAmbCmd(uint32_t param) {
+void Gpu3D::difAmbCmd(uint32_t param)
+{
     // Set the diffuse and ambient reflection colors
     diffuseColor = rgb5ToRgb6(param >> 0);
     ambientColor = rgb5ToRgb6(param >> 16);
     lightCacheDirty = true;
-    normalFastIdx = -1; invalidateNormalCache();
+    normalFastIdx = -1;
+    invalidateNormalCache();
 
     // Directly set the vertex color
-    if (param & BIT(15))
-        savedVertex.color = diffuseColor;
+    if (param & BIT(15)) savedVertex.color = diffuseColor;
 #if NOODS_GX_HW_TNL
-        hwCurRgb8 = rgb5ToRgb8Fast(param);
-        hwCurRgba = hwCurRgb8 | (uint32_t)hwBatchAlpha8;
+    hwCurRgb8 = rgb5ToRgb8Fast(param);
+    hwCurRgba = hwCurRgb8 | (uint32_t)hwBatchAlpha8;
 #endif
 }
 
-void Gpu3D::speEmiCmd(uint32_t param) {
+void Gpu3D::speEmiCmd(uint32_t param)
+{
     // Set the specular reflection and emission colors
     specularColor = rgb5ToRgb6(param >> 0);
     emissionColor = rgb5ToRgb6(param >> 16);
     lightCacheDirty = true;
-    normalFastIdx = -1; invalidateNormalCache();
+    normalFastIdx = -1;
+    invalidateNormalCache();
 
     // Set the shininess table toggle
     shininessEnabled = param & BIT(15);
 }
 
-void Gpu3D::lightVectorCmd(uint32_t param) {
+void Gpu3D::lightVectorCmd(uint32_t param)
+{
     // Set one of the light vectors
     lightVector[param >> 30].x = ((int16_t)((param & 0x000003FF) << 6)) >> 3;
     lightVector[param >> 30].y = ((int16_t)((param & 0x000FFC00) >> 4)) >> 3;
@@ -3006,17 +3566,21 @@ void Gpu3D::lightVectorCmd(uint32_t param) {
     halfVector[param >> 30].x = (lightVector[param >> 30].x) / 2;
     halfVector[param >> 30].y = (lightVector[param >> 30].y) / 2;
     halfVector[param >> 30].z = (lightVector[param >> 30].z - (1 << 12)) / 2;
-    normalFastIdx = -1; invalidateNormalCache();
+    normalFastIdx = -1;
+    invalidateNormalCache();
 }
 
-void Gpu3D::lightColorCmd(uint32_t param) {
+void Gpu3D::lightColorCmd(uint32_t param)
+{
     // Set one of the light colors
     lightColor[param >> 30] = rgb5ToRgb6(param);
     lightCacheDirty = true;
-    normalFastIdx = -1; invalidateNormalCache();
+    normalFastIdx = -1;
+    invalidateNormalCache();
 }
 
-void Gpu3D::shininessCmd(const uint32_t *params) {
+void Gpu3D::shininessCmd(const uint32_t *params)
+{
     // Set the values of the specular reflection shininess table
     for (int i = 0; i < 32; i++) {
         shininess[i * 4 + 0] = params[i] >> 0;
@@ -3029,12 +3593,14 @@ void Gpu3D::shininessCmd(const uint32_t *params) {
 #endif
 }
 
-void Gpu3D::beginVtxsCmd(uint32_t param) {
+void Gpu3D::beginVtxsCmd(uint32_t param)
+{
 #if NOODS_GX_HW_TNL
     if (__builtin_expect(hwTnlActive, 1)) {
         if (__builtin_expect(memcmp(viewport, viewportNext, sizeof(viewport)) != 0, 0)) {
             memcpy(viewport, viewportNext, sizeof(viewport));
-            hwVpDirty = true; hwFastVtx = 0;
+            hwVpDirty = true;
+            hwFastVtx = 0;
         }
         polygonType = param & 0x00000003;
         vertexCount = 0;
@@ -3042,7 +3608,8 @@ void Gpu3D::beginVtxsCmd(uint32_t param) {
         const uint8_t newLights = polygonAttr & 0x0000000F;
         if (newLights != enabledLights) {
             enabledLights = newLights;
-            normalFastIdx = -1; invalidateNormalCache();
+            normalFastIdx = -1;
+            invalidateNormalCache();
         }
         savedPolygon.mode = (polygonAttr & 0x00000030) >> 4;
         renderBack = polygonAttr & BIT(6);
@@ -3062,12 +3629,10 @@ void Gpu3D::beginVtxsCmd(uint32_t param) {
 #endif
     // Clipping a polygon strip starts a new strip with the last 2 vertices of the old one
     // Discard these vertices if they're unused
-    if (vertexCount < 3 + (polygonType & 1))
-        vertexCountIn -= vertexCount;
+    if (vertexCount < 3 + (polygonType & 1)) vertexCountIn -= vertexCount;
 
     // Only flush pending vertices when the viewport actually changed; swapBuffers() processes the rest in one batch
-    if (__builtin_expect(memcmp(viewport, viewportNext, sizeof(viewport)) != 0, 0))
-        processVertices();
+    if (__builtin_expect(memcmp(viewport, viewportNext, sizeof(viewport)) != 0, 0)) processVertices();
     polygonType = param & 0x00000003;
     vertexCount = 0;
     clockwise = false;
@@ -3076,7 +3641,8 @@ void Gpu3D::beginVtxsCmd(uint32_t param) {
     const uint8_t newLights = polygonAttr & 0x0000000F;
     if (newLights != enabledLights) {
         enabledLights = newLights;
-        normalFastIdx = -1; invalidateNormalCache();
+        normalFastIdx = -1;
+        invalidateNormalCache();
     }
     savedPolygon.mode = (polygonAttr & 0x00000030) >> 4;
     renderBack = polygonAttr & BIT(6);
@@ -3089,7 +3655,8 @@ void Gpu3D::beginVtxsCmd(uint32_t param) {
     savedPolygon.id = (polygonAttr & 0x3F000000) >> 24;
 }
 
-void Gpu3D::swapBuffersCmd(uint32_t param) {
+void Gpu3D::swapBuffersCmd(uint32_t param)
+{
     // Set the W-buffering toggle
     savedPolygon.wBuffer = param & BIT(1);
 
@@ -3098,7 +3665,8 @@ void Gpu3D::swapBuffersCmd(uint32_t param) {
     state = GX_HALTED;
 }
 
-void Gpu3D::viewportCmd(uint32_t param) {
+void Gpu3D::viewportCmd(uint32_t param)
+{
     // Set the viewport dimensions to apply for the next vertex list
     viewportNext[0] = ((param >> 0) & 0xFF) & 0x1FF;
     viewportNext[1] = (191 - ((param >> 24) & 0xFF)) & 0xFF;
@@ -3106,13 +3674,11 @@ void Gpu3D::viewportCmd(uint32_t param) {
     viewportNext[3] = ((191 - ((param >> 8) & 0xFF)) - viewportNext[1] + 1) & 0xFF;
 }
 
-void Gpu3D::boxTestCmd(const uint32_t *params) {
+void Gpu3D::boxTestCmd(const uint32_t *params)
+{
     // Store the parameters (X-pos, Y-pos, Z-pos, width, height, depth)
-    int16_t boxTestCoords[6] = {
-        (int16_t)params[0], (int16_t)(params[0] >> 16),
-        (int16_t)params[1], (int16_t)(params[1] >> 16),
-        (int16_t)params[2], (int16_t)(params[2] >> 16)
-    };
+    int16_t boxTestCoords[6] = {(int16_t)params[0],         (int16_t)(params[0] >> 16), (int16_t)params[1],
+                                (int16_t)(params[1] >> 16), (int16_t)params[2],         (int16_t)(params[2] >> 16)};
 
     // Add positions to the offsets so everything is a 16-bit position
     boxTestCoords[3] += boxTestCoords[0];
@@ -3120,16 +3686,7 @@ void Gpu3D::boxTestCmd(const uint32_t *params) {
     boxTestCoords[5] += boxTestCoords[2];
 
     // Define the coordinate indices that make up the box vertices
-    static const uint8_t indices[8 * 3] = {
-        0, 1, 2,
-        3, 1, 2,
-        0, 4, 2,
-        0, 1, 5,
-        3, 4, 2,
-        3, 1, 5,
-        0, 4, 5,
-        3, 4, 5
-    };
+    static const uint8_t indices[8 * 3] = {0, 1, 2, 3, 1, 2, 0, 4, 2, 0, 1, 5, 3, 4, 2, 3, 1, 5, 0, 4, 5, 3, 4, 5};
 
     // Update the clip matrix if necessary
     if (clipDirty) {
@@ -3150,17 +3707,12 @@ void Gpu3D::boxTestCmd(const uint32_t *params) {
 
     // Arrange the vertices to represent the faces of the box
     Vertex faces[6][4] = {
-        { vertices[0], vertices[1], vertices[4], vertices[2] },
-        { vertices[3], vertices[5], vertices[7], vertices[6] },
-        { vertices[3], vertices[5], vertices[1], vertices[0] },
-        { vertices[6], vertices[7], vertices[4], vertices[2] },
-        { vertices[0], vertices[3], vertices[6], vertices[2] },
-        { vertices[1], vertices[5], vertices[7], vertices[4] }
-    };
+        {vertices[0], vertices[1], vertices[4], vertices[2]}, {vertices[3], vertices[5], vertices[7], vertices[6]},
+        {vertices[3], vertices[5], vertices[1], vertices[0]}, {vertices[6], vertices[7], vertices[4], vertices[2]},
+        {vertices[0], vertices[3], vertices[6], vertices[2]}, {vertices[1], vertices[5], vertices[7], vertices[4]}};
 
     // Clear the busy bit if no more test commands are queued
-    if ((testQueue -= 3) == 0)
-        gxStat &= ~BIT(0);
+    if ((testQueue -= 3) == 0) gxStat &= ~BIT(0);
 
     // Clip the faces of the box
     // If any of the faces are in view, set the result bit
@@ -3179,7 +3731,8 @@ void Gpu3D::boxTestCmd(const uint32_t *params) {
     gxStat &= ~BIT(1);
 }
 
-void Gpu3D::posTestCmd(const uint32_t *params) {
+void Gpu3D::posTestCmd(const uint32_t *params)
+{
     // Set the X, Y, and Z coordinates, overwriting the saved vertex
     savedVertex.x = (int16_t)(params[0] >> 0);
     savedVertex.y = (int16_t)(params[0] >> 16);
@@ -3201,11 +3754,11 @@ void Gpu3D::posTestCmd(const uint32_t *params) {
     posResult[3] = vertex.w;
 
     // Clear the busy bit if no more test commands are queued
-    if ((testQueue -= 2) == 0)
-        gxStat &= ~BIT(0);
+    if ((testQueue -= 2) == 0) gxStat &= ~BIT(0);
 }
 
-void Gpu3D::vecTestCmd(uint32_t param) {
+void Gpu3D::vecTestCmd(uint32_t param)
+{
     // Set the vector components
     Vertex vector;
     vector.x = ((int16_t)((param & 0x000003FF) << 6)) >> 3;
@@ -3220,13 +3773,12 @@ void Gpu3D::vecTestCmd(uint32_t param) {
     vecResult[2] = ((int16_t)(vector.z << 3)) >> 3;
 
     // Clear the busy bit if no more test commands are queued
-    if (--testQueue == 0)
-        gxStat &= ~BIT(0);
+    if (--testQueue == 0) gxStat &= ~BIT(0);
 }
 
-void Gpu3D::addEntry(Entry entry) {
-    if (__builtin_expect(rawFifo.wordCount != 0 || rawFifo.decCmds != 0, 0))
-        flushRawToEntry();
+void Gpu3D::addEntry(Entry entry)
+{
+    if (__builtin_expect(rawFifo.wordCount != 0 || rawFifo.decCmds != 0, 0)) flushRawToEntry();
     if (fifo.size() - pipeSize == 0 && pipeSize < 4) {
         // Move data directly into the pipe if the FIFO is empty and the pipe isn't full
         fifo.push_back(entry);
@@ -3234,32 +3786,33 @@ void Gpu3D::addEntry(Entry entry) {
 
         // Update the FIFO status
         gxStat |= BIT(27); // Commands executing
-    }
-    else {
+    } else {
         // If the FIFO is full, halt the CPU until space is free
-        if (fifo.size() - pipeSize >= 256)
-            core->interpreter[0].halt(1);
+        if (fifo.size() - pipeSize >= 256) core->interpreter[0].halt(1);
 
         // Move data into the FIFO
         fifo.push_back(entry);
 
         // Update the FIFO status
-        gxStat = (gxStat & ~0x01FF0000) | ((fifo.size() - pipeSize) << 16); // FIFO entries
-        gxStat &= ~BIT(26); // FIFO not empty
+        const uint32_t statEntries = (fifo.size() - pipeSize > 256u) ? 256u : (uint32_t)(fifo.size() - pipeSize);
+        gxStat = (gxStat & ~0x01FF0000u) | (statEntries << 16); // FIFO entries
+        gxStat &= ~BIT(26);                                     // FIFO not empty
 
         // If the FIFO is half full or more, disable GXFIFO DMA transfers
-        if (fifo.size() - pipeSize >= 128 && (gxStat & BIT(25)))
-            gxStat &= ~BIT(25);
+        if (fifo.size() - pipeSize >= 128 && (gxStat & BIT(25))) gxStat &= ~BIT(25);
     }
 
     switch (entry.command) {
-    case 0x11: case 0x12: // MTX_PUSH, MTX_POP
+    case 0x11:
+    case 0x12: // MTX_PUSH, MTX_POP
         // Track queued matrix commands and set the busy bit until they finish
         matrixQueue++;
         gxStat |= BIT(14);
         break;
 
-    case 0x70: case 0x71: case 0x72: // BOX_TEST, POS_TEST, VEC_TEST
+    case 0x70:
+    case 0x71:
+    case 0x72: // BOX_TEST, POS_TEST, VEC_TEST
         // Track queued test commands and set the busy bit until they finish
         testQueue++;
         gxStat |= BIT(0);
@@ -3277,14 +3830,13 @@ void Gpu3D::addEntry(Entry entry) {
     }
 }
 
-void Gpu3D::writeGxFifo(uint32_t mask, uint32_t value) {
-    if (__builtin_expect(rawFifo.wordCount != 0 || rawFifo.decCmds != 0, 0))
-        flushRawToEntry();
+void Gpu3D::writeGxFifo(uint32_t mask, uint32_t value)
+{
+    if (__builtin_expect(rawFifo.wordCount != 0 || rawFifo.decCmds != 0, 0)) flushRawToEntry();
     if (gxFifo == 0) {
         // Read new packed commands
         gxFifo = value & mask;
-    }
-    else {
+    } else {
         // Add a command parameter
         Entry entry(gxFifo, value & mask);
         addEntry(entry);
@@ -3305,11 +3857,20 @@ void Gpu3D::writeGxFifo(uint32_t mask, uint32_t value) {
     }
 }
 
-void Gpu3D::writeGxFifoBulk(const uint8_t *src, uint32_t wordCount) {
+void Gpu3D::writeGxFifoBulk(const uint8_t *src, uint32_t wordCount)
+{
     if (!wordCount) return;
 
     const bool aligned = (((uintptr_t)src & 3u) == 0u);
-    if (__builtin_expect(fifo.empty() && aligned, 1)) {
+    // The raw FIFO is decoded again from its own words, so it may only take this burst if its
+    // reader will see the header of any command the writer is part-way through. That holds at a
+    // command boundary (gxFifo == 0), or when the raw FIFO still holds this stream (every entry
+    // path flushes it first, so the pending header is in it). A header written by the CPU to
+    // GXFIFO with its parameters following by DMA (Super Mario 64 DS) is in neither: those
+    // parameters must go to the entry FIFO, or the reader takes them for headers and runs stray
+    // MTX_PUSH/POP and BOX_TEST commands that were never queued, leaving GXSTAT busy for good.
+    const bool rawInSync = (gxFifo == 0) || rawFifo.wordCount != 0 || rawFifo.decCmds != 0;
+    if (__builtin_expect(fifo.empty() && aligned && rawInSync, 1)) {
         rawFifo.ensureExtra(wordCount);
         const uint32_t rCap = rawFifo.cap;
         const uint32_t rMask = rCap - 1u;
@@ -3342,30 +3903,29 @@ void Gpu3D::writeGxFifoBulk(const uint8_t *src, uint32_t wordCount) {
         };
 
         copySwap(rawFifo.buf + rTail, src32, first);
-        if (__builtin_expect(first < wordCount, 0))
-            copySwap(rawFifo.buf, src32 + first, wordCount - first);
+        if (__builtin_expect(first < wordCount, 0)) copySwap(rawFifo.buf, src32 + first, wordCount - first);
         rawFifo.wordCount += wordCount;
 
         // Valid non-queue commands (excludes 0x00 NOP, 0x11/0x12 mtxQueue, 0x70-0x72 testQueue)
         static const uint8_t kFastOk[256] = {
-            0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x00..0x0F
-            1,0,0,1,1,1,1,1,1,1,1,1,1,0,0,0, // 0x10..0x1F
-            1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0, // 0x20..0x2F
-            1,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0, // 0x30..0x3F
-            1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x40..0x4F
-            1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x50..0x5F
-            1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x60..0x6F
-            0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x70..0x7F
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x00..0x0F
+            1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, // 0x10..0x1F
+            1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, // 0x20..0x2F
+            1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x30..0x3F
+            1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x40..0x4F
+            1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x50..0x5F
+            1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x60..0x6F
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x70..0x7F
         };
         static const uint8_t kEntryAdd[256] = {
-            0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1, // 0x00..0x0F
-            1,1,1,1,1,1,16,12,16,12,9,3,3,1,1,1, // 0x10..0x1F
-            1,1,1,2,1,1,1,1,1,1,1,1,1,1,1,1, // 0x20..0x2F
-            1,1,1,1,32,1,1,1,1,1,1,1,1,1,1,1, // 0x30..0x3F
-            1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1, // 0x40..0x4F
-            1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1, // 0x50..0x5F
-            1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1, // 0x60..0x6F
-            3,2,1,1,1,1,1,1,1,1,1,1,1,1,1,1, // 0x70..0x7F
+            0, 1, 1, 1, 1,  1, 1,  1,  1,  1,  1, 1, 1, 1, 1, 1, // 0x00..0x0F
+            1, 1, 1, 1, 1,  1, 16, 12, 16, 12, 9, 3, 3, 1, 1, 1, // 0x10..0x1F
+            1, 1, 1, 2, 1,  1, 1,  1,  1,  1,  1, 1, 1, 1, 1, 1, // 0x20..0x2F
+            1, 1, 1, 1, 32, 1, 1,  1,  1,  1,  1, 1, 1, 1, 1, 1, // 0x30..0x3F
+            1, 1, 1, 1, 1,  1, 1,  1,  1,  1,  1, 1, 1, 1, 1, 1, // 0x40..0x4F
+            1, 1, 1, 1, 1,  1, 1,  1,  1,  1,  1, 1, 1, 1, 1, 1, // 0x50..0x5F
+            1, 1, 1, 1, 1,  1, 1,  1,  1,  1,  1, 1, 1, 1, 1, 1, // 0x60..0x6F
+            3, 2, 1, 1, 1,  1, 1,  1,  1,  1,  1, 1, 1, 1, 1, 1, // 0x70..0x7F
         };
 
         uint32_t gf = gxFifo;
@@ -3376,8 +3936,7 @@ void Gpu3D::writeGxFifoBulk(const uint8_t *src, uint32_t wordCount) {
         uint32_t i = 0;
 
         auto readHostWord = [&](uint32_t idx) __attribute__((always_inline)) -> uint32_t {
-            if (__builtin_expect(first == wordCount, 1))
-                return rawFifo.buf[rTail + idx];
+            if (__builtin_expect(first == wordCount, 1)) return rawFifo.buf[rTail + idx];
             return rawFifo.buf[(rTail + idx) & rMask];
         };
 
@@ -3385,8 +3944,10 @@ void Gpu3D::writeGxFifoBulk(const uint8_t *src, uint32_t wordCount) {
             while (gf != 0 && paramCounts[gf & 0xFF] == 0) {
                 const uint8_t zc = (uint8_t)gf;
                 addedEntries++;
-                if (__builtin_expect((uint32_t)(zc - 0x11u) <= 1u, 0)) mQueue++;
-                else if (__builtin_expect((uint32_t)(zc - 0x70u) <= 2u, 0)) tQueue++;
+                if (__builtin_expect((uint32_t)(zc - 0x11u) <= 1u, 0))
+                    mQueue++;
+                else if (__builtin_expect((uint32_t)(zc - 0x70u) <= 2u, 0))
+                    tQueue++;
                 gf >>= 8;
             }
         };
@@ -3399,8 +3960,10 @@ void Gpu3D::writeGxFifoBulk(const uint8_t *src, uint32_t wordCount) {
             const uint32_t avail = wordCount - i;
             const uint32_t take = (avail < rem) ? avail : rem;
             addedEntries += take;
-            if (__builtin_expect((uint32_t)(cmd - 0x11u) <= 1u, 0)) mQueue += take;
-            else if (__builtin_expect((uint32_t)(cmd - 0x70u) <= 2u, 0)) tQueue += take;
+            if (__builtin_expect((uint32_t)(cmd - 0x11u) <= 1u, 0))
+                mQueue += take;
+            else if (__builtin_expect((uint32_t)(cmd - 0x70u) <= 2u, 0))
+                tQueue += take;
             i += take;
             gfCnt += (uint8_t)take;
             if (gfCnt == need) {
@@ -3433,8 +3996,10 @@ void Gpu3D::writeGxFifoBulk(const uint8_t *src, uint32_t wordCount) {
                 const uint32_t avail = wordCount - i;
                 const uint32_t take = (avail < need) ? avail : need;
                 addedEntries += take;
-                if (__builtin_expect((uint32_t)(cmd - 0x11u) <= 1u, 0)) mQueue += take;
-                else if (__builtin_expect((uint32_t)(cmd - 0x70u) <= 2u, 0)) tQueue += take;
+                if (__builtin_expect((uint32_t)(cmd - 0x11u) <= 1u, 0))
+                    mQueue += take;
+                else if (__builtin_expect((uint32_t)(cmd - 0x70u) <= 2u, 0))
+                    tQueue += take;
                 i += take;
                 if (take < need) {
                     gfCnt = (uint8_t)take;
@@ -3473,16 +4038,14 @@ void Gpu3D::writeGxFifoBulk(const uint8_t *src, uint32_t wordCount) {
             const uint32_t fCount = fCountBefore + addedEntries;
             rawFifo.entryCount = fCount;
             pipeSize = pSize;
-            if (pushedPipe)
-                gxStat |= BIT(27);
+            if (pushedPipe) gxStat |= BIT(27);
             if (pushedFifo) {
                 const uint32_t fifoEntries = fCount - pSize;
-                gxStat = (gxStat & ~0x01FF0000u) | (fifoEntries << 16);
+                const uint32_t statEntries = (fifoEntries > 256u) ? 256u : fifoEntries;
+                gxStat = (gxStat & ~0x01FF0000u) | (statEntries << 16);
                 gxStat &= ~BIT(26);
-                if (fifoEntries >= 128u)
-                    gxStat &= ~BIT(25);
-                if (fifoEntries >= 257u)
-                    core->interpreter[0].halt(1);
+                if (fifoEntries >= 128u) gxStat &= ~BIT(25);
+                if (fifoEntries >= 257u) core->interpreter[0].halt(1);
             }
             if (state == GX_IDLE && hasReadyRawCommand()) {
                 core->schedule(GPU3D_COMMANDS, GPU3D_IDLE_DELAY);
@@ -3493,8 +4056,7 @@ void Gpu3D::writeGxFifoBulk(const uint8_t *src, uint32_t wordCount) {
     }
 
     // Fallback when EntryFifo already has entries or unaligned source
-    if (__builtin_expect(rawFifo.wordCount != 0 || rawFifo.decCmds != 0, 0))
-        flushRawToEntry();
+    if (__builtin_expect(rawFifo.wordCount != 0 || rawFifo.decCmds != 0, 0)) flushRawToEntry();
 
     // Worst case: every 32-bit word is 4 zero-parameter packed commands.
     fifo.ensureExtra(wordCount * 4u);
@@ -3552,7 +4114,7 @@ void Gpu3D::writeGxFifoBulk(const uint8_t *src, uint32_t wordCount) {
 #ifdef ENDIAN_BIG
                 __builtin_expect(aligned, 1) ? __builtin_bswap32(src32[i]) :
 #endif
-                U8TO32(src, i * 4u);
+                                             U8TO32(src, i * 4u);
             if (gf == 0) {
                 gf = value;
                 while (gf != 0 && paramCounts[gf & 0xFF] == 0) {
@@ -3580,14 +4142,14 @@ void Gpu3D::writeGxFifoBulk(const uint8_t *src, uint32_t wordCount) {
     const uint32_t fCap = fifo.cap;
     static const uint8_t kFast1[256] = {
         // 1 for non-special 1-param commands (excludes 0x12 MTX_POP and 0x72 VEC_TEST).
-        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x00..0x0F
-        1,0,0,1,1,0,0,0,0,0,0,0,0,0,0,0, // 0x10..0x1F (0x10 MTX_MODE, 0x13 MTX_STORE, 0x14 MTX_RESTORE)
-        1,1,1,0,1,1,1,1,1,1,1,1,0,0,0,0, // 0x20..0x2F (0x20..0x22, 0x24..0x2B; 0x23 VTX_16 is 2-param)
-        1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0, // 0x30..0x3F (0x30..0x33)
-        1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x40..0x4F (0x40 BEGIN_VTXS)
-        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x50..0x5F
-        1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x60..0x6F (0x60 VIEWPORT)
-        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x70..0x7F
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x00..0x0F
+        1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x10..0x1F (0x10 MTX_MODE, 0x13 MTX_STORE, 0x14 MTX_RESTORE)
+        1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, // 0x20..0x2F (0x20..0x22, 0x24..0x2B; 0x23 VTX_16 is 2-param)
+        1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x30..0x3F (0x30..0x33)
+        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x40..0x4F (0x40 BEGIN_VTXS)
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x50..0x5F
+        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x60..0x6F (0x60 VIEWPORT)
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x70..0x7F
     };
 #ifdef ENDIAN_BIG
     if (__builtin_expect(aligned, 1)) {
@@ -3598,13 +4160,18 @@ void Gpu3D::writeGxFifoBulk(const uint8_t *src, uint32_t wordCount) {
                 const uint8_t c1 = (uint8_t)(value >> 8);
                 const uint8_t c2 = (uint8_t)(value >> 16);
                 const uint8_t c3 = (uint8_t)(value >> 24);
-                if (__builtin_expect((kFast1[c0] & kFast1[c1] & kFast1[c2] & kFast1[c3]) &&
-                                     (i + 4u < wordCount) && (fTail + 4u <= fCap), 1)) {
+                if (__builtin_expect((kFast1[c0] & kFast1[c1] & kFast1[c2] & kFast1[c3]) && (i + 4u < wordCount) &&
+                                         (fTail + 4u <= fCap),
+                                     1)) {
                     Entry *dst = fBuf + fTail;
-                    dst[0].command = c0; dst[0].param = __builtin_bswap32(src32[i + 1u]);
-                    dst[1].command = c1; dst[1].param = __builtin_bswap32(src32[i + 2u]);
-                    dst[2].command = c2; dst[2].param = __builtin_bswap32(src32[i + 3u]);
-                    dst[3].command = c3; dst[3].param = __builtin_bswap32(src32[i + 4u]);
+                    dst[0].command = c0;
+                    dst[0].param = __builtin_bswap32(src32[i + 1u]);
+                    dst[1].command = c1;
+                    dst[1].param = __builtin_bswap32(src32[i + 2u]);
+                    dst[2].command = c2;
+                    dst[2].param = __builtin_bswap32(src32[i + 3u]);
+                    dst[3].command = c3;
+                    dst[3].param = __builtin_bswap32(src32[i + 4u]);
                     fTail = (fTail + 4u) & fMask;
                     fCount += 4u;
                     i += 4u;
@@ -3655,8 +4222,7 @@ void Gpu3D::writeGxFifoBulk(const uint8_t *src, uint32_t wordCount) {
             }
         }
     }
-    if (fCount != fCountBeforeMain)
-        pushedFifo = true;
+    if (fCount != fCountBeforeMain) pushedFifo = true;
 
     gxFifo = gf;
     gxFifoCount = gfCnt;
@@ -3671,16 +4237,14 @@ void Gpu3D::writeGxFifoBulk(const uint8_t *src, uint32_t wordCount) {
         testQueue = tQueue;
         gxStat |= BIT(0);
     }
-    if (pushedPipe)
-        gxStat |= BIT(27);
+    if (pushedPipe) gxStat |= BIT(27);
     if (pushedFifo) {
         const uint32_t fifoEntries = fCount - pSize;
-        gxStat = (gxStat & ~0x01FF0000u) | (fifoEntries << 16);
+        const uint32_t statEntries = (fifoEntries > 256u) ? 256u : fifoEntries;
+        gxStat = (gxStat & ~0x01FF0000u) | (statEntries << 16);
         gxStat &= ~BIT(26);
-        if (fifoEntries >= 128u)
-            gxStat &= ~BIT(25);
-        if (fifoEntries >= 257u)
-            core->interpreter[0].halt(1);
+        if (fifoEntries >= 128u) gxStat &= ~BIT(25);
+        if (fifoEntries >= 257u) core->interpreter[0].halt(1);
     }
 
     if (state == GX_IDLE && fCount > 0 && fCount >= paramCounts[fBuf[fHead].command]) {
@@ -3689,239 +4253,281 @@ void Gpu3D::writeGxFifoBulk(const uint8_t *src, uint32_t wordCount) {
     }
 }
 
-void Gpu3D::writeMtxMode(uint32_t mask, uint32_t value) {
+void Gpu3D::writeMtxMode(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x10, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeMtxPush(uint32_t mask, uint32_t value) {
+void Gpu3D::writeMtxPush(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x11, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeMtxPop(uint32_t mask, uint32_t value) {
+void Gpu3D::writeMtxPop(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x12, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeMtxStore(uint32_t mask, uint32_t value) {
+void Gpu3D::writeMtxStore(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x13, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeMtxRestore(uint32_t mask, uint32_t value) {
+void Gpu3D::writeMtxRestore(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x14, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeMtxIdentity(uint32_t mask, uint32_t value) {
+void Gpu3D::writeMtxIdentity(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x15, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeMtxLoad44(uint32_t mask, uint32_t value) {
+void Gpu3D::writeMtxLoad44(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x16, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeMtxLoad43(uint32_t mask, uint32_t value) {
+void Gpu3D::writeMtxLoad43(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x17, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeMtxMult44(uint32_t mask, uint32_t value) {
+void Gpu3D::writeMtxMult44(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x18, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeMtxMult43(uint32_t mask, uint32_t value) {
+void Gpu3D::writeMtxMult43(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x19, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeMtxMult33(uint32_t mask, uint32_t value) {
+void Gpu3D::writeMtxMult33(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x1A, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeMtxScale(uint32_t mask, uint32_t value) {
+void Gpu3D::writeMtxScale(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x1B, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeMtxTrans(uint32_t mask, uint32_t value) {
+void Gpu3D::writeMtxTrans(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x1C, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeColor(uint32_t mask, uint32_t value) {
+void Gpu3D::writeColor(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x20, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeNormal(uint32_t mask, uint32_t value) {
+void Gpu3D::writeNormal(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x21, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeTexCoord(uint32_t mask, uint32_t value) {
+void Gpu3D::writeTexCoord(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x22, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeVtx16(uint32_t mask, uint32_t value) {
+void Gpu3D::writeVtx16(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x23, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeVtx10(uint32_t mask, uint32_t value) {
+void Gpu3D::writeVtx10(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x24, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeVtxXY(uint32_t mask, uint32_t value) {
+void Gpu3D::writeVtxXY(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x25, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeVtxXZ(uint32_t mask, uint32_t value) {
+void Gpu3D::writeVtxXZ(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x26, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeVtxYZ(uint32_t mask, uint32_t value) {
+void Gpu3D::writeVtxYZ(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x27, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeVtxDiff(uint32_t mask, uint32_t value) {
+void Gpu3D::writeVtxDiff(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x28, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writePolygonAttr(uint32_t mask, uint32_t value) {
+void Gpu3D::writePolygonAttr(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x29, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeTexImageParam(uint32_t mask, uint32_t value) {
+void Gpu3D::writeTexImageParam(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x2A, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writePlttBase(uint32_t mask, uint32_t value) {
+void Gpu3D::writePlttBase(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x2B, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeDifAmb(uint32_t mask, uint32_t value) {
+void Gpu3D::writeDifAmb(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x30, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeSpeEmi(uint32_t mask, uint32_t value) {
+void Gpu3D::writeSpeEmi(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x31, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeLightVector(uint32_t mask, uint32_t value) {
+void Gpu3D::writeLightVector(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x32, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeLightColor(uint32_t mask, uint32_t value) {
+void Gpu3D::writeLightColor(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x33, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeShininess(uint32_t mask, uint32_t value) {
+void Gpu3D::writeShininess(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x34, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeBeginVtxs(uint32_t mask, uint32_t value) {
+void Gpu3D::writeBeginVtxs(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x40, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeEndVtxs(uint32_t mask, uint32_t value) {
+void Gpu3D::writeEndVtxs(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x41, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeSwapBuffers(uint32_t mask, uint32_t value) {
+void Gpu3D::writeSwapBuffers(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x50, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeViewport(uint32_t mask, uint32_t value) {
+void Gpu3D::writeViewport(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x60, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeBoxTest(uint32_t mask, uint32_t value) {
+void Gpu3D::writeBoxTest(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x70, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writePosTest(uint32_t mask, uint32_t value) {
+void Gpu3D::writePosTest(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x71, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::writeVecTest(uint32_t mask, uint32_t value) {
+void Gpu3D::writeVecTest(uint32_t mask, uint32_t value)
+{
     // Add an entry to the FIFO
     Entry entry(0x72, value & mask);
     addEntry(entry);
 }
 
-void Gpu3D::checkGxFifoIrq() {
+void Gpu3D::checkGxFifoIrq()
+{
     switch ((gxStat & 0xC0000000) >> 30) {
-        case 1: if (gxStat & BIT(25)) core->interpreter[0].sendInterrupt(21); break;
-        case 2: if (gxStat & BIT(26)) core->interpreter[0].sendInterrupt(21); break;
+    case 1:
+        if (gxStat & BIT(25)) core->interpreter[0].sendInterrupt(21);
+        break;
+    case 2:
+        if (gxStat & BIT(26)) core->interpreter[0].sendInterrupt(21);
+        break;
     }
 }
 
-void Gpu3D::writeGxStat(uint32_t mask, uint32_t value) {
+void Gpu3D::writeGxStat(uint32_t mask, uint32_t value)
+{
     // Clear the error bit and reset the projection stack pointer
-    if (value & BIT(15))
-        gxStat &= ~0xA000;
+    if (value & BIT(15)) gxStat &= ~0xA000;
 
     // Write to the GXSTAT register
     mask &= 0xC0000000;
@@ -3929,11 +4535,11 @@ void Gpu3D::writeGxStat(uint32_t mask, uint32_t value) {
 
     // GXFIFO IRQ is level-triggered: fire immediately if the newly selected
     // FIFO threshold condition is already satisfied.
-    if (mask)
-        checkGxFifoIrq();
+    if (mask) checkGxFifoIrq();
 }
 
-uint32_t Gpu3D::readRamCount() {
+uint32_t Gpu3D::readRamCount()
+{
     // Read from the RAM_COUNT register
 #if NOODS_GX_HW_TNL
     if (hwTnlActive) {
@@ -3942,10 +4548,18 @@ uint32_t Gpu3D::readRamCount() {
             const HwBatch &b = hwBatchesIn[i];
             const uint32_t n = b.vertCount;
             switch (b.primType) {
-            case 0: estPolys += n / 3u; break;
-            case 1: estPolys += n >> 2; break;
-            case 2: if (n >= 3u) estPolys += n - 2u; break;
-            default: if (n >= 4u) estPolys += (n - 2u) >> 1; break;
+            case 0:
+                estPolys += n / 3u;
+                break;
+            case 1:
+                estPolys += n >> 2;
+                break;
+            case 2:
+                if (n >= 3u) estPolys += n - 2u;
+                break;
+            default:
+                if (n >= 4u) estPolys += (n - 2u) >> 1;
+                break;
             }
         }
         const uint32_t vc = (hwVertCountIn < 6144u) ? hwVertCountIn : 6144u;
@@ -3956,7 +4570,8 @@ uint32_t Gpu3D::readRamCount() {
     return (vertexCountIn << 16) | polygonCountIn;
 }
 
-uint32_t Gpu3D::readClipMtxResult(int index) {
+uint32_t Gpu3D::readClipMtxResult(int index)
+{
     // Update the clip matrix if necessary
     if (clipDirty) {
         clip = coordinate * projection;
@@ -3968,7 +4583,8 @@ uint32_t Gpu3D::readClipMtxResult(int index) {
     return clip.data[index];
 }
 
-uint32_t Gpu3D::readVecMtxResult(int index) {
+uint32_t Gpu3D::readVecMtxResult(int index)
+{
     // Read from one of the VECMTX_RESULT registers
     return direction.data[(index / 3) * 4 + index % 3];
 }

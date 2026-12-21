@@ -37,7 +37,8 @@ class ArmPpcJit;
 
 class Cp15 {
     friend class ArmPpcJit;
-public:
+
+  public:
     uint32_t exceptionAddr = 0;
     bool dtcmCanRead = false, dtcmCanWrite = false;
     bool itcmCanRead = false, itcmCanWrite = false;
@@ -66,9 +67,9 @@ public:
     // O(1) generation-stamped 4 KB page permission lookup:
     // bit 0 = privDataRead, bit 1 = privDataWrite, bit 2 = privInstrExec,
     // bit 3 = userDataRead, bit 4 = userDataWrite, bit 5 = userInstrExec.
-    inline uint8_t getPagePerm(uint32_t page) {
-        if (__builtin_expect(pageGen && pageGen[page] == mpuGen, 1))
-            return pagePerm[page];
+    inline uint8_t getPagePerm(uint32_t page)
+    {
+        if (__builtin_expect(pageGen && pageGen[page] == mpuGen, 1)) return pagePerm[page];
         return fillPagePermSlow(page);
     }
 
@@ -76,7 +77,8 @@ public:
     // every honored region has a page-aligned power-of-two boundary. Thus its
     // result is uniform over a 4 KiB page. updateMpuState invalidates the
     // generation on permission/region/control writes and savestate loads.
-    inline bool checkAccessPage(uint32_t address, bool isWrite, bool isData, bool privileged) {
+    inline bool checkAccessPage(uint32_t address, bool isWrite, bool isData, bool privileged)
+    {
 #if NOODS_MPU_PAGE_CACHE
         const unsigned bit = (privileged ? 0u : 3u) + (isData ? (isWrite ? 1u : 0u) : 2u);
         const bool allowed = (getPagePerm(address >> 12) & (1u << bit)) != 0;
@@ -84,8 +86,7 @@ public:
         const uint32_t count = ++g_mpuPageCacheStats[0];
         if ((count & 255u) == 1u) {
             ++g_mpuPageCacheStats[1];
-            if (allowed != checkAccess(address, isWrite, isData, privileged))
-                ++g_mpuPageCacheStats[2];
+            if (allowed != checkAccess(address, isWrite, isData, privileged)) ++g_mpuPageCacheStats[2];
         }
 #endif
         return allowed;
@@ -94,7 +95,7 @@ public:
 #endif
     }
 
-private:
+  private:
     void updateMpuState();
     uint8_t fillPagePermSlow(uint32_t page);
     Core *core;

@@ -31,8 +31,8 @@
 #include <stdint.h>
 // Exact equivalent of the software renderer's density calculation. depth is
 // signed: retain C++ truncation toward zero when dividing it by 512.
-static inline uint8_t noodsFogDensityFast(int32_t depth, uint16_t fogOffset,
-                                          unsigned fogShift, const uint8_t *table) {
+static inline uint8_t noodsFogDensityFast(int32_t depth, uint16_t fogOffset, unsigned fogShift, const uint8_t *table)
+{
     int32_t offset = depth / 0x200 - fogOffset;
     uint8_t density;
     if (fogShift > 10) {
@@ -56,13 +56,11 @@ static inline uint8_t noodsFogDensityFast(int32_t depth, uint16_t fogOffset,
 
 #include <stdint.h>
 // Exact legacy software-renderer semantics, including high flag bits.
-static inline uint32_t noodsFogBlendFast(uint32_t pixel, uint32_t fog,
-                                         unsigned density, bool alphaOnly) {
-    if (density == 0)
-        return alphaOnly ? pixel : ((pixel & 0x00ffffffu) | (1u << 26));
+static inline uint32_t noodsFogBlendFast(uint32_t pixel, uint32_t fog, unsigned density, bool alphaOnly)
+{
+    if (density == 0) return alphaOnly ? pixel : ((pixel & 0x00ffffffu) | (1u << 26));
     unsigned a = (((fog >> 18) & 63u) * density + ((pixel >> 18) & 63u) * (128u - density)) / 128u;
-    if (alphaOnly)
-        return (pixel & ~(63u << 18)) | (a << 18);
+    if (alphaOnly) return (pixel & ~(63u << 18)) | (a << 18);
     unsigned r = (((fog >> 0) & 63u) * density + ((pixel >> 0) & 63u) * (128u - density)) / 128u;
     unsigned g = (((fog >> 6) & 63u) * density + ((pixel >> 6) & 63u) * (128u - density)) / 128u;
     unsigned b = (((fog >> 12) & 63u) * density + ((pixel >> 12) & 63u) * (128u - density)) / 128u;
@@ -96,8 +94,9 @@ uint64_t g_fogVerify[2] = {};
 #if NOODS_TEX5_VERIFY
 uint64_t g_tex5Verify[2] = {};
 #endif
-uint32_t g_gxAccuracyRoutes[5]; // gx frames, software feature frames, aa/edge, wire/shadow, horizontal
-extern uint32_t g_gxDeltaStats[12]; // frames, corrected pixels, critical polygons, skipped, rows, full, cached, misses, budget, max polys, max critical, max rows
+uint32_t g_gxAccuracyRoutes[5];     // gx frames, software feature frames, aa/edge, wire/shadow, horizontal
+extern uint32_t g_gxDeltaStats[12]; // frames, corrected pixels, critical polygons, skipped, rows, full, cached, misses,
+                                    // budget, max polys, max critical, max rows
 #if NOODS_V160_GX_DELTA
 // Snapshot of the GX framebuffer and a frame-keyed sparse correction overlay.
 // Repeated GX frames reuse the overlay without re-running the CPU rasterizer.
@@ -108,8 +107,9 @@ static uint32_t s_gxDeltaKey = 0, s_gxDeltaCount = 0;
 static int s_gxDeltaY0 = 0, s_gxDeltaY1 = 0;
 static bool s_gxDeltaValid = false;
 
-static inline uint32_t gxDeltaHashWords(uint32_t h, const void *data, size_t words) {
-    const uint8_t *p = (const uint8_t*)data;
+static inline uint32_t gxDeltaHashWords(uint32_t h, const void *data, size_t words)
+{
+    const uint8_t *p = (const uint8_t *)data;
     for (size_t i = 0; i < words; ++i) {
         uint32_t w;
         memcpy(&w, p + i * 4, 4);
@@ -126,8 +126,9 @@ static bool s_gxOverlayValid = false;
 static uint32_t s_gxOverlayKey = 0;
 static uint32_t s_gxOverlayCachedRuns = 0;
 
-static inline uint32_t gxOverlayHashWords(uint32_t h, const void *data, size_t words) {
-    const uint8_t *p = (const uint8_t*)data;
+static inline uint32_t gxOverlayHashWords(uint32_t h, const void *data, size_t words)
+{
+    const uint8_t *p = (const uint8_t *)data;
     for (size_t i = 0; i < words; ++i) {
         uint32_t w;
         memcpy(&w, p + i * 4, 4);
@@ -141,18 +142,20 @@ static inline uint32_t gxOverlayHashWords(uint32_t h, const void *data, size_t w
 
 // Helper struct to pass the context to the flat thread entry point
 struct RendererThreadArg {
-    Gpu3DRenderer* renderer;
+    Gpu3DRenderer *renderer;
     int threadId;
 };
 
-Gpu3DRenderer::Gpu3DRenderer(Core *core): core(core) {
+Gpu3DRenderer::Gpu3DRenderer(Core *core) : core(core)
+{
     // Mark the scanlines as ready to start
     for (int i = 0; i < 192 * 2; i++)
         ready[i] = 3;
     memset(hwLineAlphaClass, 2, sizeof(hwLineAlphaClass));
 }
 
-Gpu3DRenderer::~Gpu3DRenderer() {
+Gpu3DRenderer::~Gpu3DRenderer()
+{
     // Clean up the threads
     for (int i = 0; i < activeThreads; i++) {
         KThreadJoin(&threads[i]);
@@ -162,12 +165,27 @@ Gpu3DRenderer::~Gpu3DRenderer() {
         }
     }
     for (int i = 0; i < 2; i++) {
-        if (framebuffer[i]) { free(framebuffer[i]); framebuffer[i] = nullptr; }
-        if (depthBuffer[i]) { free(depthBuffer[i]); depthBuffer[i] = nullptr; }
-        if (attribBuffer[i]) { free(attribBuffer[i]); attribBuffer[i] = nullptr; }
+        if (framebuffer[i]) {
+            free(framebuffer[i]);
+            framebuffer[i] = nullptr;
+        }
+        if (depthBuffer[i]) {
+            free(depthBuffer[i]);
+            depthBuffer[i] = nullptr;
+        }
+        if (attribBuffer[i]) {
+            free(attribBuffer[i]);
+            attribBuffer[i] = nullptr;
+        }
     }
-    if (stencilBuffer) { free(stencilBuffer); stencilBuffer = nullptr; }
-    if (linePolyIndices) { free(linePolyIndices); linePolyIndices = nullptr; }
+    if (stencilBuffer) {
+        free(stencilBuffer);
+        stencilBuffer = nullptr;
+    }
+    if (linePolyIndices) {
+        free(linePolyIndices);
+        linePolyIndices = nullptr;
+    }
     swFb0Cap = 0;
     swRestCap = 0;
     swRestLines = 0;
@@ -179,29 +197,31 @@ Gpu3DRenderer::~Gpu3DRenderer() {
 #endif
 }
 
-template <typename T>
-static void allocOrGrowSwBuf(T *&ptr, size_t curBytes, size_t newBytes, const char *tag) {
+template <typename T> static void allocOrGrowSwBuf(T *&ptr, size_t curBytes, size_t newBytes, const char *tag)
+{
     void *next = calloc(1, newBytes);
     if (!next) Noods_FatalOom(tag, newBytes);
     if (ptr) {
         if (curBytes) memcpy(next, ptr, curBytes);
         free(ptr);
     }
-    ptr = static_cast<T*>(next);
+    ptr = static_cast<T *>(next);
 }
 
-void Gpu3DRenderer::ensureFb0(bool hiRes) {
+void Gpu3DRenderer::ensureFb0(bool hiRes)
+{
     const size_t need = hiRes ? SW_PIXEL_COUNT_HI : SW_PIXEL_COUNT_LO;
     if (__builtin_expect(framebuffer[0] != nullptr && swFb0Cap >= need, 1)) return;
     allocOrGrowSwBuf(framebuffer[0], swFb0Cap * sizeof(uint32_t), need * sizeof(uint32_t), "gpu3d_fb0");
     swFb0Cap = need;
 }
 
-void Gpu3DRenderer::ensureSwBuffers(bool hiRes) {
+void Gpu3DRenderer::ensureSwBuffers(bool hiRes)
+{
     const size_t needPx = hiRes ? SW_PIXEL_COUNT_HI : SW_PIXEL_COUNT_LO;
     const size_t needLines = hiRes ? SW_LINE_COUNT_HI : SW_LINE_COUNT_LO;
-    if (__builtin_expect(framebuffer[0] != nullptr && depthBuffer[0] != nullptr &&
-                         swFb0Cap >= needPx && swRestCap >= needPx, 1))
+    if (__builtin_expect(
+            framebuffer[0] != nullptr && depthBuffer[0] != nullptr && swFb0Cap >= needPx && swRestCap >= needPx, 1))
         return;
     // Join any active workers before reallocating buffers underneath them.
     for (int i = 0; i < activeThreads; i++) {
@@ -214,24 +234,25 @@ void Gpu3DRenderer::ensureSwBuffers(bool hiRes) {
     activeThreads = 0;
     ensureFb0(hiRes);
     if (swRestCap >= needPx) return;
-    const size_t curPxBytes4  = swRestCap * sizeof(uint32_t);
-    const size_t newPxBytes4  = needPx * sizeof(uint32_t);
-    const size_t curPxBytes1  = swRestCap * sizeof(uint8_t);
-    const size_t newPxBytes1  = needPx * sizeof(uint8_t);
+    const size_t curPxBytes4 = swRestCap * sizeof(uint32_t);
+    const size_t newPxBytes4 = needPx * sizeof(uint32_t);
+    const size_t curPxBytes1 = swRestCap * sizeof(uint8_t);
+    const size_t newPxBytes1 = needPx * sizeof(uint8_t);
     const size_t curLineBytes = swRestLines * 256u * sizeof(int);
     const size_t newLineBytes = needLines * 256u * sizeof(int);
-    allocOrGrowSwBuf(framebuffer[1],   curPxBytes4,  newPxBytes4,  "gpu3d_fb1");
-    allocOrGrowSwBuf(depthBuffer[0],   curPxBytes4,  newPxBytes4,  "gpu3d_depth0");
-    allocOrGrowSwBuf(depthBuffer[1],   curPxBytes4,  newPxBytes4,  "gpu3d_depth1");
-    allocOrGrowSwBuf(attribBuffer[0],  curPxBytes4,  newPxBytes4,  "gpu3d_attrib0");
-    allocOrGrowSwBuf(attribBuffer[1],  curPxBytes4,  newPxBytes4,  "gpu3d_attrib1");
-    allocOrGrowSwBuf(stencilBuffer,    curPxBytes1,  newPxBytes1,  "gpu3d_stencil");
-    allocOrGrowSwBuf(linePolyIndices,  curLineBytes, newLineBytes, "gpu3d_linePolyIndices");
+    allocOrGrowSwBuf(framebuffer[1], curPxBytes4, newPxBytes4, "gpu3d_fb1");
+    allocOrGrowSwBuf(depthBuffer[0], curPxBytes4, newPxBytes4, "gpu3d_depth0");
+    allocOrGrowSwBuf(depthBuffer[1], curPxBytes4, newPxBytes4, "gpu3d_depth1");
+    allocOrGrowSwBuf(attribBuffer[0], curPxBytes4, newPxBytes4, "gpu3d_attrib0");
+    allocOrGrowSwBuf(attribBuffer[1], curPxBytes4, newPxBytes4, "gpu3d_attrib1");
+    allocOrGrowSwBuf(stencilBuffer, curPxBytes1, newPxBytes1, "gpu3d_stencil");
+    allocOrGrowSwBuf(linePolyIndices, curLineBytes, newLineBytes, "gpu3d_linePolyIndices");
     swRestCap = needPx;
     swRestLines = needLines;
 }
 
-void Gpu3DRenderer::saveState(FILE *file) {
+void Gpu3DRenderer::saveState(FILE *file)
+{
     // Write state data to the file
     fwrite(&disp3DCnt, sizeof(disp3DCnt), 1, file);
     fwrite(edgeColor, 2, sizeof(edgeColor) / 2, file);
@@ -243,7 +264,8 @@ void Gpu3DRenderer::saveState(FILE *file) {
     fwrite(toonTable, 2, sizeof(toonTable) / 2, file);
 }
 
-void Gpu3DRenderer::loadState(FILE *file) {
+void Gpu3DRenderer::loadState(FILE *file)
+{
     // Read state data from the file
     fread(&disp3DCnt, sizeof(disp3DCnt), 1, file);
     fread(edgeColor, 2, sizeof(edgeColor) / 2, file);
@@ -266,26 +288,32 @@ struct Gpu3DRenderLuts {
         uint8_t shift;
     } udiv[1025];
 
-    Gpu3DRenderLuts() {
+    Gpu3DRenderLuts()
+    {
         for (uint32_t c = 0; c < 32768; c++) {
-            uint32_t r = ((c >> 0) & 0x1F) * 2; if (r > 0) r++;
-            uint32_t g = ((c >> 5) & 0x1F) * 2; if (g > 0) g++;
-            uint32_t b = ((c >> 10) & 0x1F) * 2; if (b > 0) b++;
+            uint32_t r = ((c >> 0) & 0x1F) * 2;
+            if (r > 0) r++;
+            uint32_t g = ((c >> 5) & 0x1F) * 2;
+            if (g > 0) g++;
+            uint32_t b = ((c >> 10) & 0x1F) * 2;
+            if (b > 0) b++;
             rgb5To6[c] = (b << 12) | (g << 6) | r;
         }
         for (uint32_t a = 0; a < 32; a++) {
-            uint32_t a6 = a * 2; if (a6 > 0) a6++;
+            uint32_t a6 = a * 2;
+            if (a6 > 0) a6++;
             alpha5To6[a] = a6 << 18;
         }
         for (uint32_t a = 0; a < 64; a++)
             for (uint32_t b = 0; b < 64; b++)
                 mod6[(a << 6) | b] = (uint8_t)(((a + 1) * (b + 1) - 1) >> 6);
-        udiv[0] = { 0, 2, 0 };
+        udiv[0] = {0, 2, 0};
         for (uint32_t d = 1; d <= 1024; d++) {
             if ((d & (d - 1)) == 0) {
                 uint8_t sh = 0;
-                for (uint32_t t = d; t > 1; t >>= 1) sh++;
-                udiv[d] = { 0, 2, sh };
+                for (uint32_t t = d; t > 1; t >>= 1)
+                    sh++;
+                udiv[d] = {0, 2, sh};
             } else {
                 uint64_t nc = ((uint64_t)(0xFFFFFFFFu / d) * d) - 1u;
                 for (uint32_t p = 32; p < 64; p++) {
@@ -294,9 +322,9 @@ struct Gpu3DRenderLuts {
                     if (twoP > nc * (d - 1u - rem)) {
                         uint64_t m = (twoP + d - 1u - rem) / d;
                         if (m < (1ULL << 32))
-                            udiv[d] = { (uint32_t)m, 0, (uint8_t)(p - 32) };
+                            udiv[d] = {(uint32_t)m, 0, (uint8_t)(p - 32)};
                         else
-                            udiv[d] = { (uint32_t)m, 1, (uint8_t)(p - 32) };
+                            udiv[d] = {(uint32_t)m, 1, (uint8_t)(p - 32)};
                         break;
                     }
                 }
@@ -306,7 +334,8 @@ struct Gpu3DRenderLuts {
 };
 static const Gpu3DRenderLuts s_3dLuts;
 
-static inline uint32_t udivSpan(uint32_t n, uint32_t d) {
+static inline uint32_t udivSpan(uint32_t n, uint32_t d)
+{
     if (__builtin_expect(d <= 1024, 1)) {
         const auto &e = s_3dLuts.udiv[d];
         if (e.add == 2) return n >> e.shift;
@@ -322,11 +351,13 @@ static inline uint32_t udivSpan(uint32_t n, uint32_t d) {
 
 } // namespace
 
-uint32_t Gpu3DRenderer::rgba5ToRgba6(uint32_t color) {
+uint32_t Gpu3DRenderer::rgba5ToRgba6(uint32_t color)
+{
     return s_3dLuts.alpha5To6[(color >> 15) & 0x1Fu] | s_3dLuts.rgb5To6[color & 0x7FFFu];
 }
 
-uint32_t *Gpu3DRenderer::getLine(int line) {
+uint32_t *Gpu3DRenderer::getLine(int line)
+{
     if (hwFrame && activeThreads == 0 && !resShift) {
         ensureCpuUnpacked();
         ensureFb0(Settings::highRes3D != 0);
@@ -340,14 +371,15 @@ uint32_t *Gpu3DRenderer::getLine(int line) {
     return getLine1(line);
 }
 
-uint32_t *Gpu3DRenderer::getLine1(int line) {
+uint32_t *Gpu3DRenderer::getLine1(int line)
+{
     PPCIrqState st = PPCIrqLockByMsr();
     int currentReady = ready[line];
     PPCIrqUnlockByMsr(st);
 
     if (currentReady < 3 && line + activeThreads * 2 < (192 << resShift)) {
         int next = line + activeThreads * 2;
-        
+
         st = PPCIrqLockByMsr();
         int oldVal = ready[next];
         ready[next] = 1;
@@ -394,7 +426,8 @@ uint32_t *Gpu3DRenderer::getLine1(int line) {
     return &framebuffer[0][line * 256 * 2];
 }
 
-void Gpu3DRenderer::drawScanline(int line) {
+void Gpu3DRenderer::drawScanline(int line)
+{
     V180_PROFILE_SCOPE(2);
     V180_PROFILE_INC(14);
     // v1.108: with hardware rendering the whole frame is drawn when its first line is due.
@@ -413,7 +446,8 @@ void Gpu3DRenderer::drawScanline(int line) {
                 if (p.size >= 3) {
                     const Vertex *v = &core->gpu3D.verticesOut[p.vertices];
                     bool sameY = true;
-                    for (int j = 1; j < p.size; ++j) sameY &= v[j].y == v[0].y;
+                    for (int j = 1; j < p.size; ++j)
+                        sameY &= v[j].y == v[0].y;
                     horizontal |= sameY;
                 }
             }
@@ -461,8 +495,8 @@ void Gpu3DRenderer::drawScanline(int line) {
     // If 3D is first enabled mid-frame (line > 0) before line 0 has run with
     // GX hardware 3D enabled, avoid allocating the software 3D buffers
     // (~2.16 MiB at 1x, ~4.31 MiB at highRes3D) for uninitialized pre-frame scanlines.
-    if (line > 0 && depthBuffer[0] == nullptr &&
-        Settings::gx3D && !Settings::highRes3D && activeThreads == 0 && !Settings::threaded3D) {
+    if (line > 0 && depthBuffer[0] == nullptr && Settings::gx3D && !Settings::highRes3D && activeThreads == 0 &&
+        !Settings::threaded3D) {
         return;
     }
     if (line == 0) {
@@ -485,29 +519,35 @@ void Gpu3DRenderer::drawScanline(int line) {
             }
 
             if (polygonTop[i] == polygonBot[i]) polygonBot[i]++;
-            // v1.72: cache texture/palette base pointers for fast per-pixel fetch (safe for dynamic scenes — recomputed each frame)
+            // v1.72: cache texture/palette base pointers for fast per-pixel fetch (safe for dynamic scenes — recomputed
+            // each frame)
             _Polygon *poly = &core->gpu3D.polygonsOut[i];
             if (poly->textureFmt != 0) {
                 uint8_t *texSlot = core->memory.tex3D[poly->textureAddr >> 17];
                 uint32_t texOff = poly->textureAddr & 0x1FFFF;
                 cachedTexSlot0[i] = texSlot ? texSlot + texOff : nullptr;
-                uint32_t endAddr = poly->textureAddr + poly->sizeS * poly->sizeT * (poly->textureFmt==7?2:1);
+                uint32_t endAddr = poly->textureAddr + poly->sizeS * poly->sizeT * (poly->textureFmt == 7 ? 2 : 1);
                 uint32_t endSlot = endAddr >> 17;
-                if (endSlot != (poly->textureAddr>>17) && endSlot < 4)
+                if (endSlot != (poly->textureAddr >> 17) && endSlot < 4)
                     cachedTexSlot1[i] = core->memory.tex3D[endSlot];
                 else
                     cachedTexSlot1[i] = nullptr;
-                uint8_t *palSlot = (poly->paletteAddr < (6<<14)) ? core->memory.pal3D[poly->paletteAddr >> 14] : nullptr;
+                uint8_t *palSlot =
+                    (poly->paletteAddr < (6 << 14)) ? core->memory.pal3D[poly->paletteAddr >> 14] : nullptr;
                 cachedPalSlot[i] = palSlot ? palSlot + (poly->paletteAddr & 0x3FFF) : nullptr;
-                cachedUseFastTex[i] = (cachedTexSlot0[i] && (endSlot == (poly->textureAddr>>17) || !cachedTexSlot1[i]) && cachedPalSlot[i]);
-                if (poly->textureFmt==5) {
-                    uint32_t palTexAddr = 0x20000 + (poly->textureAddr % 0x20000)/2 + ((poly->textureAddr/0x20000==2)?0x10000:0);
-                    uint8_t *p = core->memory.tex3D[palTexAddr>>17];
+                cachedUseFastTex[i] =
+                    (cachedTexSlot0[i] && (endSlot == (poly->textureAddr >> 17) || !cachedTexSlot1[i]) &&
+                     cachedPalSlot[i]);
+                if (poly->textureFmt == 5) {
+                    uint32_t palTexAddr = 0x20000 + (poly->textureAddr % 0x20000) / 2 +
+                                          ((poly->textureAddr / 0x20000 == 2) ? 0x10000 : 0);
+                    uint8_t *p = core->memory.tex3D[palTexAddr >> 17];
                     cachedTexPalBase[i] = p ? p + (palTexAddr & 0x1FFFF) : nullptr;
-                } else cachedTexPalBase[i]=nullptr;
+                } else
+                    cachedTexPalBase[i] = nullptr;
             } else {
-                cachedTexSlot0[i]=cachedTexSlot1[i]=cachedPalSlot[i]=cachedTexPalBase[i]=nullptr;
-                cachedUseFastTex[i]=false;
+                cachedTexSlot0[i] = cachedTexSlot1[i] = cachedPalSlot[i] = cachedTexPalBase[i] = nullptr;
+                cachedUseFastTex[i] = false;
             }
         }
 
@@ -517,12 +557,10 @@ void Gpu3DRenderer::drawScanline(int line) {
         if (edgeMark) {
             for (int i = 0; i < polyCount; i++) {
                 _Polygon *polygon = &core->gpu3D.polygonsOut[i];
-                if (polygon->size != 3 || polygon->alpha != 63 || polygonSharesSameIdOpaqueEdge[i])
-                    continue;
+                if (polygon->size != 3 || polygon->alpha != 63 || polygonSharesSameIdOpaqueEdge[i]) continue;
                 for (int otherIndex = i + 1; otherIndex < polyCount; otherIndex++) {
                     _Polygon *other = &core->gpu3D.polygonsOut[otherIndex];
-                    if (other->size < 3 || other->alpha != 63 || other->id != polygon->id)
-                        continue;
+                    if (other->size < 3 || other->alpha != 63 || other->id != polygon->id) continue;
                     bool shared = false;
                     for (int a = 0; a < polygon->size && !shared; a++) {
                         Vertex *a0 = &core->gpu3D.verticesOut[polygon->vertices + a];
@@ -539,8 +577,7 @@ void Gpu3DRenderer::drawScanline(int line) {
                     }
                     if (shared) {
                         polygonSharesSameIdOpaqueEdge[i] = true;
-                        if (other->size == 3)
-                            polygonSharesSameIdOpaqueEdge[otherIndex] = true;
+                        if (other->size == 3) polygonSharesSameIdOpaqueEdge[otherIndex] = true;
                     }
                 }
             }
@@ -551,14 +588,23 @@ void Gpu3DRenderer::drawScanline(int line) {
         // v1.73: build per-scanline active polygon lists (single pass, O(poly*height) once vs per-line scan)
         {
             int h = 192 << resShift;
-            for (int y=0;y<h;y++) { linePolyCount[y]=0; linePolyOverflow[y]=false; }
-            for (int i=0;i<polyCount;i++) {
-                int top = polygonTop[i]; if (top<0) top=0; if (top>=h) continue;
-                int bot = polygonBot[i]; if (bot>h) bot=h; if (bot<0) continue;
-                for (int y=top; y<bot; y++) {
+            for (int y = 0; y < h; y++) {
+                linePolyCount[y] = 0;
+                linePolyOverflow[y] = false;
+            }
+            for (int i = 0; i < polyCount; i++) {
+                int top = polygonTop[i];
+                if (top < 0) top = 0;
+                if (top >= h) continue;
+                int bot = polygonBot[i];
+                if (bot > h) bot = h;
+                if (bot < 0) continue;
+                for (int y = top; y < bot; y++) {
                     int c = linePolyCount[y];
-                    if (c < 256) linePolyIndices[y][c] = i;
-                    else linePolyOverflow[y]=true;
+                    if (c < 256)
+                        linePolyIndices[y][c] = i;
+                    else
+                        linePolyOverflow[y] = true;
                     linePolyCount[y]++;
                 }
             }
@@ -585,9 +631,9 @@ void Gpu3DRenderer::drawScanline(int line) {
 
             // Launch Tuxedo workers
             for (uint8_t i = 0; i < activeThreads; i++) {
-                threadStacks[i] = (uint8_t*)malloc(32768);
+                threadStacks[i] = (uint8_t *)malloc(32768);
                 if (!threadStacks[i]) Noods_FatalOom("gpu3d_threadStack", 32768);
-                RendererThreadArg* args = (RendererThreadArg*)malloc(sizeof(RendererThreadArg));
+                RendererThreadArg *args = (RendererThreadArg *)malloc(sizeof(RendererThreadArg));
                 if (!args) Noods_FatalOom("gpu3d_threadArg", sizeof(RendererThreadArg));
                 args->renderer = this;
                 args->threadId = i;
@@ -604,8 +650,7 @@ void Gpu3DRenderer::drawScanline(int line) {
                 if (i > 0) finishScanline(i - 1);
                 if (i == 383) finishScanline(383);
             }
-        }
-        else {
+        } else {
             drawScanline1(line);
             if (line > 0) finishScanline(line - 1);
             if (line == 191) finishScanline(191);
@@ -614,14 +659,14 @@ void Gpu3DRenderer::drawScanline(int line) {
 }
 
 #if NOODS_V160_GX_DELTA
-void Gpu3DRenderer::applyGxDelta() {
+void Gpu3DRenderer::applyGxDelta()
+{
     const int polyCount = core->gpu3D.polygonCountOut;
     if (polyCount <= 0) {
         ++g_gxDeltaStats[3];
         return;
     }
-    if ((uint32_t)polyCount > g_gxDeltaStats[9])
-        g_gxDeltaStats[9] = (uint32_t)polyCount;
+    if ((uint32_t)polyCount > g_gxDeltaStats[9]) g_gxDeltaStats[9] = (uint32_t)polyCount;
     // Keep GX primary when a title submits more geometry than a bounded
     // correction can cover. A whole-frame CPU reference pass would violate
     // the release's no-software-fallback rule and harm real-ROM speed.
@@ -640,9 +685,8 @@ void Gpu3DRenderer::applyGxDelta() {
     int criticalPolys = 0, yMin = 192, yMax = 0;
     for (int i = 0; i < polyCount && i < 2048; ++i) {
         const _Polygon &p = core->gpu3D.polygonsOut[i];
-        bool polyCritical = p.alpha == 0 || p.mode >= 2 || p.crossed ||
-            (p.fog && (disp3DCnt & BIT(7))) ||
-            (p.alpha < 0x3F && (p.textureFmt == 1 || p.textureFmt == 6));
+        bool polyCritical = p.alpha == 0 || p.mode >= 2 || p.crossed || (p.fog && (disp3DCnt & BIT(7))) ||
+                            (p.alpha < 0x3F && (p.textureFmt == 1 || p.textureFmt == 6));
         if (p.size >= 3) {
             const Vertex *v = &core->gpu3D.verticesOut[p.vertices];
             bool sameY = true;
@@ -664,8 +708,7 @@ void Gpu3DRenderer::applyGxDelta() {
             }
         }
     }
-    if ((uint32_t)criticalPolys > g_gxDeltaStats[10])
-        g_gxDeltaStats[10] = (uint32_t)criticalPolys;
+    if ((uint32_t)criticalPolys > g_gxDeltaStats[10]) g_gxDeltaStats[10] = (uint32_t)criticalPolys;
     if (!critical || yMax < yMin) {
         ++g_gxDeltaStats[3];
         return;
@@ -678,14 +721,11 @@ void Gpu3DRenderer::applyGxDelta() {
     const int y0 = (yMin > 1) ? yMin - 1 : 0;
     const int y1 = (yMax < 190) ? yMax + 2 : 192; // exclusive
     const int deltaRows = y1 - y0;
-    if ((uint32_t)deltaRows > g_gxDeltaStats[11])
-        g_gxDeltaStats[11] = (uint32_t)deltaRows;
+    if ((uint32_t)deltaRows > g_gxDeltaStats[11]) g_gxDeltaStats[11] = (uint32_t)deltaRows;
     // Only a genuinely bounded overlay is worth the reference pass. Games
     // that enable a global effect across the whole screen keep the GX output
     // instead of paying for a full-frame software reconstruction.
-    if (criticalPolys > NOODS_GX_DELTA_MAX_CRITICAL ||
-        deltaRows > NOODS_GX_DELTA_MAX_ROWS ||
-        (y0 == 0 && y1 == 192)) {
+    if (criticalPolys > NOODS_GX_DELTA_MAX_CRITICAL || deltaRows > NOODS_GX_DELTA_MAX_ROWS || (y0 == 0 && y1 == 192)) {
         ++g_gxDeltaStats[3];
         ++g_gxDeltaStats[8];
         return;
@@ -709,14 +749,15 @@ void Gpu3DRenderer::applyGxDelta() {
     // Key the correction by the immutable polygon list, raster state and the
     // GX pixels in the affected rectangle. Identical frames reuse the sparse
     // overlay and do no CPU rasterization at all.
-    uint32_t state[8] = {
-        (uint32_t)polyCount, (uint32_t)core->gpu3D.vertexCountOut,
-        (uint32_t)disp3DCnt, clearColor,
-        (uint32_t)clearDepth | ((uint32_t)fogOffset << 16), fogColor,
-        (uint32_t)y0 | ((uint32_t)y1 << 16),
-        (uint32_t)(savedGx3D & 0xFF) | ((uint32_t)(savedThreaded3D & 0xFF) << 8) |
-        ((uint32_t)(savedHighRes3D & 0xFF) << 16) | ((uint32_t)savedResShift << 24)
-    };
+    uint32_t state[8] = {(uint32_t)polyCount,
+                         (uint32_t)core->gpu3D.vertexCountOut,
+                         (uint32_t)disp3DCnt,
+                         clearColor,
+                         (uint32_t)clearDepth | ((uint32_t)fogOffset << 16),
+                         fogColor,
+                         (uint32_t)y0 | ((uint32_t)y1 << 16),
+                         (uint32_t)(savedGx3D & 0xFF) | ((uint32_t)(savedThreaded3D & 0xFF) << 8) |
+                             ((uint32_t)(savedHighRes3D & 0xFF) << 16) | ((uint32_t)savedResShift << 24)};
     uint32_t key = gxDeltaHashWords(0x811C9DC5u, state, 8);
     key = gxDeltaHashWords(key, edgeColor, sizeof(edgeColor) / 4);
     key = gxDeltaHashWords(key, fogTable, sizeof(fogTable) / 4);
@@ -725,8 +766,7 @@ void Gpu3DRenderer::applyGxDelta() {
         const _Polygon &p = core->gpu3D.polygonsOut[i];
         key = gxDeltaHashWords(key, &p, sizeof(_Polygon) / 4);
         if (p.size)
-            key = gxDeltaHashWords(key, &core->gpu3D.verticesOut[p.vertices],
-                (size_t)p.size * (sizeof(Vertex) / 4));
+            key = gxDeltaHashWords(key, &core->gpu3D.verticesOut[p.vertices], (size_t)p.size * (sizeof(Vertex) / 4));
     }
     for (int y = y0; y < y1; ++y)
         key = gxDeltaHashWords(key, &s_gxDeltaBackup[y * 512], 256);
@@ -800,14 +840,16 @@ void Gpu3DRenderer::applyGxDelta() {
 }
 #endif
 
-sptr Gpu3DRenderer::drawThreadedEntryPoint(void* arg) {
-    RendererThreadArg* actualArgs = (RendererThreadArg*)arg;
+sptr Gpu3DRenderer::drawThreadedEntryPoint(void *arg)
+{
+    RendererThreadArg *actualArgs = (RendererThreadArg *)arg;
     actualArgs->renderer->drawThreaded(actualArgs->threadId);
     free(actualArgs); // Garbage-collect argument payload
     return 0;
 }
 
-void Gpu3DRenderer::drawThreaded(int thread) {
+void Gpu3DRenderer::drawThreaded(int thread)
+{
     int i, end = 192 << resShift;
     for (i = thread; i < end; i += activeThreads) {
         PPCIrqState st = PPCIrqLockByMsr();
@@ -836,7 +878,7 @@ void Gpu3DRenderer::drawThreaded(int thread) {
         // Synchronize on surrounding scanline progress
         st = PPCIrqLockByMsr();
         bool isPrevLeftReady = (prev > 0) ? (ready[prev - 1] < 2) : false;
-        bool isPrevReady     = (ready[prev] < 2);
+        bool isPrevReady = (ready[prev] < 2);
         bool isPrevRightReady = (ready[prev + 1] < 2);
         PPCIrqUnlockByMsr(st);
 
@@ -844,7 +886,7 @@ void Gpu3DRenderer::drawThreaded(int thread) {
             KThreadYield();
             st = PPCIrqLockByMsr();
             isPrevLeftReady = (prev > 0) ? (ready[prev - 1] < 2) : false;
-            isPrevReady     = (ready[prev] < 2);
+            isPrevReady = (ready[prev] < 2);
             isPrevRightReady = (ready[prev + 1] < 2);
             PPCIrqUnlockByMsr(st);
         }
@@ -858,16 +900,16 @@ void Gpu3DRenderer::drawThreaded(int thread) {
     int prev = i - activeThreads;
 
     PPCIrqState st = PPCIrqLockByMsr();
-    bool isPrevLeftReady  = (ready[prev - 1] < 2);
-    bool isPrevReady      = (ready[prev] < 2);
+    bool isPrevLeftReady = (ready[prev - 1] < 2);
+    bool isPrevReady = (ready[prev] < 2);
     bool isPrevRightReady = (prev < 191) ? (ready[prev + 1] < 2) : false;
     PPCIrqUnlockByMsr(st);
 
     while (isPrevLeftReady || isPrevReady || isPrevRightReady) {
         KThreadYield();
         st = PPCIrqLockByMsr();
-        isPrevLeftReady  = (ready[prev - 1] < 2);
-        isPrevReady      = (ready[prev] < 2);
+        isPrevLeftReady = (ready[prev - 1] < 2);
+        isPrevReady = (ready[prev] < 2);
         isPrevRightReady = (prev < 191) ? (ready[prev + 1] < 2) : false;
         PPCIrqUnlockByMsr(st);
     }
@@ -878,13 +920,15 @@ void Gpu3DRenderer::drawThreaded(int thread) {
     PPCIrqUnlockByMsr(st);
 }
 
-void Gpu3DRenderer::drawScanline1(int line) {
+void Gpu3DRenderer::drawScanline1(int line)
+{
     ensureSwBuffers(resShift);
     V180_PROFILE_SCOPE(3);
     uint32_t color = BIT(26) | rgba5ToRgba6(((clearColor & 0x001F0000) >> 1) | (clearColor & 0x00007FFF));
     int32_t depth = (clearDepth == 0x7FFF) ? 0xFFFFFF : (clearDepth << 9);
-    uint32_t attrib = ((clearColor & BIT(15)) >> 2) | ((clearColor & 0x3F000000) >> 18) | ((clearColor & 0x3F000000) >> 24) |
-        (0x3F << 15) | (((clearColor & 0x001F0000) && ((clearColor & 0x001F0000) >> 16) < 31) << 12);
+    uint32_t attrib = ((clearColor & BIT(15)) >> 2) | ((clearColor & 0x3F000000) >> 18) |
+                      ((clearColor & 0x3F000000) >> 24) | (0x3F << 15) |
+                      (((clearColor & 0x001F0000) && ((clearColor & 0x001F0000) >> 16) < 31) << 12);
 
     int start = line * 256 * 2, end = start + (256 << resShift);
     const uint64_t clearStart = V180_PROFILE_TICK();
@@ -902,7 +946,7 @@ void Gpu3DRenderer::drawScanline1(int line) {
     // v1.73: use prebuilt per-line lists (built once at line 0)
     int cnt = linePolyCount[line];
     if (!linePolyOverflow[line]) {
-        for (int k=0;k<cnt;k++) {
+        for (int k = 0; k < cnt; k++) {
             int i = linePolyIndices[line][k];
             _Polygon *polygon = &core->gpu3D.polygonsOut[i];
             if (polygon->alpha < 0x3F || polygon->textureFmt == 1 || polygon->textureFmt == 6)
@@ -925,7 +969,8 @@ void Gpu3DRenderer::drawScanline1(int line) {
         drawPolygon(line, translucent[i]);
 }
 
-void Gpu3DRenderer::finishScanline(int line) {
+void Gpu3DRenderer::finishScanline(int line)
+{
     V180_PROFILE_SCOPE(4);
     if (disp3DCnt & BIT(5)) {
         int offset = line * 256 * 2;
@@ -937,20 +982,25 @@ void Gpu3DRenderer::finishScanline(int line) {
                 uint32_t id[4] = {
                     (((i & w) > 0) ? attribBuffer[0][i - 1] : (clearColor >> 24)) & 0x3F, // Left
                     (((i & w) < w) ? attribBuffer[0][i + 1] : (clearColor >> 24)) & 0x3F, // Right
-                    ((line > 0) ? attribBuffer[0][i - 512] : (clearColor >> 24)) & 0x3F, // Up
-                    ((line < h) ? attribBuffer[0][i + 512] : (clearColor >> 24)) & 0x3F // Down
+                    ((line > 0) ? attribBuffer[0][i - 512] : (clearColor >> 24)) & 0x3F,  // Up
+                    ((line < h) ? attribBuffer[0][i + 512] : (clearColor >> 24)) & 0x3F   // Down
                 };
 
                 int32_t depth[4] = {
-                    (((i & w) > 0) ? depthBuffer[0][i - 1] : ((clearDepth == 0x7FFF) ? 0xFFFFFF : (clearDepth << 9))), // Left
-                    (((i & w) < w) ? depthBuffer[0][i + 1] : ((clearDepth == 0x7FFF) ? 0xFFFFFF : (clearDepth << 9))), // Right
-                    ((line > 0) ? depthBuffer[0][i - 512] : ((clearDepth == 0x7FFF) ? 0xFFFFFF : (clearDepth << 9))), // Up
-                    ((line < h) ? depthBuffer[0][i + 512] : ((clearDepth == 0x7FFF) ? 0xFFFFFF : (clearDepth << 9))) // Down
+                    (((i & w) > 0) ? depthBuffer[0][i - 1]
+                                   : ((clearDepth == 0x7FFF) ? 0xFFFFFF : (clearDepth << 9))), // Left
+                    (((i & w) < w) ? depthBuffer[0][i + 1]
+                                   : ((clearDepth == 0x7FFF) ? 0xFFFFFF : (clearDepth << 9))), // Right
+                    ((line > 0) ? depthBuffer[0][i - 512]
+                                : ((clearDepth == 0x7FFF) ? 0xFFFFFF : (clearDepth << 9))), // Up
+                    ((line < h) ? depthBuffer[0][i + 512]
+                                : ((clearDepth == 0x7FFF) ? 0xFFFFFF : (clearDepth << 9))) // Down
                 };
 
                 for (int j = 0; j < 4; j++) {
                     if ((attribBuffer[0][i] & 0x3F) != id[j] && depthBuffer[0][i] < depth[j]) {
-                        framebuffer[0][i] = BIT(26) | rgba5ToRgba6((0x1F << 15) | edgeColor[(attribBuffer[0][i] & 0x3F) >> 3]);
+                        framebuffer[0][i] =
+                            BIT(26) | rgba5ToRgba6((0x1F << 15) | edgeColor[(attribBuffer[0][i] & 0x3F) >> 3]);
                         attribBuffer[0][i] = (attribBuffer[0][i] & ~(0x3F << 15)) | (0x20 << 15);
                         break;
                     }
@@ -978,17 +1028,15 @@ void Gpu3DRenderer::finishScanline(int line) {
                     uint8_t originalDensity;
                     if (n >= 31) {
                         originalDensity = fogTable[31];
-                    }
-                    else if (n < 0 || fogStep == 0) {
+                    } else if (n < 0 || fogStep == 0) {
                         originalDensity = fogTable[0];
-                    }
-                    else {
+                    } else {
                         int m = offset % fogStep;
-                        originalDensity = ((m >= 0) ? ((fogTable[n + 1] * m + fogTable[n] * (fogStep - m)) / fogStep) : fogTable[0]);
+                        originalDensity =
+                            ((m >= 0) ? ((fogTable[n + 1] * m + fogTable[n] * (fogStep - m)) / fogStep) : fogTable[0]);
                     }
 
-                    if (originalDensity == 127)
-                        originalDensity++;
+                    if (originalDensity == 127) originalDensity++;
 
                     ++g_fogVerify[0];
                     if (density != originalDensity) ++g_fogVerify[1];
@@ -997,18 +1045,26 @@ void Gpu3DRenderer::finishScanline(int line) {
 #if NOODS_FOG_BLEND_VERIFY
                     const uint32_t before = framebuffer[layer][i];
 #endif
-                    framebuffer[layer][i] = noodsFogBlendFast(framebuffer[layer][i], fog, density, (disp3DCnt & BIT(6)) != 0);
+                    framebuffer[layer][i] =
+                        noodsFogBlendFast(framebuffer[layer][i], fog, density, (disp3DCnt & BIT(6)) != 0);
 #if NOODS_FOG_BLEND_VERIFY
                     const uint32_t computed = framebuffer[layer][i];
                     framebuffer[layer][i] = before;
-                    uint8_t a = (((fog >> 18) & 0x3F) * density + ((framebuffer[layer][i] >> 18) & 0x3F) * (128 - density)) / 128;
+                    uint8_t a =
+                        (((fog >> 18) & 0x3F) * density + ((framebuffer[layer][i] >> 18) & 0x3F) * (128 - density)) /
+                        128;
                     if (disp3DCnt & BIT(6)) {
                         framebuffer[layer][i] = (framebuffer[layer][i] & ~(0x3F << 18)) | (a << 18);
-                    }
-                    else {
-                        uint8_t r = (((fog >> 0) & 0x3F) * density + ((framebuffer[layer][i] >> 0) & 0x3F) * (128 - density)) / 128;
-                        uint8_t g = (((fog >> 6) & 0x3F) * density + ((framebuffer[layer][i] >> 6) & 0x3F) * (128 - density)) / 128;
-                        uint8_t b = (((fog >> 12) & 0x3F) * density + ((framebuffer[layer][i] >> 12) & 0x3F) * (128 - density)) / 128;
+                    } else {
+                        uint8_t r =
+                            (((fog >> 0) & 0x3F) * density + ((framebuffer[layer][i] >> 0) & 0x3F) * (128 - density)) /
+                            128;
+                        uint8_t g =
+                            (((fog >> 6) & 0x3F) * density + ((framebuffer[layer][i] >> 6) & 0x3F) * (128 - density)) /
+                            128;
+                        uint8_t b = (((fog >> 12) & 0x3F) * density +
+                                     ((framebuffer[layer][i] >> 12) & 0x3F) * (128 - density)) /
+                                    128;
                         framebuffer[layer][i] = BIT(26) | (a << 18) | (b << 12) | (g << 6) | r;
                     }
                     ++g_fogBlendVerify[0];
@@ -1027,7 +1083,8 @@ void Gpu3DRenderer::finishScanline(int line) {
         for (int i = start; i < end; i++) {
             if (((attribBuffer[0][i] >> 15) & 0x3F) < 0x3F) {
                 if ((framebuffer[1][i] >> 18) & 0x3F)
-                    framebuffer[0][i] = BIT(26) | interpolateColor(framebuffer[1][i], framebuffer[0][i], 0, ((attribBuffer[0][i] >> 15) & 0x3F), 0x3F);
+                    framebuffer[0][i] = BIT(26) | interpolateColor(framebuffer[1][i], framebuffer[0][i], 0,
+                                                                   ((attribBuffer[0][i] >> 15) & 0x3F), 0x3F);
                 else
                     framebuffer[0][i] = (framebuffer[0][i] & ~0xFC0000) | ((attribBuffer[0][i] & 0x1F8000) << 3);
             }
@@ -1035,17 +1092,20 @@ void Gpu3DRenderer::finishScanline(int line) {
     }
 }
 
-uint8_t *Gpu3DRenderer::getTexture(uint32_t address) {
+uint8_t *Gpu3DRenderer::getTexture(uint32_t address)
+{
     uint8_t *slot = core->memory.tex3D[address >> 17];
     return slot ? &slot[address & 0x1FFFF] : nullptr;
 }
 
-uint8_t *Gpu3DRenderer::getPalette(uint32_t address) {
+uint8_t *Gpu3DRenderer::getPalette(uint32_t address)
+{
     uint8_t *slot = core->memory.pal3D[address >> 14];
     return slot ? &slot[address & 0x3FFF] : nullptr;
 }
 
-FORCE_INLINE uint32_t Gpu3DRenderer::interpolateLinear(uint32_t v1, uint32_t v2, uint32_t x1, uint32_t x, uint32_t x2) {
+FORCE_INLINE uint32_t Gpu3DRenderer::interpolateLinear(uint32_t v1, uint32_t v2, uint32_t x1, uint32_t x, uint32_t x2)
+{
     if (__builtin_expect(x <= x1, 0)) return v1;
     if (__builtin_expect(x >= x2, 0)) return v2;
     // No v1 == v2 special case: the v1 <= v2 path below returns v1 exactly.
@@ -1054,7 +1114,8 @@ FORCE_INLINE uint32_t Gpu3DRenderer::interpolateLinear(uint32_t v1, uint32_t v2,
     else
         return v2 + udivSpan((v1 - v2) * (x2 - x), x2 - x1);
 }
-FORCE_INLINE uint32_t Gpu3DRenderer::interpolateLinRev(uint32_t v1, uint32_t v2, uint32_t x1, uint32_t x, uint32_t x2) {
+FORCE_INLINE uint32_t Gpu3DRenderer::interpolateLinRev(uint32_t v1, uint32_t v2, uint32_t x1, uint32_t x, uint32_t x2)
+{
     if (__builtin_expect(x <= x1, 0)) return v1;
     if (__builtin_expect(x >= x2, 0)) return v2;
     if (v1 <= v2)
@@ -1062,41 +1123,43 @@ FORCE_INLINE uint32_t Gpu3DRenderer::interpolateLinRev(uint32_t v1, uint32_t v2,
     else
         return v1 - udivSpan((v1 - v2) * (x - x1), x2 - x1);
 }
-FORCE_INLINE uint32_t Gpu3DRenderer::interpolateFactor(uint32_t factor, uint32_t shift, uint32_t v1, uint32_t v2) {
+FORCE_INLINE uint32_t Gpu3DRenderer::interpolateFactor(uint32_t factor, uint32_t shift, uint32_t v1, uint32_t v2)
+{
     // No v1 == v2 special case: a zero delta already yields exactly v1 below.
     if (v1 <= v2)
         return v1 + (((v2 - v1) * factor) >> shift);
     else
         return v2 + (((v1 - v2) * ((1 << shift) - factor)) >> shift);
 }
-FORCE_INLINE uint32_t Gpu3DRenderer::interpolateColor(uint32_t c1, uint32_t c2, uint32_t x1, uint32_t x, uint32_t x2) {
+FORCE_INLINE uint32_t Gpu3DRenderer::interpolateColor(uint32_t c1, uint32_t c2, uint32_t x1, uint32_t x, uint32_t x2)
+{
     // v1.72: fast path when colors equal on that channel
-    uint32_t r1=(c1>>0)&0x3F, r2=(c2>>0)&0x3F;
-    uint32_t g1=(c1>>6)&0x3F, g2=(c2>>6)&0x3F;
-    uint32_t b1=(c1>>12)&0x3F,b2=(c2>>12)&0x3F;
-    uint32_t r = (r1==r2)?r1:interpolateLinear(r1,r2,x1,x,x2);
-    uint32_t g = (g1==g2)?g1:interpolateLinear(g1,g2,x1,x,x2);
-    uint32_t b = (b1==b2)?b1:interpolateLinear(b1,b2,x1,x,x2);
+    uint32_t r1 = (c1 >> 0) & 0x3F, r2 = (c2 >> 0) & 0x3F;
+    uint32_t g1 = (c1 >> 6) & 0x3F, g2 = (c2 >> 6) & 0x3F;
+    uint32_t b1 = (c1 >> 12) & 0x3F, b2 = (c2 >> 12) & 0x3F;
+    uint32_t r = (r1 == r2) ? r1 : interpolateLinear(r1, r2, x1, x, x2);
+    uint32_t g = (g1 == g2) ? g1 : interpolateLinear(g1, g2, x1, x, x2);
+    uint32_t b = (b1 == b2) ? b1 : interpolateLinear(b1, b2, x1, x, x2);
     uint32_t a = (((c1 >> 18) & 0x3F) > ((c2 >> 18) & 0x3F)) ? ((c1 >> 18) & 0x3F) : ((c2 >> 18) & 0x3F);
     return (a << 18) | (b << 12) | (g << 6) | r;
 }
 
-uint32_t Gpu3DRenderer::readTexture(_Polygon *polygon, int s, int t) {
+uint32_t Gpu3DRenderer::readTexture(_Polygon *polygon, int s, int t)
+{
     return readTextureCached(-1, polygon, s, t);
 }
-uint32_t Gpu3DRenderer::readTextureCached(int polyIdx, _Polygon *polygon, int s, int t) {
+uint32_t Gpu3DRenderer::readTextureCached(int polyIdx, _Polygon *polygon, int s, int t)
+{
     // v1.72: branchless clamp/wrap using bit ops where possible
     if (polygon->repeatS) {
-        if (polygon->flipS && (s & polygon->sizeS))
-            s = -1 - s;
+        if (polygon->flipS && (s & polygon->sizeS)) s = -1 - s;
         s &= polygon->sizeS - 1;
     } else {
         // branchless clamp: s = max(0, min(s, sizeS-1))
         s = s < 0 ? 0 : (s >= polygon->sizeS ? polygon->sizeS - 1 : s);
     }
     if (polygon->repeatT) {
-        if (polygon->flipT && (t & polygon->sizeT))
-            t = -1 - t;
+        if (polygon->flipT && (t & polygon->sizeT)) t = -1 - t;
         t &= polygon->sizeT - 1;
     } else {
         t = t < 0 ? 0 : (t >= polygon->sizeT ? polygon->sizeT - 1 : t);
@@ -1105,7 +1168,7 @@ uint32_t Gpu3DRenderer::readTextureCached(int polyIdx, _Polygon *polygon, int s,
     switch (polygon->textureFmt) {
     case 1: {
         uint8_t index;
-        if (polyIdx >=0 && cachedUseFastTex[polyIdx]) {
+        if (polyIdx >= 0 && cachedUseFastTex[polyIdx]) {
             index = cachedTexSlot0[polyIdx][t * polygon->sizeS + s];
         } else {
             uint32_t address = polygon->textureAddr + (t * polygon->sizeS + s);
@@ -1113,7 +1176,8 @@ uint32_t Gpu3DRenderer::readTextureCached(int polyIdx, _Polygon *polygon, int s,
             if (!data) return 0;
             index = *data;
         }
-        uint8_t *palette = (polyIdx>=0 && cachedPalSlot[polyIdx]) ? cachedPalSlot[polyIdx] : getPalette(polygon->paletteAddr);
+        uint8_t *palette =
+            (polyIdx >= 0 && cachedPalSlot[polyIdx]) ? cachedPalSlot[polyIdx] : getPalette(polygon->paletteAddr);
         if (!palette) return 0;
         uint16_t color = U8TO16(palette, (index & 0x1F) * 2) & ~BIT(15);
         uint8_t alpha = (index >> 5) * 4 + (index >> 5) / 2;
@@ -1122,7 +1186,7 @@ uint32_t Gpu3DRenderer::readTextureCached(int polyIdx, _Polygon *polygon, int s,
 
     case 2: {
         uint8_t index;
-        if (polyIdx >=0 && cachedUseFastTex[polyIdx]) {
+        if (polyIdx >= 0 && cachedUseFastTex[polyIdx]) {
             uint32_t off = (t * polygon->sizeS + s) / 4;
             uint8_t data = cachedTexSlot0[polyIdx][off];
             index = (data >> ((s % 4) * 2)) & 0x03;
@@ -1132,16 +1196,16 @@ uint32_t Gpu3DRenderer::readTextureCached(int polyIdx, _Polygon *polygon, int s,
             if (!data) return 0;
             index = (*data >> ((s % 4) * 2)) & 0x03;
         }
-        if (polygon->transparent0 && index == 0)
-            return 0;
-        uint8_t *palette = (polyIdx>=0 && cachedPalSlot[polyIdx]) ? cachedPalSlot[polyIdx] : getPalette(polygon->paletteAddr);
+        if (polygon->transparent0 && index == 0) return 0;
+        uint8_t *palette =
+            (polyIdx >= 0 && cachedPalSlot[polyIdx]) ? cachedPalSlot[polyIdx] : getPalette(polygon->paletteAddr);
         if (!palette) return 0;
         return rgba5ToRgba6((0x1F << 15) | U8TO16(palette, index * 2));
     }
 
     case 3: {
         uint8_t index;
-        if (polyIdx >=0 && cachedUseFastTex[polyIdx]) {
+        if (polyIdx >= 0 && cachedUseFastTex[polyIdx]) {
             uint32_t off = (t * polygon->sizeS + s) / 2;
             uint8_t data = cachedTexSlot0[polyIdx][off];
             index = (data >> ((s % 2) * 4)) & 0x0F;
@@ -1151,16 +1215,16 @@ uint32_t Gpu3DRenderer::readTextureCached(int polyIdx, _Polygon *polygon, int s,
             if (!data) return 0;
             index = (*data >> ((s % 2) * 4)) & 0x0F;
         }
-        if (polygon->transparent0 && index == 0)
-            return 0;
-        uint8_t *palette = (polyIdx>=0 && cachedPalSlot[polyIdx]) ? cachedPalSlot[polyIdx] : getPalette(polygon->paletteAddr);
+        if (polygon->transparent0 && index == 0) return 0;
+        uint8_t *palette =
+            (polyIdx >= 0 && cachedPalSlot[polyIdx]) ? cachedPalSlot[polyIdx] : getPalette(polygon->paletteAddr);
         if (!palette) return 0;
         return rgba5ToRgba6((0x1F << 15) | U8TO16(palette, index * 2));
     }
 
     case 4: {
         uint8_t index;
-        if (polyIdx >=0 && cachedUseFastTex[polyIdx]) {
+        if (polyIdx >= 0 && cachedUseFastTex[polyIdx]) {
             index = cachedTexSlot0[polyIdx][t * polygon->sizeS + s];
         } else {
             uint32_t address = polygon->textureAddr + (t * polygon->sizeS + s);
@@ -1168,9 +1232,9 @@ uint32_t Gpu3DRenderer::readTextureCached(int polyIdx, _Polygon *polygon, int s,
             if (!data) return 0;
             index = *data;
         }
-        if (polygon->transparent0 && index == 0)
-            return 0;
-        uint8_t *palette = (polyIdx>=0 && cachedPalSlot[polyIdx]) ? cachedPalSlot[polyIdx] : getPalette(polygon->paletteAddr);
+        if (polygon->transparent0 && index == 0) return 0;
+        uint8_t *palette =
+            (polyIdx >= 0 && cachedPalSlot[polyIdx]) ? cachedPalSlot[polyIdx] : getPalette(polygon->paletteAddr);
         if (!palette) return 0;
         return rgba5ToRgba6((0x1F << 15) | U8TO16(palette, index * 2));
     }
@@ -1180,18 +1244,24 @@ uint32_t Gpu3DRenderer::readTextureCached(int polyIdx, _Polygon *polygon, int s,
         uint32_t address = polygon->textureAddr + (tile * 4 + t % 4);
         uint8_t *data;
         uint8_t index;
-        if (polyIdx>=0 && cachedTexSlot0[polyIdx]) {
+        if (polyIdx >= 0 && cachedTexSlot0[polyIdx]) {
             // texture data is contiguous from slot base; tile addressing falls inside slot0 for size <=64KB
             data = cachedTexSlot0[polyIdx] + ((address - polygon->textureAddr) & 0x1FFFF);
             if (!data) return 0;
             index = (*data >> ((s % 4) * 2)) & 0x03;
             // palTex uses separate slot
-            if (cachedTexPalBase[polyIdx]) data = cachedTexPalBase[polyIdx] + (tile * 2);
-            else { address = 0x20000 + (polygon->textureAddr % 0x20000) / 2 + ((polygon->textureAddr / 0x20000 == 2) ? 0x10000 : 0); if (!(data = getTexture(address + tile * 2))) return 0; }
+            if (cachedTexPalBase[polyIdx])
+                data = cachedTexPalBase[polyIdx] + (tile * 2);
+            else {
+                address = 0x20000 + (polygon->textureAddr % 0x20000) / 2 +
+                          ((polygon->textureAddr / 0x20000 == 2) ? 0x10000 : 0);
+                if (!(data = getTexture(address + tile * 2))) return 0;
+            }
         } else {
             if (!(data = getTexture(address))) return 0;
             index = (*data >> ((s % 4) * 2)) & 0x03;
-            address = 0x20000 + (polygon->textureAddr % 0x20000) / 2 + ((polygon->textureAddr / 0x20000 == 2) ? 0x10000 : 0);
+            address =
+                0x20000 + (polygon->textureAddr % 0x20000) / 2 + ((polygon->textureAddr / 0x20000 == 2) ? 0x10000 : 0);
             if (!(data = getTexture(address + tile * 2))) return 0;
         }
         uint16_t palBase = U8TO16(data, 0);
@@ -1271,7 +1341,7 @@ uint32_t Gpu3DRenderer::readTextureCached(int polyIdx, _Polygon *polygon, int s,
 
     case 6: {
         uint8_t index;
-        if (polyIdx >=0 && cachedUseFastTex[polyIdx]) {
+        if (polyIdx >= 0 && cachedUseFastTex[polyIdx]) {
             index = cachedTexSlot0[polyIdx][t * polygon->sizeS + s];
         } else {
             uint32_t address = polygon->textureAddr + (t * polygon->sizeS + s);
@@ -1279,7 +1349,8 @@ uint32_t Gpu3DRenderer::readTextureCached(int polyIdx, _Polygon *polygon, int s,
             if (!data) return 0;
             index = *data;
         }
-        uint8_t *palette = (polyIdx>=0 && cachedPalSlot[polyIdx]) ? cachedPalSlot[polyIdx] : getPalette(polygon->paletteAddr);
+        uint8_t *palette =
+            (polyIdx >= 0 && cachedPalSlot[polyIdx]) ? cachedPalSlot[polyIdx] : getPalette(polygon->paletteAddr);
         if (!palette) return 0;
         uint16_t color = U8TO16(palette, (index & 0x07) * 2) & ~BIT(15);
         uint8_t alpha = index >> 3;
@@ -1288,8 +1359,10 @@ uint32_t Gpu3DRenderer::readTextureCached(int polyIdx, _Polygon *polygon, int s,
 
     default: {
         uint8_t *data;
-        if (polyIdx>=0 && cachedUseFastTex[polyIdx]) {
-            data = cachedTexSlot0[polyIdx] - (polygon->textureAddr & 0x1FFFF) + (polygon->textureAddr & 0x1FFFF); // base already offset, but offset for default is different (direct color)
+        if (polyIdx >= 0 && cachedUseFastTex[polyIdx]) {
+            data = cachedTexSlot0[polyIdx] - (polygon->textureAddr & 0x1FFFF) +
+                   (polygon->textureAddr &
+                    0x1FFFF); // base already offset, but offset for default is different (direct color)
             // For default (direct color) the tex is at base address, we need base+ (t*sizeS+s)*2
             // cachedTexSlot0 is base at texAddr, so offset*2
             uint32_t off = (t * polygon->sizeS + s) * 2;
@@ -1303,26 +1376,26 @@ uint32_t Gpu3DRenderer::readTextureCached(int polyIdx, _Polygon *polygon, int s,
             uint8_t alpha = (color & BIT(15)) ? 0x1F : 0;
             return rgba5ToRgba6((alpha << 15) | color);
         }
-    }}
+    }
+    }
 }
 
 // v1.85: line-independent part of drawPolygon. Depends only on the polygon and its
 // vertices, which are fixed for the frame; computed once per polygon at line 0.
-Gpu3DRenderer::PolyInvariant Gpu3DRenderer::computePolyInvariant(_Polygon *polygon) {
+Gpu3DRenderer::PolyInvariant Gpu3DRenderer::computePolyInvariant(_Polygon *polygon)
+{
     PolyInvariant inv = {};
     Vertex *vertices[10];
     for (int i = 0; i < polygon->size; i++)
         vertices[i] = &core->gpu3D.verticesOut[polygon->vertices + i];
-    if (polygon->crossed)
-        SWAP(vertices[2], vertices[3]);
+    if (polygon->crossed) SWAP(vertices[2], vertices[3]);
 
     bool shallowXMajorEdge = false;
     if (polygon->size == 4) {
         for (int edge = 0; edge < 4; edge++) {
             Vertex *a = vertices[edge];
             Vertex *b = vertices[(edge + 1) & 3];
-            if (abs(b->x - a->x) > abs(b->y - a->y) * 4)
-                shallowXMajorEdge = true;
+            if (abs(b->x - a->x) > abs(b->y - a->y) * 4) shallowXMajorEdge = true;
         }
     }
 
@@ -1331,10 +1404,8 @@ Gpu3DRenderer::PolyInvariant Gpu3DRenderer::computePolyInvariant(_Polygon *polyg
     bool thinTriangle = false;
     for (int i = 0; i < polygon->size; i++) {
         int next = (i + 1) % polygon->size;
-        if (vertices[i]->x == vertices[next]->x && vertices[i]->y == vertices[next]->y)
-            duplicateAdjacent = true;
-        if (vertices[i]->y != vertices[0]->y)
-            allSameY = false;
+        if (vertices[i]->x == vertices[next]->x && vertices[i]->y == vertices[next]->y) duplicateAdjacent = true;
+        if (vertices[i]->y != vertices[0]->y) allSameY = false;
     }
     if (polygon->size == 3 && !duplicateAdjacent && !allSameY) {
         int64_t dx1 = int64_t(vertices[1]->x) - vertices[0]->x;
@@ -1342,7 +1413,10 @@ Gpu3DRenderer::PolyInvariant Gpu3DRenderer::computePolyInvariant(_Polygon *polyg
         int64_t dx2 = int64_t(vertices[2]->x) - vertices[0]->x;
         int64_t dy2 = int64_t(vertices[2]->y) - vertices[0]->y;
         int64_t area = dx1 * dy2 - dy1 * dx2;
-        if (area == 0) { inv.skip = true; return inv; }
+        if (area == 0) {
+            inv.skip = true;
+            return inv;
+        }
 
         int64_t maxDelta = abs(vertices[1]->x - vertices[0]->x);
         if (abs(vertices[1]->y - vertices[0]->y) > maxDelta) maxDelta = abs(vertices[1]->y - vertices[0]->y);
@@ -1356,8 +1430,7 @@ Gpu3DRenderer::PolyInvariant Gpu3DRenderer::computePolyInvariant(_Polygon *polyg
 
     int start = 0;
     for (int i = 0; i < polygon->size; i++) {
-        if (vertices[start]->y > vertices[i]->y)
-            start = i;
+        if (vertices[start]->y > vertices[i]->y) start = i;
     }
 
     bool horizontalLine = polygon->size >= 3;
@@ -1374,14 +1447,16 @@ Gpu3DRenderer::PolyInvariant Gpu3DRenderer::computePolyInvariant(_Polygon *polyg
 // v1.101: interpolateColor(c1, c2, 0, a, 63) with the divide-by-63 as a compile-time
 // constant (multiply + shift) instead of three calls into the generic span divider.
 // floor(n / 63) is what udivSpan(n, 63) returns, so the result is identical.
-static FORCE_INLINE uint32_t blendChan63(uint32_t v1, uint32_t v2, uint32_t a) {
+static FORCE_INLINE uint32_t blendChan63(uint32_t v1, uint32_t v2, uint32_t a)
+{
     if (v1 == v2) return v1;
     if (__builtin_expect(a == 0, 0)) return v1;
     if (__builtin_expect(a >= 63, 0)) return v2;
     if (v1 <= v2) return v1 + ((v2 - v1) * a) / 63u;
     return v2 + ((v1 - v2) * (63u - a)) / 63u;
 }
-static FORCE_INLINE uint32_t blendColor63(uint32_t c1, uint32_t c2, uint32_t a) {
+static FORCE_INLINE uint32_t blendColor63(uint32_t c1, uint32_t c2, uint32_t a)
+{
     const uint32_t r = blendChan63((c1 >> 0) & 0x3F, (c2 >> 0) & 0x3F, a);
     const uint32_t g = blendChan63((c1 >> 6) & 0x3F, (c2 >> 6) & 0x3F, a);
     const uint32_t b = blendChan63((c1 >> 12) & 0x3F, (c2 >> 12) & 0x3F, a);
@@ -1391,7 +1466,8 @@ static FORCE_INLINE uint32_t blendColor63(uint32_t c1, uint32_t c2, uint32_t a) 
 
 // v1.101: per-pixel edge anti-aliasing coverage (verbatim from the generic loop in
 // drawPolygon), kept out of line so the hot span loop stays small.
-__attribute__((noinline)) uint32_t Gpu3DRenderer::spanEdgeAlpha(const SpanCtx &c, uint32_t x) {
+__attribute__((noinline)) uint32_t Gpu3DRenderer::spanEdgeAlpha(const SpanCtx &c, uint32_t x)
+{
     const uint32_t x1 = c.x1, x2 = c.x2, x3 = c.x3, x4 = c.x4;
     const uint32_t x1a = c.x1a, x2a = c.x2a, x3a = c.x3a, x4a = c.x4a;
     const bool aaRightXMajor = c.aaRightXMajor, swappedEdges = c.swappedEdges;
@@ -1400,49 +1476,46 @@ __attribute__((noinline)) uint32_t Gpu3DRenderer::spanEdgeAlpha(const SpanCtx &c
     const auto pAlpha = c.polygon->alpha;
     const auto pSize = c.polygon->size;
     uint8_t edgeAlpha = 0x3F;
-                if (x <= x2 && x >= x3) {
-                    uint8_t leftAlpha = interpolateLinear(x1a, x2a, x1, x, x2);
-                    uint8_t rightAlpha = interpolateLinear(x3a, x4a, x3, x, x4);
-                    edgeAlpha = (leftAlpha > rightAlpha) ? leftAlpha : rightAlpha;
-                }
-                else if (x <= x2)
-                    edgeAlpha = interpolateLinear(x1a, x2a, x1, x, x2);
-                else if (x >= x3)
-                    edgeAlpha = interpolateLinear(x3a, x4a, x3, x, x4);
+    if (x <= x2 && x >= x3) {
+        uint8_t leftAlpha = interpolateLinear(x1a, x2a, x1, x, x2);
+        uint8_t rightAlpha = interpolateLinear(x3a, x4a, x3, x, x4);
+        edgeAlpha = (leftAlpha > rightAlpha) ? leftAlpha : rightAlpha;
+    } else if (x <= x2)
+        edgeAlpha = interpolateLinear(x1a, x2a, x1, x, x2);
+    else if (x >= x3)
+        edgeAlpha = interpolateLinear(x3a, x4a, x3, x, x4);
 
-                // DS edge coverage uses a truncated 18-bit reciprocal. A few
-                // X-major endpoint samples therefore have exactly zero coverage
-                // even when the linear edge-alpha interpolation rounds above zero.
-                if (aaRightXMajor && !swappedEdges && x > x2 && x >= x3 &&
-                    pAlpha == 63 && pSize > 4) {
-                    int edgeDx = abs(aaRightX1 - aaRightX0);
-                    int edgeDy = aaRightY1 - aaRightY0;
-                    if (edgeDx > 0 && edgeDy > 0) {
-                        int increment = edgeDx * ((1 << 18) / edgeDy);
-                        if (increment > 0x40000) {
-                            bool negative = aaRightX1 < aaRightX0;
-                            int dx = negative ? 0x60000 : (increment - 0x20000);
-                            dx += (line - aaRightY0) * increment;
-                            int dxWhole = dx >> 18;
-                            int length = (negative ? ((dx + increment) >> 18) - dxWhole :
-                                dxWhole - ((dx - increment) >> 18));
-                            int startX = negative ? edgeDx - dxWhole : dxWhole;
-                            startX = startX - length + 1;
-                            int xMin = (aaRightX0 < aaRightX1) ? aaRightX0 : aaRightX1;
-                            int xMax = ((aaRightX0 > aaRightX1) ? aaRightX0 : aaRightX1) - 1;
-                            int edgeEnd = negative ? aaRightX0 - dxWhole : aaRightX0 + dxWhole;
-                            if (edgeEnd < xMin) edgeEnd = xMin;
-                            if (edgeEnd > xMax) edgeEnd = xMax;
-                            int edgeStart = xMin + startX;
-                            if ((int)x >= edgeStart && (int)x <= edgeEnd) {
-                                int startCov = (((startX << 10) + 0x1FF) * edgeDy) / edgeDx;
-                                int xCov = (startCov & 0x3FF) + ((int)x - edgeStart) * ((edgeDy << 10) / edgeDx);
-                                int coverage = 31 - (xCov >> 5);
-                                if (coverage <= 0) edgeAlpha = 0;
-                            }
-                        }
-                    }
+    // DS edge coverage uses a truncated 18-bit reciprocal. A few
+    // X-major endpoint samples therefore have exactly zero coverage
+    // even when the linear edge-alpha interpolation rounds above zero.
+    if (aaRightXMajor && !swappedEdges && x > x2 && x >= x3 && pAlpha == 63 && pSize > 4) {
+        int edgeDx = abs(aaRightX1 - aaRightX0);
+        int edgeDy = aaRightY1 - aaRightY0;
+        if (edgeDx > 0 && edgeDy > 0) {
+            int increment = edgeDx * ((1 << 18) / edgeDy);
+            if (increment > 0x40000) {
+                bool negative = aaRightX1 < aaRightX0;
+                int dx = negative ? 0x60000 : (increment - 0x20000);
+                dx += (line - aaRightY0) * increment;
+                int dxWhole = dx >> 18;
+                int length = (negative ? ((dx + increment) >> 18) - dxWhole : dxWhole - ((dx - increment) >> 18));
+                int startX = negative ? edgeDx - dxWhole : dxWhole;
+                startX = startX - length + 1;
+                int xMin = (aaRightX0 < aaRightX1) ? aaRightX0 : aaRightX1;
+                int xMax = ((aaRightX0 > aaRightX1) ? aaRightX0 : aaRightX1) - 1;
+                int edgeEnd = negative ? aaRightX0 - dxWhole : aaRightX0 + dxWhole;
+                if (edgeEnd < xMin) edgeEnd = xMin;
+                if (edgeEnd > xMax) edgeEnd = xMax;
+                int edgeStart = xMin + startX;
+                if ((int)x >= edgeStart && (int)x <= edgeEnd) {
+                    int startCov = (((startX << 10) + 0x1FF) * edgeDy) / edgeDx;
+                    int xCov = (startCov & 0x3FF) + ((int)x - edgeStart) * ((edgeDy << 10) / edgeDx);
+                    int coverage = 31 - (xCov >> 5);
+                    if (coverage <= 0) edgeAlpha = 0;
                 }
+            }
+        }
+    }
     return edgeAlpha;
 }
 
@@ -1451,7 +1524,8 @@ __attribute__((noinline)) uint32_t Gpu3DRenderer::spanEdgeAlpha(const SpanCtx &c
 // and a directly readable 256-colour texture. Only the factor itself is stepped; texture
 // coordinates and colours are derived from it for the pixels that pass the depth test,
 // with the same mod-2^32 products interpolateFactor() forms, so every value is identical.
-__attribute__((noinline)) void Gpu3DRenderer::drawSpanFlat4(const SpanCtx &c) {
+__attribute__((noinline)) void Gpu3DRenderer::drawSpanFlat4(const SpanCtx &c)
+{
     const _Polygon *const polygon = c.polygon;
     const uint32_t x1 = c.x1, x4 = c.x4;
     const uint32_t spanLen = x4 - x1;
@@ -1459,8 +1533,10 @@ __attribute__((noinline)) void Gpu3DRenderer::drawSpanFlat4(const SpanCtx &c) {
     const uint32_t fq = 256u / spanLen, fr = 256u % spanLen;
     const int pWShift = polygon->wShift;
     int32_t depthV = (int32_t)c.w0;
-    if (pWShift > 0) depthV <<= pWShift;
-    else if (pWShift < 0) depthV >>= -pWShift;
+    if (pWShift > 0)
+        depthV <<= pWShift;
+    else if (pWShift < 0)
+        depthV >>= -pWShift;
     const int32_t depth = depthV;
     const uint32_t d3c = disp3DCnt;
     const bool aaOn = (d3c & BIT(4)) != 0;
@@ -1469,10 +1545,12 @@ __attribute__((noinline)) void Gpu3DRenderer::drawSpanFlat4(const SpanCtx &c) {
     const uint32_t aSel = pAlpha ? pAlpha : 0x3F;
     const bool colConst = (c.r0 == c.r1 && c.g0 == c.g1 && c.b0 == c.b1);
     // channel(x) = base + ((k0 + k1 * factor) >> 8)
-    struct Chan { uint32_t base, k0, k1; };
+    struct Chan {
+        uint32_t base, k0, k1;
+    };
     auto mk = [](const uint32_t v1, const uint32_t v2) -> Chan {
-        if (v1 <= v2) return Chan{ v1, 0u, v2 - v1 };
-        return Chan{ v2, (v1 - v2) << 8, 0u - (v1 - v2) };
+        if (v1 <= v2) return Chan{v1, 0u, v2 - v1};
+        return Chan{v2, (v1 - v2) << 8, 0u - (v1 - v2)};
     };
     const Chan chS = mk(c.sB0, c.sB1), chT = mk(c.tB0, c.tB1);
     const Chan chR = mk(c.r0, c.r1), chG = mk(c.g0, c.g1), chB = mk(c.b0, c.b1);
@@ -1501,7 +1579,7 @@ __attribute__((noinline)) void Gpu3DRenderer::drawSpanFlat4(const SpanCtx &c) {
     // Three short passes instead of one long loop body, so that each keeps its working set
     // in registers. A pixel only ever reads and writes its own column, and the texel caches
     // are pure functions of their inputs, so splitting the work does not change any result.
-    uint32_t list[256];  // x | layer << 8 | factor << 16
+    uint32_t list[256]; // x | layer << 8 | factor << 16
     uint32_t cols[256];
     uint32_t n = 0;
 
@@ -1511,16 +1589,26 @@ __attribute__((noinline)) void Gpu3DRenderer::drawSpanFlat4(const SpanCtx &c) {
         if (aaOn) {
             for (uint32_t x = x1; x < xEnd; x++) {
                 const uint32_t fx = f;
-                f += fq; ferr += fr;
-                if (ferr >= spanLen) { ferr -= spanLen; f++; }
-                if (db0[x] > depth) list[n++] = x | (fx << 16);
-                else if ((ab0[x] & BIT(14)) && (db1[x] > depth)) list[n++] = x | 0x100u | (fx << 16);
+                f += fq;
+                ferr += fr;
+                if (ferr >= spanLen) {
+                    ferr -= spanLen;
+                    f++;
+                }
+                if (db0[x] > depth)
+                    list[n++] = x | (fx << 16);
+                else if ((ab0[x] & BIT(14)) && (db1[x] > depth))
+                    list[n++] = x | 0x100u | (fx << 16);
             }
         } else {
             for (uint32_t x = x1; x < xEnd; x++) {
                 const uint32_t fx = f;
-                f += fq; ferr += fr;
-                if (ferr >= spanLen) { ferr -= spanLen; f++; }
+                f += fq;
+                ferr += fr;
+                if (ferr >= spanLen) {
+                    ferr -= spanLen;
+                    f++;
+                }
                 if (db0[x] > depth) list[n++] = x | (fx << 16);
             }
         }
@@ -1546,7 +1634,9 @@ __attribute__((noinline)) void Gpu3DRenderer::drawSpanFlat4(const SpanCtx &c) {
                 const int t = (int)(tBase + ((tK0 + tK1 * fx) >> 8)) >> 4;
                 bool texChanged = false;
                 if (s != lastS || t != lastT) {
-                    lastS = s; lastT = t; texChanged = true;
+                    lastS = s;
+                    lastT = t;
+                    texChanged = true;
                     uint32_t index;
                     if (simpleWrap) {
                         index = texBase[((((uint32_t)t & maskT)) << sShift) + ((uint32_t)s & maskS)];
@@ -1566,8 +1656,7 @@ __attribute__((noinline)) void Gpu3DRenderer::drawSpanFlat4(const SpanCtx &c) {
                         }
                         index = texBase[(sPow2 ? (ct << sShift) : (ct * tSizeS)) + cs];
                     }
-                    texel = (tTrans0 && index == 0) ? 0 :
-                        (opaque5 | rgb56[U8TO16(palBase, index * 2) & 0x7FFF]);
+                    texel = (tTrans0 && index == 0) ? 0 : (opaque5 | rgb56[U8TO16(palBase, index * 2) & 0x7FFF]);
                     texA = m6[((texel >> 12) & 0xFC0) | aSel];
                 }
                 if (texA == 0) continue; // modulated alpha 0: discarded
@@ -1591,9 +1680,19 @@ __attribute__((noinline)) void Gpu3DRenderer::drawSpanFlat4(const SpanCtx &c) {
                 m++;
             }
         };
-        const bool simpleWrap = sPow2 && tSizeT > 0 && (tSizeT & (tSizeT - 1)) == 0 && tRepS && tRepT && !tFlipS && !tFlipT;
-        if (simpleWrap) { if (colConst) shade(true, true); else shade(true, false); }
-        else            { if (colConst) shade(false, true); else shade(false, false); }
+        const bool simpleWrap =
+            sPow2 && tSizeT > 0 && (tSizeT & (tSizeT - 1)) == 0 && tRepS && tRepT && !tFlipS && !tFlipT;
+        if (simpleWrap) {
+            if (colConst)
+                shade(true, true);
+            else
+                shade(true, false);
+        } else {
+            if (colConst)
+                shade(false, true);
+            else
+                shade(false, false);
+        }
     }
 
     // Pass 3: write.
@@ -1616,16 +1715,14 @@ __attribute__((noinline)) void Gpu3DRenderer::drawSpanFlat4(const SpanCtx &c) {
             fbp[x] = BIT(26) | color;
             dbp[x] = depth;
             abp[x] = (abp[x] & 0x0FC0) | (edgeAlpha << 15) | (edge << 14) | (pFog << 13) | pId;
-        }
-        else if (!(abp[x] & BIT(12)) || ((abp[x] >> 6) & 0x3F) != pId) {
-            fbp[x] = BIT(26) | ((blendOn && (fbp[x] & 0xFC0000)) ?
-                blendColor63(fbp[x], color, color >> 18) : color);
+        } else if (!(abp[x] & BIT(12)) || ((abp[x] >> 6) & 0x3F) != pId) {
+            fbp[x] = BIT(26) | ((blendOn && (fbp[x] & 0xFC0000)) ? blendColor63(fbp[x], color, color >> 18) : color);
             if (pTransNewDepth) dbp[x] = depth;
             abp[x] = (abp[x] & (0x1FC03F | (pFog << 13))) | BIT(12) | (pId << 6);
 
             if (aaOn && layer == 0 && (ab0[x] & BIT(14))) {
-                fb1[x] = BIT(26) | ((blendOn && (fb1[x] & 0xFC0000)) ?
-                    blendColor63(fb1[x], color, color >> 18) : color);
+                fb1[x] =
+                    BIT(26) | ((blendOn && (fb1[x] & 0xFC0000)) ? blendColor63(fb1[x], color, color >> 18) : color);
                 if (pTransNewDepth) db1[x] = depth;
                 ab1[x] = (ab1[x] & (0x1FC03F | (pFog << 13))) | BIT(12) | (pId << 6);
             }
@@ -1641,7 +1738,8 @@ __attribute__((noinline)) void Gpu3DRenderer::drawSpanFlat4(const SpanCtx &c) {
 // branches are hoisted, format-4 texels are read inline and the modulate uses a
 // 4 KB table. Living in its own function matters: inside the 50 KB drawPolygon every
 // loop variable was spilled to the stack.
-__attribute__((noinline)) void Gpu3DRenderer::drawSpanPersp(const SpanCtx &c) {
+__attribute__((noinline)) void Gpu3DRenderer::drawSpanPersp(const SpanCtx &c)
+{
     _Polygon *const polygon = c.polygon;
     const int polygonIndex = c.polygonIndex;
 #ifndef NOODS_NO_SPAN_FLAT4
@@ -1677,8 +1775,10 @@ __attribute__((noinline)) void Gpu3DRenderer::drawSpanPersp(const SpanCtx &c) {
     int32_t depthConst = 0;
     if (pWBuffer && constW) {
         depthConst = (int32_t)w0;
-        if (pWShift > 0) depthConst <<= pWShift;
-        else if (pWShift < 0) depthConst >>= -pWShift;
+        if (pWShift > 0)
+            depthConst <<= pWShift;
+        else if (pWShift < 0)
+            depthConst >>= -pWShift;
     }
     const bool depthIsConst = pWBuffer && constW;
     const bool colConst = (cr0 == cr1 && cg0 == cg1 && cb0 == cb1);
@@ -1692,9 +1792,9 @@ __attribute__((noinline)) void Gpu3DRenderer::drawSpanPersp(const SpanCtx &c) {
     const bool tFlipS = polygon->flipS, tFlipT = polygon->flipT;
     const bool tTrans0 = polygon->transparent0;
     const int rowBase = c.line * 256 * 2;
-    uint32_t *const fbL[2] = { &framebuffer[0][rowBase], &framebuffer[1][rowBase] };
-    int32_t *const dbL[2] = { &depthBuffer[0][rowBase], &depthBuffer[1][rowBase] };
-    uint32_t *const abL[2] = { &attribBuffer[0][rowBase], &attribBuffer[1][rowBase] };
+    uint32_t *const fbL[2] = {&framebuffer[0][rowBase], &framebuffer[1][rowBase]};
+    int32_t *const dbL[2] = {&depthBuffer[0][rowBase], &depthBuffer[1][rowBase]};
+    uint32_t *const abL[2] = {&attribBuffer[0][rowBase], &attribBuffer[1][rowBase]};
     int32_t *const db0 = dbL[0], *const db1 = dbL[1];
     uint32_t *const ab0 = abL[0];
     int lastS = 0xFFFF, lastT = 0xFFFF;
@@ -1711,11 +1811,13 @@ __attribute__((noinline)) void Gpu3DRenderer::drawSpanPersp(const SpanCtx &c) {
 
     // Texture + blend + write for one pixel that passed the depth test. `color` is the
     // interpolated vertex colour with the polygon alpha in bits 18-23.
-    auto emit = [&](const uint32_t x, const int32_t depth, const unsigned layer, uint32_t color, const int s, const int t) __attribute__((always_inline)) {
+    auto emit = [&](const uint32_t x, const int32_t depth, const unsigned layer, uint32_t color, const int s,
+                    const int t) __attribute__((always_inline)) {
         if (pTextureFmt != 0) {
             const bool texChanged = (s != lastS || t != lastT);
             if (texChanged) {
-                lastS = s; lastT = t;
+                lastS = s;
+                lastT = t;
                 if (fast4) {
                     int cs = s, ct = t;
                     if (tRepS) {
@@ -1731,8 +1833,7 @@ __attribute__((noinline)) void Gpu3DRenderer::drawSpanPersp(const SpanCtx &c) {
                         ct = ct < 0 ? 0 : (ct >= tSizeT ? tSizeT - 1 : ct);
                     }
                     const uint8_t index = texBase[(sPow2 ? (ct << sShift) : (ct * tSizeS)) + cs];
-                    texel = (tTrans0 && index == 0) ? 0 :
-                        (opaque5 | rgb56[U8TO16(palBase, index * 2) & 0x7FFF]);
+                    texel = (tTrans0 && index == 0) ? 0 : (opaque5 | rgb56[U8TO16(palBase, index * 2) & 0x7FFF]);
                 } else {
                     texel = readTextureCached(polygonIndex, polygon, s, t);
                 }
@@ -1751,8 +1852,7 @@ __attribute__((noinline)) void Gpu3DRenderer::drawSpanPersp(const SpanCtx &c) {
             }
         }
 
-        if (!(color & 0xFC0000) || ((x < x1e || x >= x4e) && ((color >> 18) == 0x3F || !blendOn)))
-            return;
+        if (!(color & 0xFC0000) || ((x < x1e || x >= x4e) && ((color >> 18) == 0x3F || !blendOn))) return;
 
         uint32_t *const fbp = fbL[layer];
         int32_t *const dbp = dbL[layer];
@@ -1769,16 +1869,14 @@ __attribute__((noinline)) void Gpu3DRenderer::drawSpanPersp(const SpanCtx &c) {
             fbp[x] = BIT(26) | color;
             dbp[x] = depth;
             abp[x] = (abp[x] & 0x0FC0) | (edgeAlpha << 15) | (edge << 14) | (pFog << 13) | pId;
-        }
-        else if (!(abp[x] & BIT(12)) || ((abp[x] >> 6) & 0x3F) != pId) {
-            fbp[x] = BIT(26) | ((blendOn && (fbp[x] & 0xFC0000)) ?
-                blendColor63(fbp[x], color, color >> 18) : color);
+        } else if (!(abp[x] & BIT(12)) || ((abp[x] >> 6) & 0x3F) != pId) {
+            fbp[x] = BIT(26) | ((blendOn && (fbp[x] & 0xFC0000)) ? blendColor63(fbp[x], color, color >> 18) : color);
             if (pTransNewDepth) dbp[x] = depth;
             abp[x] = (abp[x] & (0x1FC03F | (pFog << 13))) | BIT(12) | (pId << 6);
 
             if (aaOn && layer == 0 && (abL[0][x] & BIT(14))) {
-                fbL[1][x] = BIT(26) | ((blendOn && (fbL[1][x] & 0xFC0000)) ?
-                    blendColor63(fbL[1][x], color, color >> 18) : color);
+                fbL[1][x] = BIT(26) |
+                            ((blendOn && (fbL[1][x] & 0xFC0000)) ? blendColor63(fbL[1][x], color, color >> 18) : color);
                 if (pTransNewDepth) dbL[1][x] = depth;
                 abL[1][x] = (abL[1][x] & (0x1FC03F | (pFog << 13))) | BIT(12) | (pId << 6);
             }
@@ -1790,19 +1888,30 @@ __attribute__((noinline)) void Gpu3DRenderer::drawSpanPersp(const SpanCtx &c) {
         // pixel, so each channel's product delta * factor (or delta * (256 - factor) for a
         // descending channel) is carried forward by additions. interpolateFactor() computes
         // base + (product >> 8) with the same mod-2^32 product, so values are identical.
-        struct Chan { uint32_t base, acc, step, cstep; };
+        struct Chan {
+            uint32_t base, acc, step, cstep;
+        };
         auto initChan = [&](Chan &ch, const uint32_t v1, const uint32_t v2) {
             if (v1 <= v2) {
                 const uint32_t d = v2 - v1;
-                ch.base = v1; ch.acc = 0; ch.step = d * fq; ch.cstep = d;
+                ch.base = v1;
+                ch.acc = 0;
+                ch.step = d * fq;
+                ch.cstep = d;
             } else {
                 const uint32_t d = v1 - v2;
-                ch.base = v2; ch.acc = d << 8; ch.step = 0u - d * fq; ch.cstep = 0u - d;
+                ch.base = v2;
+                ch.acc = d << 8;
+                ch.step = 0u - d * fq;
+                ch.cstep = 0u - d;
             }
         };
         Chan chR, chG, chB, chS, chT;
-        initChan(chR, cr0, cr1); initChan(chG, cg0, cg1); initChan(chB, cb0, cb1);
-        initChan(chS, sB0, sB1); initChan(chT, tB0, tB1);
+        initChan(chR, cr0, cr1);
+        initChan(chG, cg0, cg1);
+        initChan(chB, cb0, cb1);
+        initChan(chS, sB0, sB1);
+        initChan(chT, tB0, tB1);
         uint32_t accR = chR.acc, accG = chG.acc, accB = chB.acc, accS = chS.acc, accT = chT.acc;
         const uint32_t stR = chR.step, stG = chG.step, stB = chB.step, stS = chS.step, stT = chT.step;
         const uint32_t csR = chR.cstep, csG = chG.cstep, csB = chB.cstep, csS = chS.cstep, csT = chT.cstep;
@@ -1813,8 +1922,10 @@ __attribute__((noinline)) void Gpu3DRenderer::drawSpanPersp(const SpanCtx &c) {
             unsigned layer = 0;
             bool pass = true;
             if (!(db0[x] > depth)) {
-                if (aaOn && (ab0[x] & BIT(14)) && (db1[x] > depth)) layer = 1;
-                else pass = false;
+                if (aaOn && (ab0[x] & BIT(14)) && (db1[x] > depth))
+                    layer = 1;
+                else
+                    pass = false;
             }
             if (pass) {
                 uint32_t color;
@@ -1836,11 +1947,25 @@ __attribute__((noinline)) void Gpu3DRenderer::drawSpanPersp(const SpanCtx &c) {
             ferr += fr;
             if (ferr >= spanLen) {
                 ferr -= spanLen;
-                if (!colConst) { accR += stR + csR; accG += stG + csG; accB += stB + csB; }
-                if (hasTex) { accS += stS + csS; accT += stT + csT; }
+                if (!colConst) {
+                    accR += stR + csR;
+                    accG += stG + csG;
+                    accB += stB + csB;
+                }
+                if (hasTex) {
+                    accS += stS + csS;
+                    accT += stT + csT;
+                }
             } else {
-                if (!colConst) { accR += stR; accG += stG; accB += stB; }
-                if (hasTex) { accS += stS; accT += stT; }
+                if (!colConst) {
+                    accR += stR;
+                    accG += stG;
+                    accB += stB;
+                }
+                if (hasTex) {
+                    accS += stS;
+                    accT += stT;
+                }
             }
         }
         return;
@@ -1849,21 +1974,23 @@ __attribute__((noinline)) void Gpu3DRenderer::drawSpanPersp(const SpanCtx &c) {
     for (uint32_t x = x1; x < xEnd; x++) {
         // factor = ((w0 * (x - x1)) << 8) / (w1 * (x4 - x) + w0 * (x - x1)), mod 2^32
         const uint32_t factor = (x == x1) ? 0 : ((num << 8) / den);
-        num += w0; den += denStep;
+        num += w0;
+        den += denStep;
 
         int32_t depth;
         if (pWBuffer) {
             depth = interpolateFactor(factor, 8, w0, w1);
-            if (pWShift > 0) depth <<= pWShift;
-            else if (pWShift < 0) depth >>= -pWShift;
+            if (pWShift > 0)
+                depth <<= pWShift;
+            else if (pWShift < 0)
+                depth >>= -pWShift;
         } else {
             depth = interpolateLinear(cz0, cz1, x1, x, x4);
         }
 
         unsigned layer = 0;
         if (!(db0[x] > depth)) {
-            if (!(aaOn && (ab0[x] & BIT(14)) && (db1[x] > depth)))
-                continue;
+            if (!(aaOn && (ab0[x] & BIT(14)) && (db1[x] > depth))) continue;
             layer = 1;
         }
 
@@ -1885,7 +2012,8 @@ __attribute__((noinline)) void Gpu3DRenderer::drawSpanPersp(const SpanCtx &c) {
     }
 }
 
-void Gpu3DRenderer::drawPolygon(int line, int polygonIndex) {
+void Gpu3DRenderer::drawPolygon(int line, int polygonIndex)
+{
     V180_PROFILE_SCOPE(5);
     const uint64_t edgeStart = V180_PROFILE_TICK();
     _Polygon *polygon = &core->gpu3D.polygonsOut[polygonIndex];
@@ -1894,8 +2022,7 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex) {
     for (int i = 0; i < polygon->size; i++)
         vertices[i] = &core->gpu3D.verticesOut[polygon->vertices + i];
 
-    if (polygon->crossed)
-        SWAP(vertices[2], vertices[3]);
+    if (polygon->crossed) SWAP(vertices[2], vertices[3]);
 
     const PolyInvariant &inv = polyInv[polygonIndex];
     if (inv.skip) return;
@@ -1909,10 +2036,7 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex) {
     const int pSizeN = polygon->size;
     auto nextIdx = [pSizeN](int i) { return (i + 1 >= pSizeN) ? (i + 1 - pSizeN) : (i + 1); };
     auto prevIdx = [pSizeN](int i) { return (i - 1 < 0) ? (i - 1 + pSizeN) : (i - 1); };
-    int v[4] = {
-        start, nextIdx(start),
-        start, prevIdx(start)
-    };
+    int v[4] = {start, nextIdx(start), start, prevIdx(start)};
 
     while (vertices[v[1]]->y <= line) {
         v[0] = v[1];
@@ -1947,8 +2071,7 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex) {
                 if (vertices[i]->x == 0 && left < 0) left = i;
                 if (vertices[i]->x > 0 && (right < 0 || vertices[i]->x < vertices[right]->x)) right = i;
             }
-        }
-        else {
+        } else {
             for (int i = 0; i < polygon->size; i++) {
                 if (polygon->size == 4 && i == 2) continue;
                 if (left < 0 || vertices[i]->x < vertices[left]->x) left = i;
@@ -1957,8 +2080,10 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex) {
         }
 
         if (left >= 0 && right >= 0) {
-            v[0] = left; v[1] = right;
-            v[2] = left; v[3] = right;
+            v[0] = left;
+            v[1] = right;
+            v[2] = left;
+            v[3] = right;
         }
     }
 
@@ -1975,10 +2100,13 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex) {
             SWAP(v[0], v[1]);
             SWAP(x1, x2);
         }
-    }
-    else if (abs(vertices[v[1]]->x - vertices[v[0]]->x) > vertices[v[1]]->y - vertices[v[0]]->y) {
-        x1 = interpolateLinear(vertices[v[0]]->x << 1, vertices[v[1]]->x << 1, vertices[v[0]]->y, line, vertices[v[1]]->y) + 1;
-        x2 = interpolateLinear(vertices[v[0]]->x << 1, vertices[v[1]]->x << 1, vertices[v[0]]->y, line + 1, vertices[v[1]]->y) + 1;
+    } else if (abs(vertices[v[1]]->x - vertices[v[0]]->x) > vertices[v[1]]->y - vertices[v[0]]->y) {
+        x1 = interpolateLinear(vertices[v[0]]->x << 1, vertices[v[1]]->x << 1, vertices[v[0]]->y, line,
+                               vertices[v[1]]->y) +
+             1;
+        x2 = interpolateLinear(vertices[v[0]]->x << 1, vertices[v[1]]->x << 1, vertices[v[0]]->y, line + 1,
+                               vertices[v[1]]->y) +
+             1;
 
         bool negative = (vertices[v[0]]->x > vertices[v[1]]->x);
 
@@ -1988,8 +2116,12 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex) {
         }
 
         if (disp3DCnt & BIT(4)) {
-            x1a = interpolateLinear(vertices[v[0]]->y << 6, vertices[v[1]]->y << 6, vertices[v[0]]->x << 1, x1, vertices[v[1]]->x << 1) & 0x3F;
-            x2a = interpolateLinear(vertices[v[0]]->y << 6, vertices[v[1]]->y << 6, vertices[v[0]]->x << 1, x2 - 2, vertices[v[1]]->x << 1) & 0x3F;
+            x1a = interpolateLinear(vertices[v[0]]->y << 6, vertices[v[1]]->y << 6, vertices[v[0]]->x << 1, x1,
+                                    vertices[v[1]]->x << 1) &
+                  0x3F;
+            x2a = interpolateLinear(vertices[v[0]]->y << 6, vertices[v[1]]->y << 6, vertices[v[0]]->x << 1, x2 - 2,
+                                    vertices[v[1]]->x << 1) &
+                  0x3F;
 
             if (negative) {
                 x1a = 0x3F - x1a;
@@ -1999,18 +2131,17 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex) {
 
         x1 >>= 1;
         x2 >>= 1;
-    }
-    else {
+    } else {
         int dx = abs(vertices[v[1]]->x - vertices[v[0]]->x);
         int dy = vertices[v[1]]->y - vertices[v[0]]->y;
         if (vertices[v[0]]->x > vertices[v[1]]->x) {
-            x1 = interpolateLinRev(vertices[v[0]]->x << 6, vertices[v[1]]->x << 6, vertices[v[0]]->y, line, vertices[v[1]]->y);
+            x1 = interpolateLinRev(vertices[v[0]]->x << 6, vertices[v[1]]->x << 6, vertices[v[0]]->y, line,
+                                   vertices[v[1]]->y);
             if (dx == dy || line == vertices[v[0]]->y || (x1 & 0x3F) != 0) x1--;
-        }
-        else {
-            x1 = interpolateLinear(vertices[v[0]]->x << 6, vertices[v[1]]->x << 6, vertices[v[0]]->y, line, vertices[v[1]]->y);
-            if (dx > 0 && dx < dy && line > vertices[v[0]]->y && (x1 & 0x3F) == 0 && x1 >= 0x40)
-                x1 -= 0x40;
+        } else {
+            x1 = interpolateLinear(vertices[v[0]]->x << 6, vertices[v[1]]->x << 6, vertices[v[0]]->y, line,
+                                   vertices[v[1]]->y);
+            if (dx > 0 && dx < dy && line > vertices[v[0]]->y && (x1 & 0x3F) == 0 && x1 >= 0x40) x1 -= 0x40;
         }
 
         if (disp3DCnt & BIT(4)) {
@@ -2031,20 +2162,22 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex) {
             SWAP(v[2], v[3]);
             SWAP(x3, x4);
         }
-    }
-    else if (vertices[v[2]]->x == vertices[v[3]]->x) {
+    } else if (vertices[v[2]]->x == vertices[v[3]]->x) {
         x3 = vertices[v[2]]->x;
         if ((vertices[v[0]]->x != vertices[v[1]]->x || vertices[v[0]]->x != vertices[v[2]]->x) && x3 > 0) x3--;
         x4 = x3;
-    }
-    else if (abs(vertices[v[3]]->x - vertices[v[2]]->x) > vertices[v[3]]->y - vertices[v[2]]->y) {
+    } else if (abs(vertices[v[3]]->x - vertices[v[2]]->x) > vertices[v[3]]->y - vertices[v[2]]->y) {
         aaRightXMajor = true;
         aaRightX0 = vertices[v[2]]->x;
         aaRightY0 = vertices[v[2]]->y;
         aaRightX1 = vertices[v[3]]->x;
         aaRightY1 = vertices[v[3]]->y;
-        x3 = interpolateLinear(vertices[v[2]]->x << 1, vertices[v[3]]->x << 1, vertices[v[2]]->y, line, vertices[v[3]]->y) + 1;
-        x4 = interpolateLinear(vertices[v[2]]->x << 1, vertices[v[3]]->x << 1, vertices[v[2]]->y, line + 1, vertices[v[3]]->y) + 1;
+        x3 = interpolateLinear(vertices[v[2]]->x << 1, vertices[v[3]]->x << 1, vertices[v[2]]->y, line,
+                               vertices[v[3]]->y) +
+             1;
+        x4 = interpolateLinear(vertices[v[2]]->x << 1, vertices[v[3]]->x << 1, vertices[v[2]]->y, line + 1,
+                               vertices[v[3]]->y) +
+             1;
         bool negative = (vertices[v[2]]->x > vertices[v[3]]->x);
 
         if (negative) {
@@ -2053,8 +2186,12 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex) {
         }
 
         if (disp3DCnt & BIT(4)) {
-            x3a = interpolateLinear(vertices[v[2]]->y << 6, vertices[v[3]]->y << 6, vertices[v[2]]->x << 1, x3, vertices[v[3]]->x << 1) & 0x3F;
-            x4a = interpolateLinear(vertices[v[2]]->y << 6, vertices[v[3]]->y << 6, vertices[v[2]]->x << 1, x4 - 2, vertices[v[3]]->x << 1) & 0x3F;
+            x3a = interpolateLinear(vertices[v[2]]->y << 6, vertices[v[3]]->y << 6, vertices[v[2]]->x << 1, x3,
+                                    vertices[v[3]]->x << 1) &
+                  0x3F;
+            x4a = interpolateLinear(vertices[v[2]]->y << 6, vertices[v[3]]->y << 6, vertices[v[2]]->x << 1, x4 - 2,
+                                    vertices[v[3]]->x << 1) &
+                  0x3F;
 
             if (!negative) {
                 x3a = 0x3F - x3a;
@@ -2064,18 +2201,17 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex) {
 
         x3 >>= 1;
         x4 >>= 1;
-    }
-    else {
+    } else {
         int dx = abs(vertices[v[3]]->x - vertices[v[2]]->x);
         int dy = vertices[v[3]]->y - vertices[v[2]]->y;
         if (vertices[v[2]]->x > vertices[v[3]]->x) {
-            x3 = interpolateLinRev(vertices[v[2]]->x << 6, vertices[v[3]]->x << 6, vertices[v[2]]->y, line, vertices[v[3]]->y);
+            x3 = interpolateLinRev(vertices[v[2]]->x << 6, vertices[v[3]]->x << 6, vertices[v[2]]->y, line,
+                                   vertices[v[3]]->y);
             if (dx == dy || line == vertices[v[2]]->y || (x3 & 0x3F) != 0) x3--;
-        }
-        else {
-            x3 = interpolateLinear(vertices[v[2]]->x << 6, vertices[v[3]]->x << 6, vertices[v[2]]->y, line, vertices[v[3]]->y);
-            if (dx > 0 && dx < dy && line > vertices[v[2]]->y && (x3 & 0x3F) == 0 && x3 >= 0x40)
-                x3 -= 0x40;
+        } else {
+            x3 = interpolateLinear(vertices[v[2]]->x << 6, vertices[v[3]]->x << 6, vertices[v[2]]->y, line,
+                                   vertices[v[3]]->y);
+            if (dx > 0 && dx < dy && line > vertices[v[2]]->y && (x3 & 0x3F) == 0 && x3 >= 0x40) x3 -= 0x40;
         }
 
         if (disp3DCnt & BIT(4)) {
@@ -2091,10 +2227,22 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex) {
     if (x2 > x1) x2--;
     if (x4 > x3) x4--;
 
-    if (x2 > x3) { x2 = x3; }
-    if (x1 > x2) { x2 = x1; x1a = 0x3F - x1a; x2a = 0x3F - x2a; }
-    if (x2 > x3) { x3 = x2; }
-    if (x3 > x4) { x3 = x4; x3a = 0x3F - x3a; x4a = 0x3F - x4a; }
+    if (x2 > x3) {
+        x2 = x3;
+    }
+    if (x1 > x2) {
+        x2 = x1;
+        x1a = 0x3F - x1a;
+        x2a = 0x3F - x2a;
+    }
+    if (x2 > x3) {
+        x3 = x2;
+    }
+    if (x3 > x4) {
+        x3 = x4;
+        x3a = 0x3F - x3a;
+        x4a = 0x3F - x4a;
+    }
 
     bool oldRightEdgeWasVertical = (vertices[v[2]]->x == vertices[v[3]]->x);
     bool swappedEdges = (x1 > x4);
@@ -2121,28 +2269,28 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex) {
         if (swappedEdges) {
             int leftDx = abs(vertices[v[1]]->x - vertices[v[0]]->x);
             int leftDy = vertices[v[1]]->y - vertices[v[0]]->y;
-            if (leftDx > 0 && leftDx < leftDy && vertices[v[0]]->x > vertices[v[1]]->x &&
-                line > vertices[v[0]]->y) {
-                uint32_t leftRaw = interpolateLinRev(vertices[v[0]]->x << 6, vertices[v[1]]->x << 6,
-                    vertices[v[0]]->y, line, vertices[v[1]]->y);
+            if (leftDx > 0 && leftDx < leftDy && vertices[v[0]]->x > vertices[v[1]]->x && line > vertices[v[0]]->y) {
+                uint32_t leftRaw = interpolateLinRev(vertices[v[0]]->x << 6, vertices[v[1]]->x << 6, vertices[v[0]]->y,
+                                                     line, vertices[v[1]]->y);
                 if ((leftRaw & 0x3F) == 0 && x1 > 0) x1--;
             }
 
             int rightDx = abs(vertices[v[3]]->x - vertices[v[2]]->x);
             int rightDy = vertices[v[3]]->y - vertices[v[2]]->y;
-            if (rightDx > 0 && rightDx < rightDy && vertices[v[2]]->x < vertices[v[3]]->x &&
-                line > vertices[v[2]]->y) {
-                uint32_t rightRaw = interpolateLinear(vertices[v[2]]->x << 6, vertices[v[3]]->x << 6,
-                    vertices[v[2]]->y, line, vertices[v[3]]->y);
-                if ((rightRaw & 0x3F) == 0) { x3++; x4++; }
+            if (rightDx > 0 && rightDx < rightDy && vertices[v[2]]->x < vertices[v[3]]->x && line > vertices[v[2]]->y) {
+                uint32_t rightRaw = interpolateLinear(vertices[v[2]]->x << 6, vertices[v[3]]->x << 6, vertices[v[2]]->y,
+                                                      line, vertices[v[3]]->y);
+                if ((rightRaw & 0x3F) == 0) {
+                    x3++;
+                    x4++;
+                }
             }
-        }
-        else if (x1 == x4 && vertices[v[0]]->x < vertices[v[1]]->x) {
+        } else if (x1 == x4 && vertices[v[0]]->x < vertices[v[1]]->x) {
             int leftDx = abs(vertices[v[1]]->x - vertices[v[0]]->x);
             int leftDy = vertices[v[1]]->y - vertices[v[0]]->y;
             if (leftDx > 0 && leftDx < leftDy && line == vertices[v[0]]->y + 1 && x1 > 0) {
-                uint32_t leftRaw = interpolateLinear(vertices[v[0]]->x << 6, vertices[v[1]]->x << 6,
-                    vertices[v[0]]->y, line, vertices[v[1]]->y);
+                uint32_t leftRaw = interpolateLinear(vertices[v[0]]->x << 6, vertices[v[1]]->x << 6, vertices[v[0]]->y,
+                                                     line, vertices[v[1]]->y);
                 if ((leftRaw & 0x3F) != 0) x1--;
             }
         }
@@ -2150,29 +2298,33 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex) {
 
     // A translucent blended quad can also need the exact-boundary correction
     // after its original vertical right edge moves to a Y-major right span.
-    if (polygon->size == 4 && polygon->alpha > 0 && polygon->alpha < 63 &&
-        (disp3DCnt & BIT(3)) && !(disp3DCnt & BIT(4)) &&
-        swappedEdges && oldRightEdgeWasVertical) {
+    if (polygon->size == 4 && polygon->alpha > 0 && polygon->alpha < 63 && (disp3DCnt & BIT(3)) &&
+        !(disp3DCnt & BIT(4)) && swappedEdges && oldRightEdgeWasVertical) {
         int rightDx = abs(vertices[v[3]]->x - vertices[v[2]]->x);
         int rightDy = vertices[v[3]]->y - vertices[v[2]]->y;
-        if (rightDx > 0 && rightDx < rightDy && vertices[v[2]]->x < vertices[v[3]]->x &&
-            line > vertices[v[2]]->y) {
-            uint32_t rightRaw = interpolateLinear(vertices[v[2]]->x << 6, vertices[v[3]]->x << 6,
-                vertices[v[2]]->y, line, vertices[v[3]]->y);
-            if ((rightRaw & 0x3F) == 0) { x3++; x4++; }
+        if (rightDx > 0 && rightDx < rightDy && vertices[v[2]]->x < vertices[v[3]]->x && line > vertices[v[2]]->y) {
+            uint32_t rightRaw = interpolateLinear(vertices[v[2]]->x << 6, vertices[v[3]]->x << 6, vertices[v[2]]->y,
+                                                  line, vertices[v[3]]->y);
+            if ((rightRaw & 0x3F) == 0) {
+                x3++;
+                x4++;
+            }
         }
     }
 
     // X-major translucent triangle edges use the DS's quantized 18-bit
     // slope accumulator rather than a fresh exact division on every row.
-    if (polygon->size == 3 && polygon->alpha > 0 && polygon->alpha < 63 &&
-        !(disp3DCnt & (BIT(4) | BIT(5)))) {
+    if (polygon->size == 3 && polygon->alpha > 0 && polygon->alpha < 63 && !(disp3DCnt & (BIT(4) | BIT(5)))) {
         int32_t edge0 = v[0], edge1 = v[1];
         int32_t x0 = vertices[edge0]->x, y0 = vertices[edge0]->y;
         int32_t x1v = vertices[edge1]->x, y1v = vertices[edge1]->y;
         if (y0 > y1v) {
-            int32_t tmp = x0; x0 = x1v; x1v = tmp;
-            tmp = y0; y0 = y1v; y1v = tmp;
+            int32_t tmp = x0;
+            x0 = x1v;
+            x1v = tmp;
+            tmp = y0;
+            y0 = y1v;
+            y1v = tmp;
         }
         int32_t edgeDx = x1v - x0;
         int32_t edgeDy = y1v - y0;
@@ -2219,32 +2371,29 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex) {
         xe[0] = x1;
         xe2[0] = vertices[v[1]]->x;
         hideLeft = (vertices[v[0]]->y < vertices[v[1]]->y);
-    }
-    else {
+    } else {
         xe1[0] = vertices[v[0]]->y;
         xe[0] = line;
         xe2[0] = vertices[v[1]]->y;
         hideLeft = false;
     }
 
-    if (polygon->size == 3 && duplicateAdjacent)
-        hideLeft = false;
+    if (polygon->size == 3 && duplicateAdjacent) hideLeft = false;
 
     if (abs(vertices[v[3]]->x - vertices[v[2]]->x) > abs(vertices[v[3]]->y - vertices[v[2]]->y)) {
         xe1[1] = vertices[v[2]]->x;
         xe[1] = x4;
         xe2[1] = vertices[v[3]]->x;
         hideRight = (vertices[v[2]]->y > vertices[v[3]]->y);
-    }
-    else {
+    } else {
         xe1[1] = vertices[v[2]]->y;
         xe[1] = line;
         xe2[1] = vertices[v[3]]->y;
         hideRight = (vertices[v[2]]->x != vertices[v[3]]->x);
     }
 
-    if (thinTriangle && line >= polygonTop[polygonIndex] +
-        (polygonBot[polygonIndex] - polygonTop[polygonIndex] + 1) / 2)
+    if (thinTriangle &&
+        line >= polygonTop[polygonIndex] + (polygonBot[polygonIndex] - polygonTop[polygonIndex] + 1) / 2)
         hideRight = true;
 
     // When chain reordering moves an originally vertical right edge, the DS
@@ -2257,8 +2406,7 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex) {
     if (polygon->wShift >= 0) {
         for (int i = 0; i < 4; i++)
             ws[i] = vertices[v[i]]->w >> polygon->wShift;
-    }
-    else {
+    } else {
         for (int i = 0; i < 4; i++)
             ws[i] = vertices[v[i]]->w << -polygon->wShift;
     }
@@ -2270,24 +2418,28 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex) {
     for (int i = 0; i < 2; i++) {
         int i2 = i * 2;
         ze[i] = interpolateLinear(vertices[v[i2]]->z, vertices[v[i2 + 1]]->z, xe1[i], xe[i], xe2[i]);
-        
+
         if (ws[i2] == ws[i2 + 1] && !(ws[i2] & 0x00FE)) {
             we[i] = interpolateLinear(ws[i2], ws[i2 + 1], xe1[i], xe[i], xe2[i]);
-            re[i] = interpolateLinear(((vertices[v[i2]]->color >> 0) & 0x3F) << 3, ((vertices[v[i2 + 1]]->color >> 0) & 0x3F) << 3, xe1[i], xe[i], xe2[i]);
-            ge[i] = interpolateLinear(((vertices[v[i2]]->color >> 6) & 0x3F) << 3, ((vertices[v[i2 + 1]]->color >> 6) & 0x3F) << 3, xe1[i], xe[i], xe2[i]);
-            be[i] = interpolateLinear(((vertices[v[i2]]->color >> 12) & 0x3F) << 3, ((vertices[v[i2 + 1]]->color >> 12) & 0x3F) << 3, xe1[i], xe[i], xe2[i]);
-            se[i] = interpolateLinear((int32_t)vertices[v[i2]]->s + 0xFFFF, (int32_t)vertices[v[i2 + 1]]->s + 0xFFFF, xe1[i], xe[i], xe2[i]) - 0xFFFF;
-            te[i] = interpolateLinear((int32_t)vertices[v[i2]]->t + 0xFFFF, (int32_t)vertices[v[i2 + 1]]->t + 0xFFFF, xe1[i], xe[i], xe2[i]) - 0xFFFF;
-        }
-        else {
+            re[i] = interpolateLinear(((vertices[v[i2]]->color >> 0) & 0x3F) << 3,
+                                      ((vertices[v[i2 + 1]]->color >> 0) & 0x3F) << 3, xe1[i], xe[i], xe2[i]);
+            ge[i] = interpolateLinear(((vertices[v[i2]]->color >> 6) & 0x3F) << 3,
+                                      ((vertices[v[i2 + 1]]->color >> 6) & 0x3F) << 3, xe1[i], xe[i], xe2[i]);
+            be[i] = interpolateLinear(((vertices[v[i2]]->color >> 12) & 0x3F) << 3,
+                                      ((vertices[v[i2 + 1]]->color >> 12) & 0x3F) << 3, xe1[i], xe[i], xe2[i]);
+            se[i] = interpolateLinear((int32_t)vertices[v[i2]]->s + 0xFFFF, (int32_t)vertices[v[i2 + 1]]->s + 0xFFFF,
+                                      xe1[i], xe[i], xe2[i]) -
+                    0xFFFF;
+            te[i] = interpolateLinear((int32_t)vertices[v[i2]]->t + 0xFFFF, (int32_t)vertices[v[i2 + 1]]->t + 0xFFFF,
+                                      xe1[i], xe[i], xe2[i]) -
+                    0xFFFF;
+        } else {
             uint32_t factor;
             if (xe[i] <= xe1[i]) {
                 factor = 0;
-            }
-            else if (xe[i] >= xe2[i]) {
+            } else if (xe[i] >= xe2[i]) {
                 factor = (1 << 9);
-            }
-            else {
+            } else {
                 uint32_t wa = (ws[i2] >> 1) + ((ws[i2] & 1) && !(ws[i2 + 1] & 1));
                 // v1.102: the 64-bit divide (__udivdi3) is only needed when the numerator
                 // does not fit in 32 bits after the shift; otherwise the same quotient
@@ -2301,11 +2453,18 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex) {
             }
 
             we[i] = interpolateFactor(factor, 9, ws[i2], ws[i2 + 1]);
-            re[i] = interpolateFactor(factor, 9, ((vertices[v[i2]]->color >> 0) & 0x3F) << 3, ((vertices[v[i2 + 1]]->color >> 0) & 0x3F) << 3);
-            ge[i] = interpolateFactor(factor, 9, ((vertices[v[i2]]->color >> 6) & 0x3F) << 3, ((vertices[v[i2 + 1]]->color >> 6) & 0x3F) << 3);
-            be[i] = interpolateFactor(factor, 9, ((vertices[v[i2]]->color >> 12) & 0x3F) << 3, ((vertices[v[i2 + 1]]->color >> 12) & 0x3F) << 3);
-            se[i] = interpolateFactor(factor, 9, (int32_t)vertices[v[i2]]->s + 0xFFFF, (int32_t)vertices[v[i2 + 1]]->s + 0xFFFF) - 0xFFFF;
-            te[i] = interpolateFactor(factor, 9, (int32_t)vertices[v[i2]]->t + 0xFFFF, (int32_t)vertices[v[i2 + 1]]->t + 0xFFFF) - 0xFFFF;
+            re[i] = interpolateFactor(factor, 9, ((vertices[v[i2]]->color >> 0) & 0x3F) << 3,
+                                      ((vertices[v[i2 + 1]]->color >> 0) & 0x3F) << 3);
+            ge[i] = interpolateFactor(factor, 9, ((vertices[v[i2]]->color >> 6) & 0x3F) << 3,
+                                      ((vertices[v[i2 + 1]]->color >> 6) & 0x3F) << 3);
+            be[i] = interpolateFactor(factor, 9, ((vertices[v[i2]]->color >> 12) & 0x3F) << 3,
+                                      ((vertices[v[i2 + 1]]->color >> 12) & 0x3F) << 3);
+            se[i] = interpolateFactor(factor, 9, (int32_t)vertices[v[i2]]->s + 0xFFFF,
+                                      (int32_t)vertices[v[i2 + 1]]->s + 0xFFFF) -
+                    0xFFFF;
+            te[i] = interpolateFactor(factor, 9, (int32_t)vertices[v[i2]]->t + 0xFFFF,
+                                      (int32_t)vertices[v[i2 + 1]]->t + 0xFFFF) -
+                    0xFFFF;
         }
     }
 
@@ -2314,8 +2473,7 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex) {
             memset(&stencilBuffer[line * 256 * 2], 0, 256 << resShift);
             stencilClear[line] = true;
         }
-    }
-    else {
+    } else {
         stencilClear[line] = false;
     }
 
@@ -2327,31 +2485,26 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex) {
         (!(disp3DCnt & BIT(5)) || (polygon->size == 3 && sharesSameIdOpaqueEdge))) {
         if (hideLeft) x1e = x2 + 1;
         if (hideRight) x4e = x3;
-        if (!(hideLeft && hideRight) && x4e <= x1e)
-            x4e = x1e + 1;
+        if (!(hideLeft && hideRight) && x4e <= x1e) x4e = x1e + 1;
     }
 
     // A duplicated top vertex in a line-shaped quad emits the far sample of
     // the collapsed first span, not the whole zero-width start.
-    if (polygon->size == 4 && polygon->alpha == 63 &&
-        !(disp3DCnt & (BIT(4) | BIT(5))) && !swappedEdges && hideLeft &&
-        line == polygonTop[polygonIndex] &&
-        vertices[v[0]]->x == vertices[v[2]]->x && vertices[v[0]]->y == vertices[v[2]]->y &&
-        x1 == x2 && x2 == x3 && x4 > x1 + 2)
+    if (polygon->size == 4 && polygon->alpha == 63 && !(disp3DCnt & (BIT(4) | BIT(5))) && !swappedEdges && hideLeft &&
+        line == polygonTop[polygonIndex] && vertices[v[0]]->x == vertices[v[2]]->x &&
+        vertices[v[0]]->y == vertices[v[2]]->y && x1 == x2 && x2 == x3 && x4 > x1 + 2)
         x1e = x4 - 1;
 
     // Once both edge chains collapse onto the same line, keep its leftmost
     // sample; ordinary left-edge hiding otherwise drops it on every row.
-    if (polygon->size == 4 && polygon->alpha == 63 &&
-        !(disp3DCnt & (BIT(4) | BIT(5))) && !swappedEdges && hideLeft &&
+    if (polygon->size == 4 && polygon->alpha == 63 && !(disp3DCnt & (BIT(4) | BIT(5))) && !swappedEdges && hideLeft &&
         vertices[v[0]]->x == vertices[v[2]]->x && vertices[v[0]]->y == vertices[v[2]]->y &&
-        vertices[v[1]]->x == vertices[v[3]]->x && vertices[v[1]]->y == vertices[v[3]]->y &&
-        line > vertices[v[0]]->y) {
+        vertices[v[1]]->x == vertices[v[3]]->x && vertices[v[1]]->y == vertices[v[3]]->y && line > vertices[v[0]]->y) {
         x1e = x1;
-        const uint32_t lineRaw = interpolateLinear(vertices[v[0]]->x << 6, vertices[v[1]]->x << 6,
-            vertices[v[0]]->y, line, vertices[v[1]]->y);
-        const uint32_t nextRaw = interpolateLinear(vertices[v[0]]->x << 6, vertices[v[1]]->x << 6,
-            vertices[v[0]]->y, line + 1, vertices[v[1]]->y);
+        const uint32_t lineRaw = interpolateLinear(vertices[v[0]]->x << 6, vertices[v[1]]->x << 6, vertices[v[0]]->y,
+                                                   line, vertices[v[1]]->y);
+        const uint32_t nextRaw = interpolateLinear(vertices[v[0]]->x << 6, vertices[v[1]]->x << 6, vertices[v[0]]->y,
+                                                   line + 1, vertices[v[1]]->y);
         // Exact half-pixel endpoints belong to the lower sample on this shared line.
         if ((lineRaw & 0x3F) == 0x20 && x1 > 0) {
             x1--;
@@ -2365,45 +2518,34 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex) {
 
     // Shared-start quads retain the next fixed-point sample at this specific
     // Q6 edge phase; include x2 instead of discarding the last covered pixel.
-    if (polygon->size == 4 && polygon->alpha == 63 &&
-        !(disp3DCnt & (BIT(4) | BIT(5))) && !swappedEdges && hideLeft &&
+    if (polygon->size == 4 && polygon->alpha == 63 && !(disp3DCnt & (BIT(4) | BIT(5))) && !swappedEdges && hideLeft &&
         vertices[v[0]]->x == vertices[v[2]]->x && vertices[v[0]]->y == vertices[v[2]]->y &&
         (vertices[v[1]]->x != vertices[v[3]]->x || vertices[v[1]]->y != vertices[v[3]]->y) &&
-        vertices[v[0]]->x < vertices[v[1]]->x && vertices[v[0]]->y < vertices[v[1]]->y &&
-        x2 > x1) {
-        const uint32_t leftRaw = interpolateLinear(vertices[v[0]]->x << 6, vertices[v[1]]->x << 6,
-            vertices[v[0]]->y, line, vertices[v[1]]->y);
-        if ((leftRaw & 0x3F) == 0x31)
-            x1e = x2;
+        vertices[v[0]]->x < vertices[v[1]]->x && vertices[v[0]]->y < vertices[v[1]]->y && x2 > x1) {
+        const uint32_t leftRaw = interpolateLinear(vertices[v[0]]->x << 6, vertices[v[1]]->x << 6, vertices[v[0]]->y,
+                                                   line, vertices[v[1]]->y);
+        if ((leftRaw & 0x3F) == 0x31) x1e = x2;
     }
 
     // On a positive X-major left edge, the edge pixel at x2 is included
     // on scanlines where the quantized edge advance equals the integer
     // slope. The bottom-most scanline also includes a collapsed edge pixel.
-    if (polygon->size == 4 && polygon->alpha == 63 &&
-        !(disp3DCnt & (BIT(4) | BIT(5))) && !swappedEdges && hideLeft &&
-        vertices[v[0]]->x < vertices[v[1]]->x &&
-        vertices[v[0]]->y < vertices[v[1]]->y &&
+    if (polygon->size == 4 && polygon->alpha == 63 && !(disp3DCnt & (BIT(4) | BIT(5))) && !swappedEdges && hideLeft &&
+        vertices[v[0]]->x < vertices[v[1]]->x && vertices[v[0]]->y < vertices[v[1]]->y &&
         vertices[v[1]]->y == vertices[v[2]]->y) {
         const int32_t leftDx = vertices[v[1]]->x - vertices[v[0]]->x;
         const int32_t leftDy = vertices[v[1]]->y - vertices[v[0]]->y;
-        if (leftDx > leftDy && leftDy > 0 && x2 >= x1 &&
-            (int32_t)(x2 - x1) == leftDx / leftDy)
-            x1e = x2;
+        if (leftDx > leftDy && leftDy > 0 && x2 >= x1 && (int32_t)(x2 - x1) == leftDx / leftDy) x1e = x2;
         if (line == polygonBot[polygonIndex] - 1 && vertices[v[1]]->y == vertices[v[2]]->y) {
-            if (x1 == x2)
-                x1e = x1;
-            if (x3 + 1 == x4)
-                x4e = x4;
+            if (x1 == x2) x1e = x1;
+            if (x3 + 1 == x4) x4e = x4;
         }
     }
 
     // When the bottom edge is clipped at the screen boundary, include both
     // scanline edge spans rather than dropping their endpoint pixels.
-    if (polygon->size == 4 && polygon->alpha == 63 &&
-        !(disp3DCnt & (BIT(4) | BIT(5))) && !swappedEdges &&
-        line == polygonBot[polygonIndex] - 1 &&
-        vertices[v[1]]->y >= 192 && vertices[v[2]]->y >= 192) {
+    if (polygon->size == 4 && polygon->alpha == 63 && !(disp3DCnt & (BIT(4) | BIT(5))) && !swappedEdges &&
+        line == polygonBot[polygonIndex] - 1 && vertices[v[1]]->y >= 192 && vertices[v[2]]->y >= 192) {
         if (x1 > 0) x1--;
         x1e = x1;
         x4e = x4;
@@ -2413,13 +2555,11 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex) {
 
     // A flat-bottom opaque quad with an X-major down-right edge has one
     // exclusive sample on swapped rows, but keeps its full closing endpoint.
-    const bool flatBottomXMajorQuad = polygon->size == 4 && polygon->alpha == 63 &&
-        !(disp3DCnt & (BIT(4) | BIT(5))) &&
-        vertices[0]->y < vertices[1]->y && vertices[1]->y == vertices[2]->y &&
-        vertices[0]->y < vertices[3]->y && vertices[3]->y < vertices[1]->y &&
-        vertices[3]->x < vertices[0]->x && vertices[0]->x < vertices[1]->x &&
-        vertices[1]->x < vertices[2]->x &&
-        vertices[1]->x - vertices[0]->x > vertices[1]->y - vertices[0]->y;
+    const bool flatBottomXMajorQuad =
+        polygon->size == 4 && polygon->alpha == 63 && !(disp3DCnt & (BIT(4) | BIT(5))) &&
+        vertices[0]->y < vertices[1]->y && vertices[1]->y == vertices[2]->y && vertices[0]->y < vertices[3]->y &&
+        vertices[3]->y < vertices[1]->y && vertices[3]->x < vertices[0]->x && vertices[0]->x < vertices[1]->x &&
+        vertices[1]->x < vertices[2]->x && vertices[1]->x - vertices[0]->x > vertices[1]->y - vertices[0]->y;
     if (flatBottomXMajorQuad && x2 > x1) {
         if (swappedEdges && !horizontal && x1e == x1)
             x1e = x2;
@@ -2435,10 +2575,12 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex) {
         line > vertices[v[0]]->y && line <= vertices[v[1]]->y) {
         const uint32_t rowX1 = x1;
         const bool deferEnd = (x2 > x1);
-        uint32_t previousX1 = interpolateLinear(vertices[v[0]]->x << 1, vertices[v[1]]->x << 1,
-            vertices[v[0]]->y, line - 1, vertices[v[1]]->y) + 1;
-        uint32_t previousX2 = interpolateLinear(vertices[v[0]]->x << 1, vertices[v[1]]->x << 1,
-            vertices[v[0]]->y, line, vertices[v[1]]->y) + 1;
+        uint32_t previousX1 = interpolateLinear(vertices[v[0]]->x << 1, vertices[v[1]]->x << 1, vertices[v[0]]->y,
+                                                line - 1, vertices[v[1]]->y) +
+                              1;
+        uint32_t previousX2 = interpolateLinear(vertices[v[0]]->x << 1, vertices[v[1]]->x << 1, vertices[v[0]]->y, line,
+                                                vertices[v[1]]->y) +
+                              1;
         previousX1 >>= 1;
         previousX2 >>= 1;
         if (previousX2 > previousX1) previousX2--;
@@ -2446,8 +2588,7 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex) {
             x1 = previousX2;
             x1e = previousX2;
         }
-        if (deferEnd)
-            x2 = rowX1;
+        if (deferEnd) x2 = rowX1;
     }
 
 #if NOODS_GX_SPAN_COVERAGE
@@ -2464,15 +2605,22 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex) {
     }
 #endif
     // v1.80: hoist the loop-invariant half of the outline-edge test.
-    const bool topQuadOutlineRow = polygon->size == 4 && polygon->alpha == 63 &&
-        (disp3DCnt & BIT(5)) && shallowXMajorEdge && line == polygonTop[polygonIndex] + 1;
+    const bool topQuadOutlineRow = polygon->size == 4 && polygon->alpha == 63 && (disp3DCnt & BIT(5)) &&
+                                   shallowXMajorEdge && line == polygonTop[polygonIndex] + 1;
 
     int lastS = 0xFFFF, lastT = 0xFFFF;
     uint32_t texel;
 
     // v1.75: DDA for linear spans (factor==-1) — avoid per-pixel divisions
-    struct DDA { int32_t cur; int32_t q; int32_t r; int32_t err; bool inc; int w; };
-    auto initDDA = [](DDA &d, uint32_t v0, uint32_t v1, int spanW){
+    struct DDA {
+        int32_t cur;
+        int32_t q;
+        int32_t r;
+        int32_t err;
+        bool inc;
+        int w;
+    };
+    auto initDDA = [](DDA &d, uint32_t v0, uint32_t v1, int spanW) {
         d.w = spanW;
         if (v0 <= v1) {
             uint32_t delta = v1 - v0;
@@ -2491,512 +2639,569 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex) {
         }
     };
     bool isLinear = (we[0] == we[1] && !(we[0] & 0x7F) && polygon->alpha != 0);
-    int spanW = (int)(x4 - x1); if (spanW <= 0) spanW = 1;
+    int spanW = (int)(x4 - x1);
+    if (spanW <= 0) spanW = 1;
     DDA dDepth, dR, dG, dB, dS, dT;
     if (isLinear) {
-        if (polygon->wBuffer) initDDA(dDepth, we[0], we[1], spanW);
-        else initDDA(dDepth, ze[0], ze[1], spanW);
+        if (polygon->wBuffer)
+            initDDA(dDepth, we[0], we[1], spanW);
+        else
+            initDDA(dDepth, ze[0], ze[1], spanW);
         initDDA(dR, re[0], re[1], spanW);
         initDDA(dG, ge[0], ge[1], spanW);
         initDDA(dB, be[0], be[1], spanW);
         if (polygon->textureFmt != 0) {
-            initDDA(dS, se[0]+0xFFFF, se[1]+0xFFFF, spanW);
-            initDDA(dT, te[0]+0xFFFF, te[1]+0xFFFF, spanW);
+            initDDA(dS, se[0] + 0xFFFF, se[1] + 0xFFFF, spanW);
+            initDDA(dT, te[0] + 0xFFFF, te[1] + 0xFFFF, spanW);
         }
     }
     V180_PROFILE_ADD(6, V180_PROFILE_TICK() - edgeStart);
     V180_PROFILE_INC(8);
-    if (isLinear) V180_PROFILE_INC(9);
-    else V180_PROFILE_INC(11);
+    if (isLinear)
+        V180_PROFILE_INC(9);
+    else
+        V180_PROFILE_INC(11);
     struct DDAGuard {
-        DDA *a,*b,*c,*d,*e,*f;
-        DDAGuard(DDA *aa,DDA *bb,DDA *cc,DDA *dd,DDA *ee,DDA *ff):a(aa),b(bb),c(cc),d(dd),e(ee),f(ff){}
-        ~DDAGuard(){ auto s=[](DDA *p){ if(!p) return; if(p->inc){ p->cur+=p->q; p->err+=p->r; if(p->err>=p->w){p->cur++; p->err-=p->w;}} else { p->cur-=p->q; p->err+=p->r; if(p->err>=p->w){p->cur--; p->err-=p->w;}}}; s(a); s(b); s(c); s(d); s(e); s(f); }
+        DDA *a, *b, *c, *d, *e, *f;
+        DDAGuard(DDA *aa, DDA *bb, DDA *cc, DDA *dd, DDA *ee, DDA *ff) : a(aa), b(bb), c(cc), d(dd), e(ee), f(ff) {}
+        ~DDAGuard()
+        {
+            auto s = [](DDA *p) {
+                if (!p) return;
+                if (p->inc) {
+                    p->cur += p->q;
+                    p->err += p->r;
+                    if (p->err >= p->w) {
+                        p->cur++;
+                        p->err -= p->w;
+                    }
+                } else {
+                    p->cur -= p->q;
+                    p->err += p->r;
+                    if (p->err >= p->w) {
+                        p->cur--;
+                        p->err -= p->w;
+                    }
+                }
+            };
+            s(a);
+            s(b);
+            s(c);
+            s(d);
+            s(e);
+            s(f);
+        }
     };
     if (isLinear) {
-    for (uint32_t x = x1; x < x4; x++) {
-        DDAGuard _guard(&dDepth, &dR, &dG, &dB, polygon->textureFmt? &dS:nullptr, polygon->textureFmt? &dT:nullptr);
-        if (!horizontal && polygon->alpha == 0 && x == x2 + 1 && x3 > x2)
-            x = x3;
+        for (uint32_t x = x1; x < x4; x++) {
+            DDAGuard _guard(&dDepth, &dR, &dG, &dB, polygon->textureFmt ? &dS : nullptr,
+                            polygon->textureFmt ? &dT : nullptr);
+            if (!horizontal && polygon->alpha == 0 && x == x2 + 1 && x3 > x2) x = x3;
 
-        if (x >= (256 << resShift))
-            break;
+            if (x >= (256 << resShift)) break;
 
-        bool layer = 0;
-        int i = line * 256 * 2 + x;
+            bool layer = 0;
+            int i = line * 256 * 2 + x;
 
-        // v1.75 linear fast path — DDA (no per-pixel div)
-        int32_t depth = dDepth.cur;
-        if (polygon->wBuffer) {
-            if (polygon->wShift > 0) depth <<= polygon->wShift;
-            else if (polygon->wShift < 0) depth >>= -polygon->wShift;
-        }
-
-        bool depthPass[2];
-        if (polygon->depthTestEqual) {
-            uint32_t margin = (polygon->wBuffer ? 0xFF : 0x200);
-            depthPass[0] = (depthBuffer[0][i] >= depth - margin && depthBuffer[0][i] <= depth + margin);
-            depthPass[1] = (disp3DCnt & BIT(4)) && (attribBuffer[0][i] & BIT(14)) &&
-                (depthBuffer[1][i] >= depth - margin && depthBuffer[1][i] <= depth + margin);
-        }
-        else {
-            bool topQuadOutlineEdge = topQuadOutlineRow && x >= (int)x3;
-            bool sameIdOutlineEdge = topQuadOutlineEdge && (attribBuffer[0][i] & BIT(14)) &&
-                ((attribBuffer[0][i] & 0x3F) == polygon->id);
-            uint32_t pixelDepth24 = (uint32_t)depth & 0x00FFFFFF;
-            bool wrappedDepthPass = (((uint32_t)depthBuffer[0][i] & 0x00FFFFFF) > pixelDepth24);
-            depthPass[0] = (depthBuffer[0][i] > depth) || (sameIdOutlineEdge && wrappedDepthPass);
-            depthPass[1] = (disp3DCnt & BIT(4)) && (attribBuffer[0][i] & BIT(14)) &&
-                (depthBuffer[1][i] > depth);
-        }
-
-        if (polygon->mode == 3) {
-            if (polygon->id == 0) {
-                if (!depthPass[0]) stencilBuffer[i] |= BIT(0);
-                if (!depthPass[1]) stencilBuffer[i] |= BIT(1);
-                continue;
+            // v1.75 linear fast path — DDA (no per-pixel div)
+            int32_t depth = dDepth.cur;
+            if (polygon->wBuffer) {
+                if (polygon->wShift > 0)
+                    depth <<= polygon->wShift;
+                else if (polygon->wShift < 0)
+                    depth >>= -polygon->wShift;
             }
-            else if (!depthPass[0] || !(stencilBuffer[i] & BIT(0)) || (attribBuffer[0][i] & 0x3F) == polygon->id) {
-                if (!depthPass[1] || !(stencilBuffer[i] & BIT(1)) || (attribBuffer[1][i] & 0x3F) == polygon->id)
+
+            bool depthPass[2];
+            if (polygon->depthTestEqual) {
+                uint32_t margin = (polygon->wBuffer ? 0xFF : 0x200);
+                depthPass[0] = (depthBuffer[0][i] >= depth - margin && depthBuffer[0][i] <= depth + margin);
+                depthPass[1] = (disp3DCnt & BIT(4)) && (attribBuffer[0][i] & BIT(14)) &&
+                               (depthBuffer[1][i] >= depth - margin && depthBuffer[1][i] <= depth + margin);
+            } else {
+                bool topQuadOutlineEdge = topQuadOutlineRow && x >= (int)x3;
+                bool sameIdOutlineEdge = topQuadOutlineEdge && (attribBuffer[0][i] & BIT(14)) &&
+                                         ((attribBuffer[0][i] & 0x3F) == polygon->id);
+                uint32_t pixelDepth24 = (uint32_t)depth & 0x00FFFFFF;
+                bool wrappedDepthPass = (((uint32_t)depthBuffer[0][i] & 0x00FFFFFF) > pixelDepth24);
+                depthPass[0] = (depthBuffer[0][i] > depth) || (sameIdOutlineEdge && wrappedDepthPass);
+                depthPass[1] = (disp3DCnt & BIT(4)) && (attribBuffer[0][i] & BIT(14)) && (depthBuffer[1][i] > depth);
+            }
+
+            if (polygon->mode == 3) {
+                if (polygon->id == 0) {
+                    if (!depthPass[0]) stencilBuffer[i] |= BIT(0);
+                    if (!depthPass[1]) stencilBuffer[i] |= BIT(1);
                     continue;
+                } else if (!depthPass[0] || !(stencilBuffer[i] & BIT(0)) ||
+                           (attribBuffer[0][i] & 0x3F) == polygon->id) {
+                    if (!depthPass[1] || !(stencilBuffer[i] & BIT(1)) || (attribBuffer[1][i] & 0x3F) == polygon->id)
+                        continue;
+                    layer = 1;
+                }
+            } else if (!depthPass[0]) {
+                if (!depthPass[1]) continue;
                 layer = 1;
             }
-        }
-        else if (!depthPass[0]) {
-            if (!depthPass[1])
-                continue;
-            layer = 1;
-        }
 
-        uint32_t rv = (uint32_t)dR.cur >> 3;
-        uint32_t gv = (uint32_t)dG.cur >> 3;
-        uint32_t bv = (uint32_t)dB.cur >> 3;
-        uint32_t color = ((polygon->alpha ? polygon->alpha : 0x3F) << 18) | (bv << 12) | (gv << 6) | rv;
+            uint32_t rv = (uint32_t)dR.cur >> 3;
+            uint32_t gv = (uint32_t)dG.cur >> 3;
+            uint32_t bv = (uint32_t)dB.cur >> 3;
+            uint32_t color = ((polygon->alpha ? polygon->alpha : 0x3F) << 18) | (bv << 12) | (gv << 6) | rv;
 
-        if (polygon->textureFmt != 0) {
-            int s = (int)(dS.cur - 0xFFFF) >> 4;
-            int t = (int)(dT.cur - 0xFFFF) >> 4;
+            if (polygon->textureFmt != 0) {
+                int s = (int)(dS.cur - 0xFFFF) >> 4;
+                int t = (int)(dT.cur - 0xFFFF) >> 4;
 
-            if (s != lastS || t != lastT) {
-                lastS = s; lastT = t;
-                texel = readTextureCached(polygonIndex, polygon, s, t);
-            }
+                if (s != lastS || t != lastT) {
+                    lastS = s;
+                    lastT = t;
+                    texel = readTextureCached(polygonIndex, polygon, s, t);
+                }
 
-            switch (polygon->mode) {
-            case 0: {
-                uint8_t r = ((((texel >> 0) & 0x3F) + 1) * (((color >> 0) & 0x3F) + 1) - 1) / 64;
-                uint8_t g = ((((texel >> 6) & 0x3F) + 1) * (((color >> 6) & 0x3F) + 1) - 1) / 64;
-                uint8_t b = ((((texel >> 12) & 0x3F) + 1) * (((color >> 12) & 0x3F) + 1) - 1) / 64;
-                uint8_t a = ((((texel >> 18) & 0x3F) + 1) * (((color >> 18) & 0x3F) + 1) - 1) / 64;
-                color = (a << 18) | (b << 12) | (g << 6) | r;
-                break;
-            }
+                switch (polygon->mode) {
+                case 0: {
+                    uint8_t r = ((((texel >> 0) & 0x3F) + 1) * (((color >> 0) & 0x3F) + 1) - 1) / 64;
+                    uint8_t g = ((((texel >> 6) & 0x3F) + 1) * (((color >> 6) & 0x3F) + 1) - 1) / 64;
+                    uint8_t b = ((((texel >> 12) & 0x3F) + 1) * (((color >> 12) & 0x3F) + 1) - 1) / 64;
+                    uint8_t a = ((((texel >> 18) & 0x3F) + 1) * (((color >> 18) & 0x3F) + 1) - 1) / 64;
+                    color = (a << 18) | (b << 12) | (g << 6) | r;
+                    break;
+                }
 
-            case 1:
-            case 3: {
-                uint8_t at = ((texel >> 18) & 0x3F);
-                uint8_t r = (((texel >> 0) & 0x3F) * at + ((color >> 0) & 0x3F) * (63 - at)) / 64;
-                uint8_t g = (((texel >> 6) & 0x3F) * at + ((color >> 6) & 0x3F) * (63 - at)) / 64;
-                uint8_t b = (((texel >> 12) & 0x3F) * at + ((color >> 12) & 0x3F) * (63 - at)) / 64;
-                uint8_t a = ((color >> 18) & 0x3F);
-                color = (a << 18) | (b << 12) | (g << 6) | r;
-                break;
-            }
+                case 1:
+                case 3: {
+                    uint8_t at = ((texel >> 18) & 0x3F);
+                    uint8_t r = (((texel >> 0) & 0x3F) * at + ((color >> 0) & 0x3F) * (63 - at)) / 64;
+                    uint8_t g = (((texel >> 6) & 0x3F) * at + ((color >> 6) & 0x3F) * (63 - at)) / 64;
+                    uint8_t b = (((texel >> 12) & 0x3F) * at + ((color >> 12) & 0x3F) * (63 - at)) / 64;
+                    uint8_t a = ((color >> 18) & 0x3F);
+                    color = (a << 18) | (b << 12) | (g << 6) | r;
+                    break;
+                }
 
-            case 2: {
+                case 2: {
+                    uint32_t toon = rgba5ToRgba6(toonTable[(color & 0x3F) / 2]);
+                    uint8_t r, g, b;
+
+                    if (disp3DCnt & BIT(1)) {
+                        r = ((((texel >> 0) & 0x3F) + 1) * (((color >> 0) & 0x3F) + 1) - 1) / 64;
+                        g = ((((texel >> 6) & 0x3F) + 1) * (((color >> 6) & 0x3F) + 1) - 1) / 64;
+                        b = ((((texel >> 12) & 0x3F) + 1) * (((color >> 12) & 0x3F) + 1) - 1) / 64;
+                        r += ((toon >> 0) & 0x3F);
+                        if (r > 63) r = 63;
+                        g += ((toon >> 6) & 0x3F);
+                        if (g > 63) g = 63;
+                        b += ((toon >> 12) & 0x3F);
+                        if (b > 63) b = 63;
+                    } else {
+                        r = ((((texel >> 0) & 0x3F) + 1) * (((toon >> 0) & 0x3F) + 1) - 1) / 64;
+                        g = ((((texel >> 6) & 0x3F) + 1) * (((toon >> 6) & 0x3F) + 1) - 1) / 64;
+                        b = ((((texel >> 12) & 0x3F) + 1) * (((toon >> 12) & 0x3F) + 1) - 1) / 64;
+                    }
+
+                    uint8_t a = ((((texel >> 18) & 0x3F) + 1) * (((color >> 18) & 0x3F) + 1) - 1) / 64;
+                    color = (a << 18) | (b << 12) | (g << 6) | r;
+                    break;
+                }
+                }
+            } else if (polygon->mode == 2) {
                 uint32_t toon = rgba5ToRgba6(toonTable[(color & 0x3F) / 2]);
                 uint8_t r, g, b;
 
                 if (disp3DCnt & BIT(1)) {
-                    r = ((((texel >> 0) & 0x3F) + 1) * (((color >> 0) & 0x3F) + 1) - 1) / 64;
-                    g = ((((texel >> 6) & 0x3F) + 1) * (((color >> 6) & 0x3F) + 1) - 1) / 64;
-                    b = ((((texel >> 12) & 0x3F) + 1) * (((color >> 12) & 0x3F) + 1) - 1) / 64;
-                    r += ((toon >> 0) & 0x3F); if (r > 63) r = 63;
-                    g += ((toon >> 6) & 0x3F); if (g > 63) g = 63;
-                    b += ((toon >> 12) & 0x3F); if (b > 63) b = 63;
-                }
-                else {
-                    r = ((((texel >> 0) & 0x3F) + 1) * (((toon >> 0) & 0x3F) + 1) - 1) / 64;
-                    g = ((((texel >> 6) & 0x3F) + 1) * (((toon >> 6) & 0x3F) + 1) - 1) / 64;
-                    b = ((((texel >> 12) & 0x3F) + 1) * (((toon >> 12) & 0x3F) + 1) - 1) / 64;
+                    r = ((color >> 0) & 0x3F) + ((toon >> 0) & 0x3F);
+                    if (r > 63) r = 63;
+                    g = ((color >> 6) & 0x3F) + ((toon >> 6) & 0x3F);
+                    if (g > 63) g = 63;
+                    b = ((color >> 12) & 0x3F) + ((toon >> 12) & 0x3F);
+                    if (b > 63) b = 63;
+                } else {
+                    r = ((toon >> 0) & 0x3F);
+                    g = ((toon >> 6) & 0x3F);
+                    b = ((toon >> 12) & 0x3F);
                 }
 
-                uint8_t a = ((((texel >> 18) & 0x3F) + 1) * (((color >> 18) & 0x3F) + 1) - 1) / 64;
-                color = (a << 18) | (b << 12) | (g << 6) | r;
-                break;
-            }}
-        }
-        else if (polygon->mode == 2) {
-            uint32_t toon = rgba5ToRgba6(toonTable[(color & 0x3F) / 2]);
-            uint8_t r, g, b;
-
-            if (disp3DCnt & BIT(1)) {
-                r = ((color >> 0) & 0x3F) + ((toon >> 0) & 0x3F); if (r > 63) r = 63;
-                g = ((color >> 6) & 0x3F) + ((toon >> 6) & 0x3F); if (g > 63) g = 63;
-                b = ((color >> 12) & 0x3F) + ((toon >> 12) & 0x3F); if (b > 63) b = 63;
-            }
-            else {
-                r = ((toon >> 0) & 0x3F);
-                g = ((toon >> 6) & 0x3F);
-                b = ((toon >> 12) & 0x3F);
+                color = (color & 0xFC0000) | (b << 12) | (g << 6) | r;
             }
 
-            color = (color & 0xFC0000) | (b << 12) | (g << 6) | r;
-        }
+            if (!(color & 0xFC0000) || ((x < x1e || x >= x4e) && ((color >> 18) == 0x3F || !(disp3DCnt & BIT(3)))))
+                continue;
 
-        if (!(color & 0xFC0000) || ((x < x1e || x >= x4e) && ((color >> 18) == 0x3F || !(disp3DCnt & BIT(3)))))
-            continue;
+            if ((color >> 18) == 0x3F) {
+                uint8_t edgeAlpha = 0x3F;
+                bool edge = (x <= x2 || x >= x3 || horizontal);
 
-        if ((color >> 18) == 0x3F) {
-            uint8_t edgeAlpha = 0x3F;
-            bool edge = (x <= x2 || x >= x3 || horizontal);
+                if ((disp3DCnt & BIT(4)) && layer == 0 && edge) {
+                    framebuffer[1][i] = framebuffer[0][i];
+                    depthBuffer[1][i] = depthBuffer[0][i];
+                    attribBuffer[1][i] = attribBuffer[0][i];
 
-            if ((disp3DCnt & BIT(4)) && layer == 0 && edge) {
-                framebuffer[1][i] = framebuffer[0][i];
-                depthBuffer[1][i] = depthBuffer[0][i];
-                attribBuffer[1][i] = attribBuffer[0][i];
+                    if (x <= x2 && x >= x3) {
+                        uint8_t leftAlpha = interpolateLinear(x1a, x2a, x1, x, x2);
+                        uint8_t rightAlpha = interpolateLinear(x3a, x4a, x3, x, x4);
+                        edgeAlpha = (leftAlpha > rightAlpha) ? leftAlpha : rightAlpha;
+                    } else if (x <= x2)
+                        edgeAlpha = interpolateLinear(x1a, x2a, x1, x, x2);
+                    else if (x >= x3)
+                        edgeAlpha = interpolateLinear(x3a, x4a, x3, x, x4);
 
-                if (x <= x2 && x >= x3) {
-                    uint8_t leftAlpha = interpolateLinear(x1a, x2a, x1, x, x2);
-                    uint8_t rightAlpha = interpolateLinear(x3a, x4a, x3, x, x4);
-                    edgeAlpha = (leftAlpha > rightAlpha) ? leftAlpha : rightAlpha;
-                }
-                else if (x <= x2)
-                    edgeAlpha = interpolateLinear(x1a, x2a, x1, x, x2);
-                else if (x >= x3)
-                    edgeAlpha = interpolateLinear(x3a, x4a, x3, x, x4);
-
-                // DS edge coverage uses a truncated 18-bit reciprocal. A few
-                // X-major endpoint samples therefore have exactly zero coverage
-                // even when the linear edge-alpha interpolation rounds above zero.
-                if (aaRightXMajor && !swappedEdges && x > x2 && x >= x3 &&
-                    polygon->alpha == 63 && polygon->size > 4) {
-                    int edgeDx = abs(aaRightX1 - aaRightX0);
-                    int edgeDy = aaRightY1 - aaRightY0;
-                    if (edgeDx > 0 && edgeDy > 0) {
-                        int increment = edgeDx * ((1 << 18) / edgeDy);
-                        if (increment > 0x40000) {
-                            bool negative = aaRightX1 < aaRightX0;
-                            int dx = negative ? 0x60000 : (increment - 0x20000);
-                            dx += (line - aaRightY0) * increment;
-                            int dxWhole = dx >> 18;
-                            int length = (negative ? ((dx + increment) >> 18) - dxWhole :
-                                dxWhole - ((dx - increment) >> 18));
-                            int startX = negative ? edgeDx - dxWhole : dxWhole;
-                            startX = startX - length + 1;
-                            int xMin = (aaRightX0 < aaRightX1) ? aaRightX0 : aaRightX1;
-                            int xMax = ((aaRightX0 > aaRightX1) ? aaRightX0 : aaRightX1) - 1;
-                            int edgeEnd = negative ? aaRightX0 - dxWhole : aaRightX0 + dxWhole;
-                            if (edgeEnd < xMin) edgeEnd = xMin;
-                            if (edgeEnd > xMax) edgeEnd = xMax;
-                            int edgeStart = xMin + startX;
-                            if ((int)x >= edgeStart && (int)x <= edgeEnd) {
-                                int startCov = (((startX << 10) + 0x1FF) * edgeDy) / edgeDx;
-                                int xCov = (startCov & 0x3FF) + ((int)x - edgeStart) * ((edgeDy << 10) / edgeDx);
-                                int coverage = 31 - (xCov >> 5);
-                                if (coverage <= 0) edgeAlpha = 0;
+                    // DS edge coverage uses a truncated 18-bit reciprocal. A few
+                    // X-major endpoint samples therefore have exactly zero coverage
+                    // even when the linear edge-alpha interpolation rounds above zero.
+                    if (aaRightXMajor && !swappedEdges && x > x2 && x >= x3 && polygon->alpha == 63 &&
+                        polygon->size > 4) {
+                        int edgeDx = abs(aaRightX1 - aaRightX0);
+                        int edgeDy = aaRightY1 - aaRightY0;
+                        if (edgeDx > 0 && edgeDy > 0) {
+                            int increment = edgeDx * ((1 << 18) / edgeDy);
+                            if (increment > 0x40000) {
+                                bool negative = aaRightX1 < aaRightX0;
+                                int dx = negative ? 0x60000 : (increment - 0x20000);
+                                dx += (line - aaRightY0) * increment;
+                                int dxWhole = dx >> 18;
+                                int length = (negative ? ((dx + increment) >> 18) - dxWhole
+                                                       : dxWhole - ((dx - increment) >> 18));
+                                int startX = negative ? edgeDx - dxWhole : dxWhole;
+                                startX = startX - length + 1;
+                                int xMin = (aaRightX0 < aaRightX1) ? aaRightX0 : aaRightX1;
+                                int xMax = ((aaRightX0 > aaRightX1) ? aaRightX0 : aaRightX1) - 1;
+                                int edgeEnd = negative ? aaRightX0 - dxWhole : aaRightX0 + dxWhole;
+                                if (edgeEnd < xMin) edgeEnd = xMin;
+                                if (edgeEnd > xMax) edgeEnd = xMax;
+                                int edgeStart = xMin + startX;
+                                if ((int)x >= edgeStart && (int)x <= edgeEnd) {
+                                    int startCov = (((startX << 10) + 0x1FF) * edgeDy) / edgeDx;
+                                    int xCov = (startCov & 0x3FF) + ((int)x - edgeStart) * ((edgeDy << 10) / edgeDx);
+                                    int coverage = 31 - (xCov >> 5);
+                                    if (coverage <= 0) edgeAlpha = 0;
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            framebuffer[layer][i] = BIT(26) | color;
-            depthBuffer[layer][i] = depth;
-            attribBuffer[layer][i] = (attribBuffer[layer][i] & 0x0FC0) | (edgeAlpha << 15) |
-                (edge << 14) | (polygon->fog << 13) | polygon->id;
-        }
-        else if (!(attribBuffer[layer][i] & BIT(12)) || ((attribBuffer[layer][i] >> 6) & 0x3F) != polygon->id) {
-            framebuffer[layer][i] = BIT(26) | (((disp3DCnt & BIT(3)) && (framebuffer[layer][i] & 0xFC0000)) ?
-                interpolateColor(framebuffer[layer][i], color, 0, color >> 18, 63) : color);
-            if (polygon->transNewDepth) depthBuffer[layer][i] = depth;
-            attribBuffer[layer][i] = (attribBuffer[layer][i] & (0x1FC03F | (polygon->fog << 13))) | BIT(12) | (polygon->id << 6);
+                framebuffer[layer][i] = BIT(26) | color;
+                depthBuffer[layer][i] = depth;
+                attribBuffer[layer][i] = (attribBuffer[layer][i] & 0x0FC0) | (edgeAlpha << 15) | (edge << 14) |
+                                         (polygon->fog << 13) | polygon->id;
+            } else if (!(attribBuffer[layer][i] & BIT(12)) || ((attribBuffer[layer][i] >> 6) & 0x3F) != polygon->id) {
+                framebuffer[layer][i] =
+                    BIT(26) | (((disp3DCnt & BIT(3)) && (framebuffer[layer][i] & 0xFC0000))
+                                   ? interpolateColor(framebuffer[layer][i], color, 0, color >> 18, 63)
+                                   : color);
+                if (polygon->transNewDepth) depthBuffer[layer][i] = depth;
+                attribBuffer[layer][i] =
+                    (attribBuffer[layer][i] & (0x1FC03F | (polygon->fog << 13))) | BIT(12) | (polygon->id << 6);
 
-            if ((disp3DCnt & BIT(4)) && layer == 0 && (attribBuffer[0][i] & BIT(14))) {
-                framebuffer[1][i] = BIT(26) | (((disp3DCnt & BIT(3)) && (framebuffer[1][i] & 0xFC0000)) ?
-                    interpolateColor(framebuffer[1][i], color, 0, color >> 18, 63) : color);
-                if (polygon->transNewDepth) depthBuffer[1][i] = depth;
-                attribBuffer[1][i] = (attribBuffer[1][i] & (0x1FC03F | (polygon->fog << 13))) | BIT(12) | (polygon->id << 6);
+                if ((disp3DCnt & BIT(4)) && layer == 0 && (attribBuffer[0][i] & BIT(14))) {
+                    framebuffer[1][i] = BIT(26) | (((disp3DCnt & BIT(3)) && (framebuffer[1][i] & 0xFC0000))
+                                                       ? interpolateColor(framebuffer[1][i], color, 0, color >> 18, 63)
+                                                       : color);
+                    if (polygon->transNewDepth) depthBuffer[1][i] = depth;
+                    attribBuffer[1][i] =
+                        (attribBuffer[1][i] & (0x1FC03F | (polygon->fog << 13))) | BIT(12) | (polygon->id << 6);
+                }
             }
         }
-    }
     } else {
-    // Field loads hoisted out of the per-pixel span loop: the compiler cannot
-    // prove the framebuffer/depth/attrib stores don't alias the polygon object.
-    const auto pId = polygon->id;
-    const auto pWShift = polygon->wShift;
-    const auto pMode = polygon->mode;
-    const auto pFog = polygon->fog;
-    const auto pAlpha = polygon->alpha;
-    const auto pTransNewDepth = polygon->transNewDepth;
-    const auto pWBuffer = polygon->wBuffer;
-    const auto pTextureFmt = polygon->textureFmt;
-    const auto pSize = polygon->size;
-    const auto pDepthTestEqual = polygon->depthTestEqual;
-    const uint32_t seB0 = se[0] + 0xFFFF, seB1 = se[1] + 0xFFFF;
-    const uint32_t teB0 = te[0] + 0xFFFF, teB1 = te[1] + 0xFFFF;
-    // v1.101: the common perspective span case runs in a separate, register-friendly routine.
-    if (!resShift && pAlpha != 0 && pMode == 0 && !pDepthTestEqual && !topQuadOutlineRow &&
-        !(we[0] == we[1] && !(we[0] & 0x7F)) && x4 > x1) {
-        SpanCtx c;
-        c.polygon = polygon; c.polygonIndex = polygonIndex; c.line = line;
-        c.x1 = x1; c.x2 = x2; c.x3 = x3; c.x4 = x4; c.x1e = x1e; c.x4e = x4e;
-        c.x1a = x1a; c.x2a = x2a; c.x3a = x3a; c.x4a = x4a;
-        c.w0 = we[0]; c.w1 = we[1]; c.z0 = ze[0]; c.z1 = ze[1];
-        c.r0 = re[0]; c.r1 = re[1]; c.g0 = ge[0]; c.g1 = ge[1]; c.b0 = be[0]; c.b1 = be[1];
-        c.sB0 = seB0; c.sB1 = seB1; c.tB0 = teB0; c.tB1 = teB1;
-        c.aaRightX0 = aaRightX0; c.aaRightY0 = aaRightY0; c.aaRightX1 = aaRightX1; c.aaRightY1 = aaRightY1;
-        c.horizontal = horizontal; c.aaRightXMajor = aaRightXMajor; c.swappedEdges = swappedEdges;
-        drawSpanPersp(c);
-        return;
-    }
-    for (uint32_t x = x1; x < x4; x++) {
-        if (!horizontal && pAlpha == 0 && x == x2 + 1 && x3 > x2)
-            x = x3;
-
-        if (x >= (256 << resShift))
-            break;
-
-        bool layer = 0;
-        int i = line * 256 * 2 + x;
-
-        uint32_t factor;
-        if (we[0] == we[1] && !(we[0] & 0x7F))
-            factor = -1;
-        else if (x <= x1)
-            factor = 0;
-        else if (x >= x4)
-            factor = (1 << 8);
-        // Constant W across the span: 256*W*a / (W*(x4-x1)) == (a << 8) / (x4-x1)
-        // exactly, so the divisor is just the span length and the magic-multiply
-        // divider applies (udivSpan) instead of a hardware divide per pixel.
-        else if (we[0] == we[1])
-            factor = udivSpan((x - x1) << 8, x4 - x1);
-        else if (resShift && ((x - x1) >> 8))
-            factor = (uint64_t(we[0] * (x - x1)) << 8) / (we[1] * (x4 - x) + we[0] * (x - x1));
-        else
-            factor = ((we[0] * (x - x1)) << 8) / (we[1] * (x4 - x) + we[0] * (x - x1));
-
-        int32_t depth;
-        if (pWBuffer) {
-            depth = (factor == -1) ? interpolateLinear(we[0], we[1], x1, x, x4) :
-                interpolateFactor(factor, 8, we[0], we[1]);
-            if (pWShift > 0)
-                depth <<= pWShift;
-            else if (pWShift < 0)
-                depth >>= -pWShift;
+        // Field loads hoisted out of the per-pixel span loop: the compiler cannot
+        // prove the framebuffer/depth/attrib stores don't alias the polygon object.
+        const auto pId = polygon->id;
+        const auto pWShift = polygon->wShift;
+        const auto pMode = polygon->mode;
+        const auto pFog = polygon->fog;
+        const auto pAlpha = polygon->alpha;
+        const auto pTransNewDepth = polygon->transNewDepth;
+        const auto pWBuffer = polygon->wBuffer;
+        const auto pTextureFmt = polygon->textureFmt;
+        const auto pSize = polygon->size;
+        const auto pDepthTestEqual = polygon->depthTestEqual;
+        const uint32_t seB0 = se[0] + 0xFFFF, seB1 = se[1] + 0xFFFF;
+        const uint32_t teB0 = te[0] + 0xFFFF, teB1 = te[1] + 0xFFFF;
+        // v1.101: the common perspective span case runs in a separate, register-friendly routine.
+        if (!resShift && pAlpha != 0 && pMode == 0 && !pDepthTestEqual && !topQuadOutlineRow &&
+            !(we[0] == we[1] && !(we[0] & 0x7F)) && x4 > x1) {
+            SpanCtx c;
+            c.polygon = polygon;
+            c.polygonIndex = polygonIndex;
+            c.line = line;
+            c.x1 = x1;
+            c.x2 = x2;
+            c.x3 = x3;
+            c.x4 = x4;
+            c.x1e = x1e;
+            c.x4e = x4e;
+            c.x1a = x1a;
+            c.x2a = x2a;
+            c.x3a = x3a;
+            c.x4a = x4a;
+            c.w0 = we[0];
+            c.w1 = we[1];
+            c.z0 = ze[0];
+            c.z1 = ze[1];
+            c.r0 = re[0];
+            c.r1 = re[1];
+            c.g0 = ge[0];
+            c.g1 = ge[1];
+            c.b0 = be[0];
+            c.b1 = be[1];
+            c.sB0 = seB0;
+            c.sB1 = seB1;
+            c.tB0 = teB0;
+            c.tB1 = teB1;
+            c.aaRightX0 = aaRightX0;
+            c.aaRightY0 = aaRightY0;
+            c.aaRightX1 = aaRightX1;
+            c.aaRightY1 = aaRightY1;
+            c.horizontal = horizontal;
+            c.aaRightXMajor = aaRightXMajor;
+            c.swappedEdges = swappedEdges;
+            drawSpanPersp(c);
+            return;
         }
-        else {
-            depth = interpolateLinear(ze[0], ze[1], x1, x, x4);
-        }
+        for (uint32_t x = x1; x < x4; x++) {
+            if (!horizontal && pAlpha == 0 && x == x2 + 1 && x3 > x2) x = x3;
 
-        bool depthPass[2];
-        if (pDepthTestEqual) {
-            uint32_t margin = (pWBuffer ? 0xFF : 0x200);
-            depthPass[0] = (depthBuffer[0][i] >= depth - margin && depthBuffer[0][i] <= depth + margin);
-            depthPass[1] = (disp3DCnt & BIT(4)) && (attribBuffer[0][i] & BIT(14)) &&
-                (depthBuffer[1][i] >= depth - margin && depthBuffer[1][i] <= depth + margin);
-        }
-        else {
-            bool topQuadOutlineEdge = topQuadOutlineRow && x >= (int)x3;
-            bool sameIdOutlineEdge = topQuadOutlineEdge && (attribBuffer[0][i] & BIT(14)) &&
-                ((attribBuffer[0][i] & 0x3F) == pId);
-            uint32_t pixelDepth24 = (uint32_t)depth & 0x00FFFFFF;
-            bool wrappedDepthPass = (((uint32_t)depthBuffer[0][i] & 0x00FFFFFF) > pixelDepth24);
-            depthPass[0] = (depthBuffer[0][i] > depth) || (sameIdOutlineEdge && wrappedDepthPass);
-            depthPass[1] = (disp3DCnt & BIT(4)) && (attribBuffer[0][i] & BIT(14)) &&
-                (depthBuffer[1][i] > depth);
-        }
+            if (x >= (256 << resShift)) break;
 
-        if (pMode == 3) {
-            if (pId == 0) {
-                if (!depthPass[0]) stencilBuffer[i] |= BIT(0);
-                if (!depthPass[1]) stencilBuffer[i] |= BIT(1);
-                continue;
+            bool layer = 0;
+            int i = line * 256 * 2 + x;
+
+            uint32_t factor;
+            if (we[0] == we[1] && !(we[0] & 0x7F))
+                factor = -1;
+            else if (x <= x1)
+                factor = 0;
+            else if (x >= x4)
+                factor = (1 << 8);
+            // Constant W across the span: 256*W*a / (W*(x4-x1)) == (a << 8) / (x4-x1)
+            // exactly, so the divisor is just the span length and the magic-multiply
+            // divider applies (udivSpan) instead of a hardware divide per pixel.
+            else if (we[0] == we[1])
+                factor = udivSpan((x - x1) << 8, x4 - x1);
+            else if (resShift && ((x - x1) >> 8))
+                factor = (uint64_t(we[0] * (x - x1)) << 8) / (we[1] * (x4 - x) + we[0] * (x - x1));
+            else
+                factor = ((we[0] * (x - x1)) << 8) / (we[1] * (x4 - x) + we[0] * (x - x1));
+
+            int32_t depth;
+            if (pWBuffer) {
+                depth = (factor == -1) ? interpolateLinear(we[0], we[1], x1, x, x4)
+                                       : interpolateFactor(factor, 8, we[0], we[1]);
+                if (pWShift > 0)
+                    depth <<= pWShift;
+                else if (pWShift < 0)
+                    depth >>= -pWShift;
+            } else {
+                depth = interpolateLinear(ze[0], ze[1], x1, x, x4);
             }
-            else if (!depthPass[0] || !(stencilBuffer[i] & BIT(0)) || (attribBuffer[0][i] & 0x3F) == pId) {
-                if (!depthPass[1] || !(stencilBuffer[i] & BIT(1)) || (attribBuffer[1][i] & 0x3F) == pId)
+
+            bool depthPass[2];
+            if (pDepthTestEqual) {
+                uint32_t margin = (pWBuffer ? 0xFF : 0x200);
+                depthPass[0] = (depthBuffer[0][i] >= depth - margin && depthBuffer[0][i] <= depth + margin);
+                depthPass[1] = (disp3DCnt & BIT(4)) && (attribBuffer[0][i] & BIT(14)) &&
+                               (depthBuffer[1][i] >= depth - margin && depthBuffer[1][i] <= depth + margin);
+            } else {
+                bool topQuadOutlineEdge = topQuadOutlineRow && x >= (int)x3;
+                bool sameIdOutlineEdge =
+                    topQuadOutlineEdge && (attribBuffer[0][i] & BIT(14)) && ((attribBuffer[0][i] & 0x3F) == pId);
+                uint32_t pixelDepth24 = (uint32_t)depth & 0x00FFFFFF;
+                bool wrappedDepthPass = (((uint32_t)depthBuffer[0][i] & 0x00FFFFFF) > pixelDepth24);
+                depthPass[0] = (depthBuffer[0][i] > depth) || (sameIdOutlineEdge && wrappedDepthPass);
+                depthPass[1] = (disp3DCnt & BIT(4)) && (attribBuffer[0][i] & BIT(14)) && (depthBuffer[1][i] > depth);
+            }
+
+            if (pMode == 3) {
+                if (pId == 0) {
+                    if (!depthPass[0]) stencilBuffer[i] |= BIT(0);
+                    if (!depthPass[1]) stencilBuffer[i] |= BIT(1);
                     continue;
+                } else if (!depthPass[0] || !(stencilBuffer[i] & BIT(0)) || (attribBuffer[0][i] & 0x3F) == pId) {
+                    if (!depthPass[1] || !(stencilBuffer[i] & BIT(1)) || (attribBuffer[1][i] & 0x3F) == pId) continue;
+                    layer = 1;
+                }
+            } else if (!depthPass[0]) {
+                if (!depthPass[1]) continue;
                 layer = 1;
             }
-        }
-        else if (!depthPass[0]) {
-            if (!depthPass[1])
-                continue;
-            layer = 1;
-        }
 
-        uint32_t rv, gv, bv;
-        if (factor == -1) {
-            rv = interpolateLinear(re[0], re[1], x1, x, x4) >> 3;
-            gv = interpolateLinear(ge[0], ge[1], x1, x, x4) >> 3;
-            bv = interpolateLinear(be[0], be[1], x1, x, x4) >> 3;
-        }
-        else {
-            rv = interpolateFactor(factor, 8, re[0], re[1]) >> 3;
-            gv = interpolateFactor(factor, 8, ge[0], ge[1]) >> 3;
-            bv = interpolateFactor(factor, 8, be[0], be[1]) >> 3;
-        }
-        uint32_t color = ((pAlpha ? pAlpha : 0x3F) << 18) | (bv << 12) | (gv << 6) | rv;
-
-        if (pTextureFmt != 0) {
-            int s, t;
+            uint32_t rv, gv, bv;
             if (factor == -1) {
-                s = (int)(interpolateLinear(seB0, seB1, x1, x, x4) - 0xFFFF) >> 4;
-                t = (int)(interpolateLinear(teB0, teB1, x1, x, x4) - 0xFFFF) >> 4;
+                rv = interpolateLinear(re[0], re[1], x1, x, x4) >> 3;
+                gv = interpolateLinear(ge[0], ge[1], x1, x, x4) >> 3;
+                bv = interpolateLinear(be[0], be[1], x1, x, x4) >> 3;
+            } else {
+                rv = interpolateFactor(factor, 8, re[0], re[1]) >> 3;
+                gv = interpolateFactor(factor, 8, ge[0], ge[1]) >> 3;
+                bv = interpolateFactor(factor, 8, be[0], be[1]) >> 3;
             }
-            else {
-                s = (int)(interpolateFactor(factor, 8, seB0, seB1) - 0xFFFF) >> 4;
-                t = (int)(interpolateFactor(factor, 8, teB0, teB1) - 0xFFFF) >> 4;
-            }
+            uint32_t color = ((pAlpha ? pAlpha : 0x3F) << 18) | (bv << 12) | (gv << 6) | rv;
 
-            if (s != lastS || t != lastT) {
-                lastS = s; lastT = t;
-                texel = readTextureCached(polygonIndex, polygon, s, t);
-            }
+            if (pTextureFmt != 0) {
+                int s, t;
+                if (factor == -1) {
+                    s = (int)(interpolateLinear(seB0, seB1, x1, x, x4) - 0xFFFF) >> 4;
+                    t = (int)(interpolateLinear(teB0, teB1, x1, x, x4) - 0xFFFF) >> 4;
+                } else {
+                    s = (int)(interpolateFactor(factor, 8, seB0, seB1) - 0xFFFF) >> 4;
+                    t = (int)(interpolateFactor(factor, 8, teB0, teB1) - 0xFFFF) >> 4;
+                }
 
-            switch (pMode) {
-            case 0: {
-                uint8_t r = ((((texel >> 0) & 0x3F) + 1) * (((color >> 0) & 0x3F) + 1) - 1) / 64;
-                uint8_t g = ((((texel >> 6) & 0x3F) + 1) * (((color >> 6) & 0x3F) + 1) - 1) / 64;
-                uint8_t b = ((((texel >> 12) & 0x3F) + 1) * (((color >> 12) & 0x3F) + 1) - 1) / 64;
-                uint8_t a = ((((texel >> 18) & 0x3F) + 1) * (((color >> 18) & 0x3F) + 1) - 1) / 64;
-                color = (a << 18) | (b << 12) | (g << 6) | r;
-                break;
-            }
+                if (s != lastS || t != lastT) {
+                    lastS = s;
+                    lastT = t;
+                    texel = readTextureCached(polygonIndex, polygon, s, t);
+                }
 
-            case 1:
-            case 3: {
-                uint8_t at = ((texel >> 18) & 0x3F);
-                uint8_t r = (((texel >> 0) & 0x3F) * at + ((color >> 0) & 0x3F) * (63 - at)) / 64;
-                uint8_t g = (((texel >> 6) & 0x3F) * at + ((color >> 6) & 0x3F) * (63 - at)) / 64;
-                uint8_t b = (((texel >> 12) & 0x3F) * at + ((color >> 12) & 0x3F) * (63 - at)) / 64;
-                uint8_t a = ((color >> 18) & 0x3F);
-                color = (a << 18) | (b << 12) | (g << 6) | r;
-                break;
-            }
+                switch (pMode) {
+                case 0: {
+                    uint8_t r = ((((texel >> 0) & 0x3F) + 1) * (((color >> 0) & 0x3F) + 1) - 1) / 64;
+                    uint8_t g = ((((texel >> 6) & 0x3F) + 1) * (((color >> 6) & 0x3F) + 1) - 1) / 64;
+                    uint8_t b = ((((texel >> 12) & 0x3F) + 1) * (((color >> 12) & 0x3F) + 1) - 1) / 64;
+                    uint8_t a = ((((texel >> 18) & 0x3F) + 1) * (((color >> 18) & 0x3F) + 1) - 1) / 64;
+                    color = (a << 18) | (b << 12) | (g << 6) | r;
+                    break;
+                }
 
-            case 2: {
+                case 1:
+                case 3: {
+                    uint8_t at = ((texel >> 18) & 0x3F);
+                    uint8_t r = (((texel >> 0) & 0x3F) * at + ((color >> 0) & 0x3F) * (63 - at)) / 64;
+                    uint8_t g = (((texel >> 6) & 0x3F) * at + ((color >> 6) & 0x3F) * (63 - at)) / 64;
+                    uint8_t b = (((texel >> 12) & 0x3F) * at + ((color >> 12) & 0x3F) * (63 - at)) / 64;
+                    uint8_t a = ((color >> 18) & 0x3F);
+                    color = (a << 18) | (b << 12) | (g << 6) | r;
+                    break;
+                }
+
+                case 2: {
+                    uint32_t toon = rgba5ToRgba6(toonTable[(color & 0x3F) / 2]);
+                    uint8_t r, g, b;
+
+                    if (disp3DCnt & BIT(1)) {
+                        r = ((((texel >> 0) & 0x3F) + 1) * (((color >> 0) & 0x3F) + 1) - 1) / 64;
+                        g = ((((texel >> 6) & 0x3F) + 1) * (((color >> 6) & 0x3F) + 1) - 1) / 64;
+                        b = ((((texel >> 12) & 0x3F) + 1) * (((color >> 12) & 0x3F) + 1) - 1) / 64;
+                        r += ((toon >> 0) & 0x3F);
+                        if (r > 63) r = 63;
+                        g += ((toon >> 6) & 0x3F);
+                        if (g > 63) g = 63;
+                        b += ((toon >> 12) & 0x3F);
+                        if (b > 63) b = 63;
+                    } else {
+                        r = ((((texel >> 0) & 0x3F) + 1) * (((toon >> 0) & 0x3F) + 1) - 1) / 64;
+                        g = ((((texel >> 6) & 0x3F) + 1) * (((toon >> 6) & 0x3F) + 1) - 1) / 64;
+                        b = ((((texel >> 12) & 0x3F) + 1) * (((toon >> 12) & 0x3F) + 1) - 1) / 64;
+                    }
+
+                    uint8_t a = ((((texel >> 18) & 0x3F) + 1) * (((color >> 18) & 0x3F) + 1) - 1) / 64;
+                    color = (a << 18) | (b << 12) | (g << 6) | r;
+                    break;
+                }
+                }
+            } else if (pMode == 2) {
                 uint32_t toon = rgba5ToRgba6(toonTable[(color & 0x3F) / 2]);
                 uint8_t r, g, b;
 
                 if (disp3DCnt & BIT(1)) {
-                    r = ((((texel >> 0) & 0x3F) + 1) * (((color >> 0) & 0x3F) + 1) - 1) / 64;
-                    g = ((((texel >> 6) & 0x3F) + 1) * (((color >> 6) & 0x3F) + 1) - 1) / 64;
-                    b = ((((texel >> 12) & 0x3F) + 1) * (((color >> 12) & 0x3F) + 1) - 1) / 64;
-                    r += ((toon >> 0) & 0x3F); if (r > 63) r = 63;
-                    g += ((toon >> 6) & 0x3F); if (g > 63) g = 63;
-                    b += ((toon >> 12) & 0x3F); if (b > 63) b = 63;
-                }
-                else {
-                    r = ((((texel >> 0) & 0x3F) + 1) * (((toon >> 0) & 0x3F) + 1) - 1) / 64;
-                    g = ((((texel >> 6) & 0x3F) + 1) * (((toon >> 6) & 0x3F) + 1) - 1) / 64;
-                    b = ((((texel >> 12) & 0x3F) + 1) * (((toon >> 12) & 0x3F) + 1) - 1) / 64;
+                    r = ((color >> 0) & 0x3F) + ((toon >> 0) & 0x3F);
+                    if (r > 63) r = 63;
+                    g = ((color >> 6) & 0x3F) + ((toon >> 6) & 0x3F);
+                    if (g > 63) g = 63;
+                    b = ((color >> 12) & 0x3F) + ((toon >> 12) & 0x3F);
+                    if (b > 63) b = 63;
+                } else {
+                    r = ((toon >> 0) & 0x3F);
+                    g = ((toon >> 6) & 0x3F);
+                    b = ((toon >> 12) & 0x3F);
                 }
 
-                uint8_t a = ((((texel >> 18) & 0x3F) + 1) * (((color >> 18) & 0x3F) + 1) - 1) / 64;
-                color = (a << 18) | (b << 12) | (g << 6) | r;
-                break;
-            }}
-        }
-        else if (pMode == 2) {
-            uint32_t toon = rgba5ToRgba6(toonTable[(color & 0x3F) / 2]);
-            uint8_t r, g, b;
-
-            if (disp3DCnt & BIT(1)) {
-                r = ((color >> 0) & 0x3F) + ((toon >> 0) & 0x3F); if (r > 63) r = 63;
-                g = ((color >> 6) & 0x3F) + ((toon >> 6) & 0x3F); if (g > 63) g = 63;
-                b = ((color >> 12) & 0x3F) + ((toon >> 12) & 0x3F); if (b > 63) b = 63;
-            }
-            else {
-                r = ((toon >> 0) & 0x3F);
-                g = ((toon >> 6) & 0x3F);
-                b = ((toon >> 12) & 0x3F);
+                color = (color & 0xFC0000) | (b << 12) | (g << 6) | r;
             }
 
-            color = (color & 0xFC0000) | (b << 12) | (g << 6) | r;
-        }
+            if (!(color & 0xFC0000) || ((x < x1e || x >= x4e) && ((color >> 18) == 0x3F || !(disp3DCnt & BIT(3)))))
+                continue;
 
-        if (!(color & 0xFC0000) || ((x < x1e || x >= x4e) && ((color >> 18) == 0x3F || !(disp3DCnt & BIT(3)))))
-            continue;
+            if ((color >> 18) == 0x3F) {
+                uint8_t edgeAlpha = 0x3F;
+                bool edge = (x <= x2 || x >= x3 || horizontal);
 
-        if ((color >> 18) == 0x3F) {
-            uint8_t edgeAlpha = 0x3F;
-            bool edge = (x <= x2 || x >= x3 || horizontal);
+                if ((disp3DCnt & BIT(4)) && layer == 0 && edge) {
+                    framebuffer[1][i] = framebuffer[0][i];
+                    depthBuffer[1][i] = depthBuffer[0][i];
+                    attribBuffer[1][i] = attribBuffer[0][i];
 
-            if ((disp3DCnt & BIT(4)) && layer == 0 && edge) {
-                framebuffer[1][i] = framebuffer[0][i];
-                depthBuffer[1][i] = depthBuffer[0][i];
-                attribBuffer[1][i] = attribBuffer[0][i];
+                    if (x <= x2 && x >= x3) {
+                        uint8_t leftAlpha = interpolateLinear(x1a, x2a, x1, x, x2);
+                        uint8_t rightAlpha = interpolateLinear(x3a, x4a, x3, x, x4);
+                        edgeAlpha = (leftAlpha > rightAlpha) ? leftAlpha : rightAlpha;
+                    } else if (x <= x2)
+                        edgeAlpha = interpolateLinear(x1a, x2a, x1, x, x2);
+                    else if (x >= x3)
+                        edgeAlpha = interpolateLinear(x3a, x4a, x3, x, x4);
 
-                if (x <= x2 && x >= x3) {
-                    uint8_t leftAlpha = interpolateLinear(x1a, x2a, x1, x, x2);
-                    uint8_t rightAlpha = interpolateLinear(x3a, x4a, x3, x, x4);
-                    edgeAlpha = (leftAlpha > rightAlpha) ? leftAlpha : rightAlpha;
-                }
-                else if (x <= x2)
-                    edgeAlpha = interpolateLinear(x1a, x2a, x1, x, x2);
-                else if (x >= x3)
-                    edgeAlpha = interpolateLinear(x3a, x4a, x3, x, x4);
-
-                // DS edge coverage uses a truncated 18-bit reciprocal. A few
-                // X-major endpoint samples therefore have exactly zero coverage
-                // even when the linear edge-alpha interpolation rounds above zero.
-                if (aaRightXMajor && !swappedEdges && x > x2 && x >= x3 &&
-                    pAlpha == 63 && pSize > 4) {
-                    int edgeDx = abs(aaRightX1 - aaRightX0);
-                    int edgeDy = aaRightY1 - aaRightY0;
-                    if (edgeDx > 0 && edgeDy > 0) {
-                        int increment = edgeDx * ((1 << 18) / edgeDy);
-                        if (increment > 0x40000) {
-                            bool negative = aaRightX1 < aaRightX0;
-                            int dx = negative ? 0x60000 : (increment - 0x20000);
-                            dx += (line - aaRightY0) * increment;
-                            int dxWhole = dx >> 18;
-                            int length = (negative ? ((dx + increment) >> 18) - dxWhole :
-                                dxWhole - ((dx - increment) >> 18));
-                            int startX = negative ? edgeDx - dxWhole : dxWhole;
-                            startX = startX - length + 1;
-                            int xMin = (aaRightX0 < aaRightX1) ? aaRightX0 : aaRightX1;
-                            int xMax = ((aaRightX0 > aaRightX1) ? aaRightX0 : aaRightX1) - 1;
-                            int edgeEnd = negative ? aaRightX0 - dxWhole : aaRightX0 + dxWhole;
-                            if (edgeEnd < xMin) edgeEnd = xMin;
-                            if (edgeEnd > xMax) edgeEnd = xMax;
-                            int edgeStart = xMin + startX;
-                            if ((int)x >= edgeStart && (int)x <= edgeEnd) {
-                                int startCov = (((startX << 10) + 0x1FF) * edgeDy) / edgeDx;
-                                int xCov = (startCov & 0x3FF) + ((int)x - edgeStart) * ((edgeDy << 10) / edgeDx);
-                                int coverage = 31 - (xCov >> 5);
-                                if (coverage <= 0) edgeAlpha = 0;
+                    // DS edge coverage uses a truncated 18-bit reciprocal. A few
+                    // X-major endpoint samples therefore have exactly zero coverage
+                    // even when the linear edge-alpha interpolation rounds above zero.
+                    if (aaRightXMajor && !swappedEdges && x > x2 && x >= x3 && pAlpha == 63 && pSize > 4) {
+                        int edgeDx = abs(aaRightX1 - aaRightX0);
+                        int edgeDy = aaRightY1 - aaRightY0;
+                        if (edgeDx > 0 && edgeDy > 0) {
+                            int increment = edgeDx * ((1 << 18) / edgeDy);
+                            if (increment > 0x40000) {
+                                bool negative = aaRightX1 < aaRightX0;
+                                int dx = negative ? 0x60000 : (increment - 0x20000);
+                                dx += (line - aaRightY0) * increment;
+                                int dxWhole = dx >> 18;
+                                int length = (negative ? ((dx + increment) >> 18) - dxWhole
+                                                       : dxWhole - ((dx - increment) >> 18));
+                                int startX = negative ? edgeDx - dxWhole : dxWhole;
+                                startX = startX - length + 1;
+                                int xMin = (aaRightX0 < aaRightX1) ? aaRightX0 : aaRightX1;
+                                int xMax = ((aaRightX0 > aaRightX1) ? aaRightX0 : aaRightX1) - 1;
+                                int edgeEnd = negative ? aaRightX0 - dxWhole : aaRightX0 + dxWhole;
+                                if (edgeEnd < xMin) edgeEnd = xMin;
+                                if (edgeEnd > xMax) edgeEnd = xMax;
+                                int edgeStart = xMin + startX;
+                                if ((int)x >= edgeStart && (int)x <= edgeEnd) {
+                                    int startCov = (((startX << 10) + 0x1FF) * edgeDy) / edgeDx;
+                                    int xCov = (startCov & 0x3FF) + ((int)x - edgeStart) * ((edgeDy << 10) / edgeDx);
+                                    int coverage = 31 - (xCov >> 5);
+                                    if (coverage <= 0) edgeAlpha = 0;
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            framebuffer[layer][i] = BIT(26) | color;
-            depthBuffer[layer][i] = depth;
-            attribBuffer[layer][i] = (attribBuffer[layer][i] & 0x0FC0) | (edgeAlpha << 15) |
-                (edge << 14) | (pFog << 13) | pId;
-        }
-        else if (!(attribBuffer[layer][i] & BIT(12)) || ((attribBuffer[layer][i] >> 6) & 0x3F) != pId) {
-            framebuffer[layer][i] = BIT(26) | (((disp3DCnt & BIT(3)) && (framebuffer[layer][i] & 0xFC0000)) ?
-                interpolateColor(framebuffer[layer][i], color, 0, color >> 18, 63) : color);
-            if (pTransNewDepth) depthBuffer[layer][i] = depth;
-            attribBuffer[layer][i] = (attribBuffer[layer][i] & (0x1FC03F | (pFog << 13))) | BIT(12) | (pId << 6);
+                framebuffer[layer][i] = BIT(26) | color;
+                depthBuffer[layer][i] = depth;
+                attribBuffer[layer][i] =
+                    (attribBuffer[layer][i] & 0x0FC0) | (edgeAlpha << 15) | (edge << 14) | (pFog << 13) | pId;
+            } else if (!(attribBuffer[layer][i] & BIT(12)) || ((attribBuffer[layer][i] >> 6) & 0x3F) != pId) {
+                framebuffer[layer][i] =
+                    BIT(26) | (((disp3DCnt & BIT(3)) && (framebuffer[layer][i] & 0xFC0000))
+                                   ? interpolateColor(framebuffer[layer][i], color, 0, color >> 18, 63)
+                                   : color);
+                if (pTransNewDepth) depthBuffer[layer][i] = depth;
+                attribBuffer[layer][i] = (attribBuffer[layer][i] & (0x1FC03F | (pFog << 13))) | BIT(12) | (pId << 6);
 
-            if ((disp3DCnt & BIT(4)) && layer == 0 && (attribBuffer[0][i] & BIT(14))) {
-                framebuffer[1][i] = BIT(26) | (((disp3DCnt & BIT(3)) && (framebuffer[1][i] & 0xFC0000)) ?
-                    interpolateColor(framebuffer[1][i], color, 0, color >> 18, 63) : color);
-                if (pTransNewDepth) depthBuffer[1][i] = depth;
-                attribBuffer[1][i] = (attribBuffer[1][i] & (0x1FC03F | (pFog << 13))) | BIT(12) | (pId << 6);
+                if ((disp3DCnt & BIT(4)) && layer == 0 && (attribBuffer[0][i] & BIT(14))) {
+                    framebuffer[1][i] = BIT(26) | (((disp3DCnt & BIT(3)) && (framebuffer[1][i] & 0xFC0000))
+                                                       ? interpolateColor(framebuffer[1][i], color, 0, color >> 18, 63)
+                                                       : color);
+                    if (pTransNewDepth) depthBuffer[1][i] = depth;
+                    attribBuffer[1][i] = (attribBuffer[1][i] & (0x1FC03F | (pFog << 13))) | BIT(12) | (pId << 6);
+                }
             }
         }
-    }
     }
 }
 
-void Gpu3DRenderer::writeDisp3DCnt(uint16_t mask, uint16_t value) {
+void Gpu3DRenderer::writeDisp3DCnt(uint16_t mask, uint16_t value)
+{
     if (value & BIT(12)) disp3DCnt &= ~BIT(12);
     if (value & BIT(13)) disp3DCnt &= ~BIT(13);
 
@@ -3006,49 +3211,56 @@ void Gpu3DRenderer::writeDisp3DCnt(uint16_t mask, uint16_t value) {
     core->gpu.invalidate3D();
 }
 
-void Gpu3DRenderer::writeEdgeColor(int index, uint16_t mask, uint16_t value) {
+void Gpu3DRenderer::writeEdgeColor(int index, uint16_t mask, uint16_t value)
+{
     mask &= 0x7FFF;
     if ((value & mask) == (edgeColor[index] & mask)) return;
     edgeColor[index] = (edgeColor[index] & ~mask) | (value & mask);
     core->gpu.invalidate3D();
 }
 
-void Gpu3DRenderer::writeClearColor(uint32_t mask, uint32_t value) {
+void Gpu3DRenderer::writeClearColor(uint32_t mask, uint32_t value)
+{
     mask &= 0x3F1FFFFF;
     if ((value & mask) == (clearColor & mask)) return;
     clearColor = (clearColor & ~mask) | (value & mask);
     core->gpu.invalidate3D();
 }
 
-void Gpu3DRenderer::writeClearDepth(uint16_t mask, uint16_t value) {
+void Gpu3DRenderer::writeClearDepth(uint16_t mask, uint16_t value)
+{
     mask &= 0x7FFF;
     if ((value & mask) == (clearDepth & mask)) return;
     clearDepth = (clearDepth & ~mask) | (value & mask);
     core->gpu.invalidate3D();
 }
 
-void Gpu3DRenderer::writeToonTable(int index, uint16_t mask, uint16_t value) {
+void Gpu3DRenderer::writeToonTable(int index, uint16_t mask, uint16_t value)
+{
     mask &= 0x7FFF;
     if ((value & mask) == (toonTable[index] & mask)) return;
     toonTable[index] = (toonTable[index] & ~mask) | (value & mask);
     core->gpu.invalidate3D();
 }
 
-void Gpu3DRenderer::writeFogColor(uint32_t mask, uint32_t value) {
+void Gpu3DRenderer::writeFogColor(uint32_t mask, uint32_t value)
+{
     mask &= 0x001F7FFF;
     if ((value & mask) == (fogColor & mask)) return;
     fogColor = (fogColor & ~mask) | (value & mask);
     core->gpu.invalidate3D();
 }
 
-void Gpu3DRenderer::writeFogOffset(uint16_t mask, uint16_t value) {
+void Gpu3DRenderer::writeFogOffset(uint16_t mask, uint16_t value)
+{
     mask &= 0x7FFF;
     if ((value & mask) == (fogOffset & mask)) return;
     fogOffset = (fogOffset & ~mask) | (value & mask);
     core->gpu.invalidate3D();
 }
 
-void Gpu3DRenderer::writeFogTable(int index, uint8_t value) {
+void Gpu3DRenderer::writeFogTable(int index, uint8_t value)
+{
     if ((value & 0x7F) == (fogTable[index] & 0x7F)) return;
     fogTable[index] = value & 0x7F;
     core->gpu.invalidate3D();
@@ -3058,14 +3270,14 @@ void Gpu3DRenderer::writeFogTable(int index, uint8_t value) {
 // Build a final-image primitive list for NDS-only rasterization features.
 // The software rasterizer writes only into this object's scratch line buffers;
 // the displayed 3D framebuffer is subsequently written by GX quads only.
-void Gpu3DRenderer::prepareGxOverlay() {
+void Gpu3DRenderer::prepareGxOverlay()
+{
     if (s_gxOverlayPreparing) return;
     g_gxOverlayActive = 0;
     g_gxOverlayBudgetSkip = 0;
 
     const int polyCount = core->gpu3D.polygonCountOut;
-    if (polyCount <= 0 || polyCount > NOODS_GX_OVERLAY_MAX_POLYS ||
-        polyCount > NOODS_GX_DELTA_MAX_POLYS) {
+    if (polyCount <= 0 || polyCount > NOODS_GX_OVERLAY_MAX_POLYS || polyCount > NOODS_GX_DELTA_MAX_POLYS) {
         g_gxOverlayBudgetSkip = 1;
         ++g_gxOverlayStats[5];
         return;
@@ -3083,10 +3295,9 @@ void Gpu3DRenderer::prepareGxOverlay() {
             unsupported = true;
             break;
         }
-        bool polyCritical = p.alpha == 0 || p.mode >= 2 || p.crossed ||
-            (p.fog && (disp3DCnt & BIT(7))) ||
-            (p.alpha < 0x3F && !(disp3DCnt & BIT(3))) ||
-            (p.alpha < 0x3F && (p.textureFmt == 1 || p.textureFmt == 6));
+        bool polyCritical = p.alpha == 0 || p.mode >= 2 || p.crossed || (p.fog && (disp3DCnt & BIT(7))) ||
+                            (p.alpha < 0x3F && !(disp3DCnt & BIT(3))) ||
+                            (p.alpha < 0x3F && (p.textureFmt == 1 || p.textureFmt == 6));
         if (p.size >= 3) {
             const Vertex *v = &core->gpu3D.verticesOut[p.vertices];
             bool sameY = true;
@@ -3116,14 +3327,15 @@ void Gpu3DRenderer::prepareGxOverlay() {
     const bool savedHwFrame = hwFrame;
     const uint8_t savedActiveThreads = activeThreads;
 
-    uint32_t state[8] = {
-        (uint32_t)polyCount, (uint32_t)core->gpu3D.vertexCountOut,
-        (uint32_t)disp3DCnt, clearColor,
-        (uint32_t)clearDepth | ((uint32_t)fogOffset << 16), fogColor,
-        (uint32_t)(savedGx3D & 0xFF) | ((uint32_t)(savedThreaded3D & 0xFF) << 8) |
-        ((uint32_t)(savedHighRes3D & 0xFF) << 16) | ((uint32_t)savedResShift << 24),
-        (uint32_t)savedActiveThreads | ((uint32_t)savedHwFrame << 8)
-    };
+    uint32_t state[8] = {(uint32_t)polyCount,
+                         (uint32_t)core->gpu3D.vertexCountOut,
+                         (uint32_t)disp3DCnt,
+                         clearColor,
+                         (uint32_t)clearDepth | ((uint32_t)fogOffset << 16),
+                         fogColor,
+                         (uint32_t)(savedGx3D & 0xFF) | ((uint32_t)(savedThreaded3D & 0xFF) << 8) |
+                             ((uint32_t)(savedHighRes3D & 0xFF) << 16) | ((uint32_t)savedResShift << 24),
+                         (uint32_t)savedActiveThreads | ((uint32_t)savedHwFrame << 8)};
     uint32_t key = gxOverlayHashWords(0x811C9DC5u, state, 8);
     key = gxOverlayHashWords(key, edgeColor, sizeof(edgeColor) / 4);
     key = gxOverlayHashWords(key, fogTable, sizeof(fogTable) / 4);
@@ -3132,8 +3344,7 @@ void Gpu3DRenderer::prepareGxOverlay() {
         const _Polygon &p = core->gpu3D.polygonsOut[i];
         key = gxOverlayHashWords(key, &p, sizeof(_Polygon) / 4);
         if (p.size)
-            key = gxOverlayHashWords(key, &core->gpu3D.verticesOut[p.vertices],
-                (size_t)p.size * (sizeof(Vertex) / 4));
+            key = gxOverlayHashWords(key, &core->gpu3D.verticesOut[p.vertices], (size_t)p.size * (sizeof(Vertex) / 4));
     }
 
     if (s_gxOverlayValid && s_gxOverlayKey == key && s_gxOverlayCachedRuns > 0) {

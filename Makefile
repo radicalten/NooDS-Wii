@@ -39,6 +39,8 @@ BROWSER   ?= 0
 FULL_RAM_DUMP ?= 0
 G2_SCRIPTED_INPUT ?= 0
 TEST_FAST ?= 0
+CMD_PROFILE ?= 0
+ALLOC_TRACE ?= 0
 PROFILE ?= 0
 # Cache-model counters for bench runs in the patched Dolphin. Never for a real Wii.
 MODEL_COUNTERS ?= 0
@@ -107,7 +109,7 @@ BUDGET_DISPATCH ?= 1
 GX_EMPTY_FAST ?= 1
 GX_UNLOCK_WAIT ?= 1
 GX_DEFER_DRAWDONE ?= 1
-NDS_DUAL_SLICE ?= 512
+NDS_DUAL_SLICE ?= 2048
 RAM_FAST ?= 1
 OBJ_CACHE_VERIFY ?= 0
 JIT_RANGE_INVALIDATE ?= 1
@@ -154,6 +156,13 @@ ifeq ($(G2_SCRIPTED_INPUT),1)
 endif
 ifeq ($(TEST_FAST),1)
   TEST_DEFS += -DNOODS_TEST_FAST=1
+endif
+ifeq ($(CMD_PROFILE),1)
+  TEST_DEFS += -DNOODS_CMD_PROFILE=1
+endif
+ifeq ($(ALLOC_TRACE),1)
+  TEST_DEFS += -DNOODS_ALLOC_TRACE=1
+  LDFLAGS += -Wl,--wrap=malloc -Wl,--wrap=memalign
 endif
 ifeq ($(PROFILE),1)
   TEST_DEFS += -DNOODS_V180_PROFILE=1 -DNOODS_NDS_TASK_PROFILE=1
