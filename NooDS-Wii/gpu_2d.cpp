@@ -1623,11 +1623,17 @@ void Gpu2D::drawScanline(int line)
     bool canPre3DCache = false;
     Pre3DCacheKey curPre3DKey;
     if (engine == 0 && pre3dCache && dispMode == 1 && bgMode == 0 && !rawNeeded && !Settings::highRes3D &&
-        !(dispCnt & 0xE000) && (dispCnt & (BIT(3) | BIT(8))) == (BIT(3) | BIT(8)) && (bldCnt & 0x3E) == 0) {
+        !(dispCnt & 0xE000) && (dispCnt & (BIT(3) | BIT(8))) == (BIT(3) | BIT(8))) {
         const uint8_t rbm = (bldCnt >> 6) & 0x3;
         const bool nt2 = (bldCnt & 0x3F00) == 0;
         const uint8_t bm = ((rbm >= 2 && bldY == 0) || (rbm == 1 && nt2)) ? 0 : rbm;
-        if (bm <= 1) {
+        // The first-target layers only matter when the blend does something. A brightness
+        // effect with BLDY=0 is a no-op whatever its targets (SM64DS keeps BLDCNT=0x00BF with
+        // BLDY=0 on its title and menus), so it must not push those frames off the direct path.
+        // Nor does a first target on a BG that DISPCNT leaves off: it has no pixels to blend
+        // (SM64DS levels keep BLDCNT=0x0148, first target BG3, with only BG0 and OBJ shown).
+        const uint32_t shownTargets = ((dispCnt >> 8) & 0x1Fu) | BIT(5);
+        if (bm == 0 || (bm == 1 && (bldCnt & shownTargets & 0x3E) == 0)) {
             curPre3DKey.dispCnt = dispCnt;
             if (lastSeenSlot0Gen != core->memory.vramBgSlot0Gen) {
                 const uint64_t dirty = core->memory.engABgSlot0Dirty;
