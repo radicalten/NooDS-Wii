@@ -206,6 +206,11 @@ volatile uint32_t g_oomA2;
 }
 
 static Core *ndsCore = nullptr;
+#if NOODS_G2_SCRIPTED_INPUT
+// Read by the Dolphin harness profiler (guest PC samples)
+__attribute__((used)) volatile uint32_t *g_harnessArm9Pc = nullptr;
+__attribute__((used)) volatile uint32_t *g_harnessArm7Pc = nullptr;
+#endif
 static bool romLoaded = false;
 
 static void NoodsPanicHandler(unsigned exid, PPCContext *ctx)
@@ -876,6 +881,11 @@ struct NoodsTestHarness {
     static uint32_t maxFrames;
     static std::vector<uint32_t> checkpoints;
 #if NOODS_G2_SCRIPTED_INPUT
+    static void exportPcPointers(Core *core)
+    {
+        g_harnessArm9Pc = &core->interpreter[0].registersUsr[15];
+        g_harnessArm7Pc = &core->interpreter[1].registersUsr[15];
+    }
     static int16_t g_touchX[4], g_touchY[4];
     static std::vector<std::array<int32_t, 3>> g_taps; // harness: TAPS=frame:x:y,... (each held 6 frames)
     static uint32_t g_touchFrom[4], g_touchTo[4];
@@ -1895,6 +1905,9 @@ static sptr EmulatorThreadMain(void * /*arg*/)
             const char *errMsg = nullptr;
             try {
                 ndsCore = new Core(ndsRom, gbaRom);
+#if NOODS_G2_SCRIPTED_INPUT
+                NoodsTestHarness::exportPcPointers(ndsCore);
+#endif
                 if (!tempBuffer) {
                     const size_t n = NDS_SCREEN_WIDTH * NDS_SCREEN_HEIGHT * 8u * sizeof(uint32_t);
                     tempBuffer = (uint32_t *)Noods_MEM2_Alloc(n);
