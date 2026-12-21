@@ -19,6 +19,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 // Same-width, basic-block-local load forwarding. Never removes a guest-state
 // store or changes branch displacements. Unknown instructions and stores are
@@ -27,7 +28,10 @@ namespace NoodsJit {
 inline unsigned forwardPpcGuestLoads(uint32_t *code, size_t words, int usrOffset)
 {
     if (words > 4096) return 0;
-    bool target[4096] = {};
+    // Only the first `words` entries are used: clearing all 4096 on every block was most of
+    // this pass's cost.
+    bool target[4096];
+    std::memset(target, 0, words);
     for (size_t i = 0; i < words; ++i) {
         const uint32_t w = code[i], op = w >> 26;
         if ((op == 18 || op == 16) && (w & 2u)) return 0; // absolute-branch target not analysed
@@ -36,16 +40,20 @@ inline unsigned forwardPpcGuestLoads(uint32_t *code, size_t words, int usrOffset
         const int64_t at = (int64_t)i * 4 + displacement;
         if (at >= 0 && at < (int64_t)words * 4 && !(at & 3)) target[at / 4] = true;
     }
+    // tag[r] (the guest cell register r holds) is meaningful only where bit r of `known` is set,
+    // so forgetting everything at a barrier or branch target is one store.
     int tag[32];
-    auto clear = [&]() {
-        for (int &v : tag)
-            v = -1;
-    };
+    uint32_t known = 0;
+    auto clear = [&]() { known = 0; };
     auto kill = [&](unsigned r) {
         if (r == 31)
             clear();
         else
-            tag[r] = -1;
+            known &= ~(1u << r);
+    };
+    auto setTag = [&](unsigned r, int off) {
+        tag[r] = off;
+        known |= 1u << r;
     };
     auto tracked = [](unsigned r) { return (r >= 3 && r <= 12) || (r >= 28 && r <= 30); };
     auto guestCell = [&](int off) {
@@ -63,7 +71,7 @@ inline unsigned forwardPpcGuestLoads(uint32_t *code, size_t words, int usrOffset
             int source = -1;
             if (ra == 31 && guestCell(off) && tracked(rt)) {
                 for (unsigned r = 0; r < 32; ++r)
-                    if (tag[r] == off && tracked(r)) {
+                    if (((known >> r) & 1u) && tag[r] == off && tracked(r)) {
                         source = (int)r;
                         break;
                     }
@@ -74,7 +82,7 @@ inline unsigned forwardPpcGuestLoads(uint32_t *code, size_t words, int usrOffset
                 code[i] = (31u << 26) | ((unsigned)source << 21) | (rt << 16) | ((unsigned)source << 11) | (444u << 1);
                 ++replaced;
             }
-            if (rt != 31 && ra == 31 && guestCell(off) && tracked(rt)) tag[rt] = off;
+            if (rt != 31 && ra == 31 && guestCell(off) && tracked(rt)) setTag(rt, off);
             continue;
         }
         if (op == 36) { // stw
@@ -84,9 +92,9 @@ inline unsigned forwardPpcGuestLoads(uint32_t *code, size_t words, int usrOffset
             }
             // Aligned stores through the Interpreter base only alias an exact
             // word. Every other/indirect/partial store is a barrier below.
-            for (int &v : tag)
-                if (v == off) v = -1;
-            if (guestCell(off) && tracked(rt)) tag[rt] = off;
+            for (unsigned r = 0; r < 32; ++r)
+                if (((known >> r) & 1u) && tag[r] == off) known &= ~(1u << r);
+            if (guestCell(off) && tracked(rt)) setTag(rt, off);
             continue;
         }
         switch (op) {
