@@ -386,6 +386,9 @@ pool addresses can be disassembled afterwards.
 
 ## Wild World (USA) bring-up notes
 
+* libogc2 builds need four emulation fixes that `dolphin-nogui-script.patch` includes: the mirrored EXI registers, `tw` conditions
+  in the ARM64 JIT, EXI transfers with no device selected, and the word order of the SD card's CSD register (without the last one
+  the card mounts read-only).
 * `dolphin-nogui-script.patch` makes the fork's NoGUI frontend honour `--script` (it parses the flag but only the Qt
   frontend ran the script). Configure with `-DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DENABLE_QT=OFF -DENABLE_NOGUI=ON
   -DENABLE_VULKAN=OFF`; on recent Apple clang also pass `-DCMAKE_CXX_FLAGS=-DFMT_CONSTEVAL=` (bundled fmt 10.2.1 fails to
