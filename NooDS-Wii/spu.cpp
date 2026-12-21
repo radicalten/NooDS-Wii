@@ -1241,6 +1241,7 @@ void Spu::mixNdsSamplesWithCapture(uint32_t count)
     bool canBatch = true;
     struct Range {
         uint32_t a0, a1, b0, b1;
+        int c;
     };
     Range capRanges[2];
     int capRangeCount = 0;
@@ -1264,6 +1265,7 @@ void Spu::mixNdsSamplesWithCapture(uint32_t count)
             break;
         }
         Range r;
+        r.c = c;
         r.a0 = capCur;
         if (capCur + capBytes <= capEnd) {
             r.a1 = capCur + capBytes;
@@ -1304,6 +1306,20 @@ void Spu::mixNdsSamplesWithCapture(uint32_t count)
             const uint32_t chB1 = chWrap ? (chLoop + (chCur + chBytes - chEnd)) : chLoop;
             for (int r = 0; r < capRangeCount; ++r) {
                 const Range &cr = capRanges[r];
+                // A channel playing back a capture buffer in lockstep with the capture unit (same
+                // position, step, timer phase and wrap points; the usual reverb setup) reads each
+                // address in the same sample as it is written, before the write, and never an
+                // address written earlier in the batch, so mixing first and capturing after it
+                // gives the per-sample result.
+                {
+                    const int c = cr.c;
+                    const uint32_t capDad = sndCapDad[c];
+                    if (chCur == sndCapCurrent[c] && soundTmr[i] == soundTmr[1 + (c << 1)] &&
+                        soundTimers[i] == sndCapTimers[c] && format == ((sndCapCnt[c] & BIT(3)) ? 0 : 1) &&
+                        ((cnt >> 27) & 0x3) == 1 && !(sndCapCnt[c] & BIT(2)) && chLoop == capDad &&
+                        chEnd == capDad + sndCapLen[c] * 4u)
+                        continue;
+                }
                 if (overlaps(chA0, chA1, cr.a0, cr.a1) || (cr.b1 > cr.b0 && overlaps(chA0, chA1, cr.b0, cr.b1)) ||
                     (chWrap &&
                      (overlaps(chB0, chB1, cr.a0, cr.a1) || (cr.b1 > cr.b0 && overlaps(chB0, chB1, cr.b0, cr.b1))))) {
