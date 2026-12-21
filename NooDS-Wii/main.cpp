@@ -606,6 +606,12 @@ static volatile uint32_t g_audStretchSlices = 0, g_audHoldSlices = 0;
 #ifndef NOODS_AUDIO_STRETCH_MIN
 #define NOODS_AUDIO_STRETCH_MIN 256 // fewest SPU samples worth stretching over one slice (0 = off)
 #endif
+// Below real time, leave this many samples in the ring after each slice so the next slice has something
+// to stretch. Taking everything (the frame's batch of ~546 samples arrives every 23 ms at 72% speed, a
+// slice is due every 21 ms) left every few slices with nothing: a flat hold slice, heard as buzzing.
+#ifndef NOODS_AUDIO_STRETCH_RESERVE
+#define NOODS_AUDIO_STRETCH_RESERVE 300
+#endif
 
 static void AudioDmaCallback(void)
 {
@@ -646,7 +652,8 @@ static sptr AudioThreadMain(void * /*arg*/)
                 // 4096-sample ring buffer so every slice resamples at exact 1.000x native
                 // pitch (32,768 Hz -> 48,000 Hz) even when frame rate drops below 60 FPS,
                 // never pitch-shifting game audio downward into slow-motion.
-                const int minReq = s_audioPrimed ? WIIAUD_NDS_FRAMES : (WIIAUD_NDS_FRAMES + 350);
+                const int reserve = NOODS_AUDIO_STRETCH_MIN > 0 ? NOODS_AUDIO_STRETCH_RESERVE : 0;
+                const int minReq = s_audioPrimed ? WIIAUD_NDS_FRAMES + reserve : (WIIAUD_NDS_FRAMES + 350);
                 uint32_t rem = 0;
                 pulled = c->spu.drainSamples(&s_spuStaging[1], WIIAUD_NDS_FRAMES, &rem, minReq);
                 if (pulled > 0) {
@@ -660,13 +667,22 @@ static sptr AudioThreadMain(void * /*arg*/)
                     // Emulator is running below real time: instead of a flat hold slice (a dropout every
                     // grain, heard as buzzing), spread whatever the ring holds across this slice. The
                     // game plays slower, so its audio plays slower with it (pitch follows speed).
-                    pulled = c->spu.drainSamples(&s_spuStaging[1], WIIAUD_NDS_FRAMES, &rem, NOODS_AUDIO_STRETCH_MIN);
+                    // Take what is there less the reserve, but at least NOODS_AUDIO_STRETCH_MIN.
+                    auto stretchPull = [&]() -> int {
+                        uint32_t avail = 0;
+                        c->spu.drainSamples(nullptr, 0, &avail);
+                        if (avail < (uint32_t)NOODS_AUDIO_STRETCH_MIN) return 0;
+                        int n = (int)avail - reserve;
+                        if (n < NOODS_AUDIO_STRETCH_MIN) n = NOODS_AUDIO_STRETCH_MIN;
+                        if (n > WIIAUD_NDS_FRAMES) n = WIIAUD_NDS_FRAMES;
+                        return c->spu.drainSamples(&s_spuStaging[1], n, &rem, n);
+                    };
+                    pulled = stretchPull();
                     // Samples arrive in per-frame batches; if this slice woke just before the next batch,
                     // wait briefly while a queued slice still covers the output (about 21 ms of slack).
                     for (int w = 0; pulled == 0 && w < 12 && (uint32_t)(s_dmaWr - s_dmaRd) >= 1; w++) {
                         KThreadSleepUs(1000);
-                        pulled =
-                            c->spu.drainSamples(&s_spuStaging[1], WIIAUD_NDS_FRAMES, &rem, NOODS_AUDIO_STRETCH_MIN);
+                        pulled = stretchPull();
                     }
                     if (pulled > 0) g_audStretchSlices = g_audStretchSlices + 1;
                 }
