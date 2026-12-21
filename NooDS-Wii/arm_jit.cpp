@@ -5706,23 +5706,27 @@ void ArmPpcJit::emitLinkStub(Interpreter *cpu, bool thumb)
         // "bl", returns when the link may be taken, else leaves through the routine above.
         uint32_t *slow[3];
         int ns = 0;
-        const auto timeTest = [&] {
+        const auto timeTest = [&](bool compare) {
             *p++ = lis(R6, hi(&core->globalCycles));
             *p++ = lwz(R12, R6, lo(&core->globalCycles));
             *p++ = add(R12, R12, R11);
             *p++ = lis(R5, hi(&ArmPpcJit::linkLimit));
             *p++ = lwz(R5, R5, lo(&ArmPpcJit::linkLimit));
+            if (!compare) return;
             *p++ = cmplw(0, R12, R5);
             slow[ns++] = p++;
         };
+        // With the target's prefix cycles (R9 > 0): the time after the target's prefix is below
+        // the limit only if the time before it is, so that one test covers both (the cycle
+        // counters are rebased long before they could wrap).
         check[1] = p;
-        timeTest();
+        timeTest(false);
         *p++ = add(R9, R12, R9);
         *p++ = cmplw(0, R9, R5);
         slow[ns++] = p++;
         uint32_t *const toCommon = p++;
         check[0] = p;
-        timeTest();
+        timeTest(true);
         *toCommon = b((int32_t)((p - toCommon) * 4));
         *p++ = stw(R12, R6, lo(&core->globalCycles));
         *p++ = stw(R12, R31, (int16_t)offsetof(Interpreter, cycles));
