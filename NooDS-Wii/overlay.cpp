@@ -89,7 +89,10 @@ struct Scaler {
     u16 line[OUT_W * 3];
     u32 sum[OUT_W * 3];
 
-    int rowBegin(int row) const { return row * height / OUT_H; }
+    int rowBegin(int row) const
+    {
+        return row * height / OUT_H;
+    }
     int rowEnd(int row) const
     {
         const int begin = rowBegin(row), end = (row + 1) * height / OUT_H;

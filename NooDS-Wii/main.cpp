@@ -58,10 +58,10 @@
 #define NOODS_FORCE_BROWSER 0
 #endif
 #ifndef NOODS_LIBWIIINPUT
-#define NOODS_LIBWIIINPUT 0   // quatric/libwiiinput instead of the in-tree WPAD/PAD polling
+#define NOODS_LIBWIIINPUT 0 // quatric/libwiiinput instead of the in-tree WPAD/PAD polling
 #endif
 #ifndef NOODS_LIBWIIUPDATE
-#define NOODS_LIBWIIUPDATE 0  // quatric/libwiiupdate GitHub update check
+#define NOODS_LIBWIIUPDATE 0 // quatric/libwiiupdate GitHub update check
 #endif
 #ifndef NOODS_UPDATE_OWNER
 #define NOODS_UPDATE_OWNER "quatric"
@@ -2522,26 +2522,27 @@ static void PollControllers(ControllerState &cs)
 // Classic X/Y/ZL/ZR and GameCube Z that NooDS maps separately, so this reads
 // each controller's own bits through INPUT_DeviceGet and builds the same
 // ControllerState the in-tree poll produces.
-static void PollControllers(ControllerState& cs) {
-    static u32  s_prevMergedHeld   = 0;
-    static u32  s_prevGcHeld       = 0;
-    static bool s_prevClassicL     = false;
-    static bool s_prevClassicR     = false;
-    static bool s_prevGcL          = false;
-    static bool s_prevGcR          = false;
-    static int  s_classicWarmup[4] = { 0, 0, 0, 0 };
+static void PollControllers(ControllerState &cs)
+{
+    static u32 s_prevMergedHeld = 0;
+    static u32 s_prevGcHeld = 0;
+    static bool s_prevClassicL = false;
+    static bool s_prevClassicR = false;
+    static bool s_prevGcL = false;
+    static bool s_prevGcR = false;
+    static int s_classicWarmup[4] = {0, 0, 0, 0};
     INPUT_Update();
     // libwiiinput picks the Wii Remote data format once, in INPUT_Init, while no
     // remote is connected. On libogc 3.x that never reaches a remote connecting
     // later, so Nunchuk and Classic data would never arrive. Like the in-tree
     // poll, choose it per channel once WPAD_Probe says the handshake is over,
     // never while it is still in flight (that aborts the extension handshake).
-    static s32 s_chanFmt[4] = { -1, -1, -1, -1 };
+    static s32 s_chanFmt[4] = {-1, -1, -1, -1};
     for (int ch = 0; ch < 4; ch++) {
         u32 probedExt = WPAD_EXP_NONE;
         const s32 probeRes = WPAD_Probe(ch, &probedExt);
         if (probeRes == WPAD_ERR_NONE) {
-            WPADData* pd = WPAD_Data(ch);
+            WPADData *pd = WPAD_Data(ch);
             const bool isWiiUPro = (probedExt == WPAD_EXP_CLASSIC && pd && pd->exp.classic.type == 2);
             const s32 wantFmt = isWiiUPro ? WPAD_FMT_BTNS_ACC : WPAD_FMT_BTNS_ACC_IR;
             if (s_chanFmt[ch] != wantFmt) {
@@ -2563,15 +2564,18 @@ static void PollControllers(ControllerState& cs) {
             static u32 s_tr[4][3] = {};
             const int tp = (d.port >= 0 && d.port < 4) ? d.port : 0;
             if (s_tr[tp][0] != (u32)d.kind || s_tr[tp][1] != d.raw || s_tr[tp][2] != d.raw_ext) {
-                s_tr[tp][0] = (u32)d.kind; s_tr[tp][1] = d.raw; s_tr[tp][2] = d.raw_ext;
+                s_tr[tp][0] = (u32)d.kind;
+                s_tr[tp][1] = d.raw;
+                s_tr[tp][2] = d.raw_ext;
                 SYS_Report("[NOODS] INPUT_TRACE kind=%d port=%d name=%s raw=%08X ext=%08X lx=%.2f ly=%.2f\n",
-                           (int)d.kind, d.port, d.name ? d.name : "?", (unsigned)d.raw, (unsigned)d.raw_ext, d.lx, d.ly);
+                           (int)d.kind, d.port, d.name ? d.name : "?", (unsigned)d.raw, (unsigned)d.raw_ext, d.lx,
+                           d.ly);
             }
         }
 #endif
         auto mergeStick = [&](float lx, float ly, float rx, float ry) {
-            if (fabsf(lx) > fabsf(cs.leftX))  cs.leftX  = lx;
-            if (fabsf(ly) > fabsf(cs.leftY))  cs.leftY  = ly;
+            if (fabsf(lx) > fabsf(cs.leftX)) cs.leftX = lx;
+            if (fabsf(ly) > fabsf(cs.leftY)) cs.leftY = ly;
             if (fabsf(rx) > fabsf(cs.rightX)) cs.rightX = rx;
             if (fabsf(ry) > fabsf(cs.rightY)) cs.rightY = ry;
         };
@@ -2584,7 +2588,7 @@ static void PollControllers(ControllerState& cs) {
                 // Same guards as the in-tree poll: drop the first packets after a
                 // MotionPlus->Classic handover and any claiming opposite D-Pad keys.
                 u32 cbtns = (d.raw_ext >> 16) & 0xFEFFu;
-                const u32 udMask = (WPAD_CLASSIC_BUTTON_UP   | WPAD_CLASSIC_BUTTON_DOWN)  >> 16;
+                const u32 udMask = (WPAD_CLASSIC_BUTTON_UP | WPAD_CLASSIC_BUTTON_DOWN) >> 16;
                 const u32 lrMask = (WPAD_CLASSIC_BUTTON_LEFT | WPAD_CLASSIC_BUTTON_RIGHT) >> 16;
                 bool bogusPacket = ((cbtns & udMask) == udMask) || ((cbtns & lrMask) == lrMask);
                 if (s_classicWarmup[ch] < 8) {
@@ -2606,21 +2610,21 @@ static void PollControllers(ControllerState& cs) {
             cs.wpadHeld |= wh;
             if (!cs.irValid && d.pointer) {
                 cs.irValid = true;
-                cs.irX     = d.px;
-                cs.irY     = d.py;
+                cs.irX = d.px;
+                cs.irY = d.py;
             }
             break;
         }
-        case INPUT_DEV_PRO:  // WPAD_CLASSIC_BUTTON_* bits (libwupc builds only)
+        case INPUT_DEV_PRO: // WPAD_CLASSIC_BUTTON_* bits (libwupc builds only)
             cs.hasClassic = true;
-            cs.wpadHeld  |= d.raw;
+            cs.wpadHeld |= d.raw;
             mergeStick(d.lx, d.ly, d.rx, d.ry);
             if (d.lt > 0.35f) cs.classicLHeld = true;
             if (d.rt > 0.35f) cs.classicRHeld = true;
             break;
         case INPUT_DEV_GAMECUBE:
         case INPUT_DEV_GCADAPTER:
-        case INPUT_DEV_USBPAD:  // PAD_BUTTON_* bits
+        case INPUT_DEV_USBPAD: // PAD_BUTTON_* bits
             cs.gcHeld |= d.raw;
             if (d.lt > 0.32f) cs.gcAnalogLHeld = true;
             if (d.rt > 0.32f) cs.gcAnalogRHeld = true;
@@ -2633,21 +2637,21 @@ static void PollControllers(ControllerState& cs) {
     // USB keyboard as a controller (libwiiinput's default key map).
     cs.wpadHeld |= INPUT_KeyboardPadHeld();
     cs.wpadPressed = cs.wpadHeld & ~s_prevMergedHeld;
-    cs.gcPressed   = cs.gcHeld & ~s_prevGcHeld;
+    cs.gcPressed = cs.gcHeld & ~s_prevGcHeld;
     s_prevMergedHeld = cs.wpadHeld;
-    s_prevGcHeld     = cs.gcHeld;
+    s_prevGcHeld = cs.gcHeld;
     if (cs.wpadHeld & WPAD_CLASSIC_BUTTON_FULL_L) cs.classicLHeld = true;
     if (cs.wpadHeld & WPAD_CLASSIC_BUTTON_FULL_R) cs.classicRHeld = true;
     if (cs.gcHeld & PAD_TRIGGER_L) cs.gcAnalogLHeld = true;
     if (cs.gcHeld & PAD_TRIGGER_R) cs.gcAnalogRHeld = true;
-    cs.classicLDown  = (cs.wpadPressed & WPAD_CLASSIC_BUTTON_FULL_L) || (cs.classicLHeld && !s_prevClassicL);
-    cs.classicRDown  = (cs.wpadPressed & WPAD_CLASSIC_BUTTON_FULL_R) || (cs.classicRHeld && !s_prevClassicR);
+    cs.classicLDown = (cs.wpadPressed & WPAD_CLASSIC_BUTTON_FULL_L) || (cs.classicLHeld && !s_prevClassicL);
+    cs.classicRDown = (cs.wpadPressed & WPAD_CLASSIC_BUTTON_FULL_R) || (cs.classicRHeld && !s_prevClassicR);
     cs.gcAnalogLDown = (cs.gcPressed & PAD_TRIGGER_L) || (cs.gcAnalogLHeld && !s_prevGcL);
     cs.gcAnalogRDown = (cs.gcPressed & PAD_TRIGGER_R) || (cs.gcAnalogRHeld && !s_prevGcR);
     s_prevClassicL = cs.classicLHeld;
     s_prevClassicR = cs.classicRHeld;
-    s_prevGcL      = cs.gcAnalogLHeld;
-    s_prevGcR      = cs.gcAnalogRHeld;
+    s_prevGcL = cs.gcAnalogLHeld;
+    s_prevGcR = cs.gcAnalogRHeld;
 }
 #endif // NOODS_LIBWIIINPUT
 
@@ -2660,7 +2664,7 @@ static void ShutdownInputs()
 }
 
 #if NOODS_LIBWIIUPDATE
-static bool            g_updatePopupOpen = false;
+static bool g_updatePopupOpen = false;
 static wiiupdate_popup g_updatePopup;
 #endif
 
@@ -3018,8 +3022,8 @@ static void ScanWiiInputs()
         u32 popBtns = pressed;
         if (pressed & WPAD_CLASSIC_BUTTON_A) popBtns |= WPAD_BUTTON_A;
         if (pressed & WPAD_CLASSIC_BUTTON_B) popBtns |= WPAD_BUTTON_B;
-        if (gcPressed & PAD_BUTTON_A)        popBtns |= WPAD_BUTTON_A;
-        if (gcPressed & PAD_BUTTON_B)        popBtns |= WPAD_BUTTON_B;
+        if (gcPressed & PAD_BUTTON_A) popBtns |= WPAD_BUTTON_A;
+        if (gcPressed & PAD_BUTTON_B) popBtns |= WPAD_BUTTON_B;
         const int st = WIIUPDATE_Popup(popBtns, &g_updatePopup);
         if (st == WIIUPDATE_POPUP_EXIT) {
             // Installed: back to the loader, as the HOME button does.
@@ -3391,8 +3395,8 @@ int main(int argc, char **argv)
             static int s_lastUpd = -1, s_lastInst = -1;
             const int us = (int)WIIUPDATE_State(), is = (int)WIIUPDATE_InstallState();
             if (us != s_lastUpd || is != s_lastInst) {
-                SYS_Report("[NOODS] UPDATE_TRACE state=%d install=%d popup=%d msg=%s\n", us, is,
-                           (int)g_updatePopupOpen, WIIUPDATE_Message());
+                SYS_Report("[NOODS] UPDATE_TRACE state=%d install=%d popup=%d msg=%s\n", us, is, (int)g_updatePopupOpen,
+                           WIIUPDATE_Message());
                 s_lastUpd = us;
                 s_lastInst = is;
             }
@@ -3501,7 +3505,7 @@ int main(int argc, char **argv)
                 Wii_MenuText(15, MENU_HINT, "%s", g_updatePopup.hint ? g_updatePopup.hint : "");
             } else
 #endif
-            if (showSettingsMenu) {
+                if (showSettingsMenu) {
                 DrawSettingsOverlay();
             } else if (showFileBrowser) {
                 char where[16];

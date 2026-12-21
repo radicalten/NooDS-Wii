@@ -23,10 +23,9 @@
 class Core;
 
 // Feeds a Wii Speak or a USB microphone (libwiiinput's drivers) to the DS microphone.
-namespace Mic
-{
-void open();            // look for a microphone on a background thread; returns at once
-void close();           // stop and release it (waits for a search in progress)
-void feed(Core *core);  // emulator thread, before each emulated frame
-const char *status();   // for the settings menu
+namespace Mic {
+void open();           // look for a microphone on a background thread; returns at once
+void close();          // stop and release it (waits for a search in progress)
+void feed(Core *core); // emulator thread, before each emulated frame
+const char *status();  // for the settings menu
 } // namespace Mic

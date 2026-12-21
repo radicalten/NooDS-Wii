@@ -49,7 +49,10 @@ class Spi {
         language = lang;
     }
     void sendMicData(const int16_t *samples, size_t count, size_t rate);
-    void resetCycles(uint32_t base) { micCycles -= base; }
+    void resetCycles(uint32_t base)
+    {
+        micCycles -= base;
+    }
 
     uint16_t readSpiCnt()
     {

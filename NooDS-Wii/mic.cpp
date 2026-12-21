@@ -35,8 +35,7 @@ extern "C" {
 #include "core.h"
 #include "settings.h"
 
-namespace Mic
-{
+namespace Mic {
 
 enum State { IDLE, SEARCHING, NONE, WII_SPEAK, USB_MIC };
 
@@ -194,11 +193,16 @@ const char *status()
 {
     if (!Settings::microphone) return "Off";
     switch (s_state) {
-    case SEARCHING: return "Searching";
-    case NONE: return "None found";
-    case WII_SPEAK: return "Wii Speak";
-    case USB_MIC: return "USB";
-    default: return "On";
+    case SEARCHING:
+        return "Searching";
+    case NONE:
+        return "None found";
+    case WII_SPEAK:
+        return "Wii Speak";
+    case USB_MIC:
+        return "USB";
+    default:
+        return "On";
     }
 }
 
@@ -206,12 +210,14 @@ const char *status()
 
 #else
 
-namespace Mic
-{
+namespace Mic {
 void open() {}
 void close() {}
 void feed(Core *) {}
-const char *status() { return "Off"; }
+const char *status()
+{
+    return "Off";
+}
 } // namespace Mic
 
 #endif
