@@ -45,7 +45,7 @@ Cartridge::~Cartridge()
     if (romFile) fclose(romFile);
     if (rom) delete[] rom;
     if (save) delete[] save;
-    delete[] romCache;
+    free(romCache);
 }
 
 bool Cartridge::setRom(std::string romPath, int romFd, int saveFd, int stateFd, int cheatFd)
@@ -133,17 +133,36 @@ void Cartridge::loadRomSection(size_t offset, size_t size)
     rom = new uint8_t[size];
 #endif
     size_t got = 0;
-    static const size_t kCache = 64 * 1024, kAlign = 16 * 1024;
-    if (offset < (size_t)romSize && size <= kCache / 2) {
-        if (!romCache) romCache = new (std::nothrow) uint8_t[kCache];
-        if (romCache && !(offset >= romCacheOff && offset + size <= romCacheOff + romCacheLen)) {
-            romCacheOff = offset & ~(kAlign - 1);
-            fseek(romFile, romCacheOff, SEEK_SET);
-            romCacheLen = fread(romCache, sizeof(uint8_t), kCache, romFile);
-        }
-        if (romCache && offset >= romCacheOff && offset < romCacheOff + romCacheLen) {
-            got = std::min(size, romCacheOff + romCacheLen - offset);
-            memcpy(rom, romCache + (offset - romCacheOff), got);
+    // Card reads are served from a small set of 16 KB ROM slots (least recently used is
+    // refilled). While it loads, a game keeps returning to the NitroFS tables between reads of
+    // the file data elsewhere; one read-ahead window was thrown away at every such jump.
+    if (offset < (size_t)romSize && size <= kRomSlotBytes / 2) {
+        if (!romCache) romCache = static_cast<uint8_t *>(aligned_alloc(32, kRomSlots * kRomSlotBytes));
+        while (romCache && got < size) {
+            const size_t at = offset + got;
+            int slot = -1, victim = 0;
+            for (int i = 0; i < kRomSlots; i++) {
+                if (romSlotLen[i] && at >= romSlotOff[i] && at < romSlotOff[i] + romSlotLen[i]) {
+                    slot = i;
+                    break;
+                }
+                if (romSlotUse[i] < romSlotUse[victim]) victim = i;
+            }
+            if (slot < 0) {
+                if (at >= (size_t)romSize) break;
+                slot = victim;
+                romSlotOff[slot] = at & ~(kRomSlotBytes - 1);
+                fseek(romFile, romSlotOff[slot], SEEK_SET);
+                romSlotLen[slot] = fread(romCache + slot * kRomSlotBytes, sizeof(uint8_t), kRomSlotBytes, romFile);
+                if (at >= romSlotOff[slot] + romSlotLen[slot]) {
+                    romSlotLen[slot] = 0;
+                    break;
+                }
+            }
+            romSlotUse[slot] = ++romSlotClock;
+            const size_t n = std::min(size - got, romSlotOff[slot] + romSlotLen[slot] - at);
+            memcpy(rom + got, romCache + slot * kRomSlotBytes + (at - romSlotOff[slot]), n);
+            got += n;
         }
     }
     if (got == 0 && offset < (size_t)romSize) {

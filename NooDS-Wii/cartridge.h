@@ -59,10 +59,13 @@ class Cartridge {
 
     FILE *romFile = nullptr;
     uint8_t *rom = nullptr, *save = nullptr;
-    // Read-ahead for loadRomSection: card commands fetch small blocks, and one file read per block is slow on an SD
+    // ROM slots for loadRomSection: card commands fetch small blocks, and one file read per block is slow on an SD
     // card
+    static constexpr int kRomSlots = 8;
+    static constexpr size_t kRomSlotBytes = 16 * 1024;
     uint8_t *romCache = nullptr;
-    size_t romCacheOff = 0, romCacheLen = 0;
+    size_t romSlotOff[kRomSlots] = {}, romSlotLen[kRomSlots] = {};
+    uint32_t romSlotUse[kRomSlots] = {}, romSlotClock = 0;
     int romSize = 0, saveSize = -1;
     bool saveDirty = false;
 
