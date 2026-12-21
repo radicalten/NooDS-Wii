@@ -660,8 +660,8 @@ static sptr AudioThreadMain(void * /*arg*/)
                     // wait briefly while a queued slice still covers the output (about 21 ms of slack).
                     for (int w = 0; pulled == 0 && w < 12 && (uint32_t)(s_dmaWr - s_dmaRd) >= 1; w++) {
                         KThreadSleepUs(1000);
-                        pulled = c->spu.drainSamples(&s_spuStaging[1], WIIAUD_NDS_FRAMES, &rem,
-                                                     NOODS_AUDIO_STRETCH_MIN);
+                        pulled =
+                            c->spu.drainSamples(&s_spuStaging[1], WIIAUD_NDS_FRAMES, &rem, NOODS_AUDIO_STRETCH_MIN);
                     }
                     if (pulled > 0) g_audStretchSlices = g_audStretchSlices + 1;
                 }
@@ -911,7 +911,8 @@ struct NoodsTestHarness {
     static uint32_t inputStartRepeatFrom, inputStartRepeatTo;
     static uint32_t inputTouchRepeatFrom, inputTouchRepeatTo;
     static uint32_t inputARepeatFrom, inputARepeatTo, inputARepeatLen, inputARepeatPeriod;
-    static uint32_t inputARepeat2From, inputARepeat2To, inputARepeat3From, inputARepeat3To, inputARepeat3Period, inputARepeat3Len, inputBRepeat3; // window 3 has its own period/length; B at half period when set
+    static uint32_t inputARepeat2From, inputARepeat2To, inputARepeat3From, inputARepeat3To, inputARepeat3Period,
+        inputARepeat3Len, inputBRepeat3; // window 3 has its own period/length; B at half period when set
     static uint32_t inputUpFrom, inputUpTo, inputUp2From, inputUp2To;
     static uint32_t vramDumpFrom, vramDumpTo;
 #endif
