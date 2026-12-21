@@ -962,6 +962,10 @@ struct alignas(32) DynCacheEntry {
 static DynCacheEntry s_dynCache[2][DYN_CACHE_SIZE];
 static uint32_t *s_bxStub = nullptr;
 static uint32_t *s_bxStub7 = nullptr;
+// The bx stubs leave through a shared copy of the target page refill (see emitDynStub), so an
+// indirect branch site is just "li r3, cycles; b stub". Cycles across the interpreter call.
+static bool s_bxSharedTail = false;
+static uint32_t s_bxTailCycles = 0;
 
 #if NOODS_JIT_LINK_STATS
 uint32_t g_dynCacheHits[2] = {};
@@ -5998,7 +6002,7 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu)
     const int16_t offPcDat = (int16_t)offsetof(Interpreter, pcData);
     const int16_t offPipe0 = (int16_t)offsetof(Interpreter, pipeline);
     using namespace JitPpc;
-    ensureSpace(960);
+    ensureSpace(1100);
     alignCodePool();
     uint32_t *const start = codePool + poolWordsUsed;
     uint32_t *p = start;
@@ -6429,6 +6433,91 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu)
     emitExitReturn(p, true);
 
 #if NOODS_JIT_DYN_CACHE
+    // After a bx cache miss: what every inline BX/BLX used to emit after the cache probe. Entered
+    // with R8 = target, R3 = cycles; refills the pipeline when the target page is mapped and away
+    // from the page ends, else lets the interpreter's BX take it, then continues in the dynamic
+    // link routine like the inline code did. Pinned registers make it the same for every block.
+    auto emitBxTail = [&](int cpuIdx) -> uint32_t * {
+        uint32_t *const tStart = p;
+        const uint32_t offReadMap =
+            (uint32_t)(offsetof(Core, memory) + (cpuIdx ? offsetof(Memory, readMap7) : offsetof(Memory, readMap9A)));
+        uint32_t *const dyn = cpuIdx ? start7 : start;
+        const int16_t offPipe1 = (int16_t)(offsetof(Interpreter, pipeline) + 4);
+        auto toDyn = [&] {
+            *p = b((int32_t)((dyn - p) * 4));
+            p++;
+        };
+        uint32_t *slowFix[3];
+        uint32_t slowOp[3] = {0, 0, 0};
+        *p++ = rlwinm(R10, R8, 0, 20, 30); // target & 0xFFE
+        *p++ = cmpwi(0, R10, 8);
+        slowFix[0] = p++;
+        *p++ = cmplwi(0, R10, 0xFA0);
+        slowFix[1] = p++;
+        *p++ = rlwinm(R5, R8, 22, 10, 29); // (address >> 12) * 4
+        emitLoadImm32(p, R4, (uint32_t)(uintptr_t)core + offReadMap);
+        *p++ = lwzx(R6, R4, R5);
+        *p++ = cmpwi(0, R6, 0);
+        slowFix[2] = p++;
+        *p++ = rlwimi(PINNED_CPSR_PPC, R8, 5, 26, 26); // CPSR.T = target bit 0
+        *p++ = andi_rc(R0, R8, 1u);
+        uint32_t *const bThumb = p++;
+        *p++ = rlwinm(R9, R8, 0, 0, 29);
+        *p++ = rlwinm(R10, R9, 0, 20, 29);
+        *p++ = add(R7, R6, R10);
+        *p++ = lwbrx(R11, 0, R7);
+        *p++ = addi(R7, R7, 4);
+        *p++ = lwbrx(R12, 0, R7);
+        *p++ = stw(R11, R31, offPipe0);
+        *p++ = stw(R12, R31, offPipe1);
+        *p++ = stw(R7, R31, offPcDat);
+        *p++ = addi(R9, R9, 4);
+        *p++ = stw(R9, R31, offR15);
+        toDyn();
+        *bThumb = bne((int16_t)((p - bThumb) * 4));
+        *p++ = rlwinm(R9, R8, 0, 0, 30);
+        *p++ = add(R7, R6, R10);
+        *p++ = lhbrx(R11, 0, R7);
+        *p++ = addi(R7, R7, 2);
+        *p++ = lhbrx(R12, 0, R7);
+        *p++ = stw(R11, R31, offPipe0);
+        *p++ = stw(R12, R31, offPipe1);
+        *p++ = stw(R7, R31, offPcDat);
+        *p++ = addi(R9, R9, 2);
+        *p++ = stw(R9, R31, offR15);
+        toDyn();
+        uint32_t *const slow = p;
+        slowOp[0] = 0; // blt
+        *slowFix[0] = blt((int16_t)((slow - slowFix[0]) * 4));
+        *slowFix[1] = bgt((int16_t)((slow - slowFix[1]) * 4));
+        *slowFix[2] = beq((int16_t)((slow - slowFix[2]) * 4));
+        (void)slowOp;
+        *p++ = rlwimi(PINNED_CPSR_PPC, R8, 5, 26, 26);
+        *p++ = lis(R10, hi(&s_bxTailCycles));
+        *p++ = stw(R3, R10, lo(&s_bxTailCycles));
+        emitFlushPinned(p);
+        *p++ = stw(R8, R31, offR15);
+        *p++ = mr(R3, R31);
+        *p++ = li(R4, 0x0F); // BX with Rm = R15, already written to registersUsr[15]
+        emitLoadImm32(p, R12, (uint32_t)resolveArmHandler(0xE12FFF1Fu));
+        *p++ = mtctr(R12);
+        *p++ = bctrl();
+        emitReloadPinned(p);
+        *p++ = lwz(R0, R1, JIT_LR_SAVE_OFF);
+        *p++ = mtlr(R0);
+        *p++ = lis(R10, hi(&s_bxTailCycles));
+        *p++ = lwz(R3, R10, lo(&s_bxTailCycles));
+        toDyn();
+        return tStart;
+    };
+#if NOODS_JIT_PINNED && NOODS_BX_SHARED_TAIL
+    uint32_t *const bxTail = emitBxTail(0);
+    uint32_t *const bxTail7 = emitBxTail(1);
+#else
+    uint32_t *const bxTail = nullptr;
+    uint32_t *const bxTail7 = nullptr;
+    (void)emitBxTail;
+#endif
     auto emitOneBxStub = [&](int cpuIdx) -> uint32_t * {
         uint32_t *const bStart = p;
         uint32_t *misses[6];
@@ -6510,7 +6599,12 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu)
         *p++ = addi(R7, R7, 1);
         *p++ = stw(R7, R10, lo(&g_dynCacheMisses[cpuIdx]));
 #endif
-        *p++ = blr();
+        if (uint32_t *const tail = cpuIdx ? bxTail7 : bxTail) {
+            *p = b((int32_t)((tail - p) * 4));
+            p++;
+        } else {
+            *p++ = blr();
+        }
         return bStart;
     };
     uint32_t *const bxStart = emitOneBxStub(0);
@@ -6525,6 +6619,7 @@ void ArmPpcJit::emitDynStub(Interpreter *cpu)
 #if NOODS_JIT_DYN_CACHE
     s_bxStub = bxStart;
     s_bxStub7 = bxStart7;
+    s_bxSharedTail = bxTail != nullptr;
 #endif
 }
 
@@ -6550,14 +6645,21 @@ bool ArmPpcJit::emitDynLink(uint32_t *&p)
 }
 
 #if NOODS_JIT_DYN_CACHE
-static inline void emitBxCacheTry(uint32_t *&p, int32_t cycles)
+// True when the stub also finishes the branch (s_bxSharedTail): nothing more to emit.
+static inline bool emitBxCacheTry(uint32_t *&p, int32_t cycles)
 {
-    if (!NOODS_BLOCK_LINK || !NOODS_LINK_DYN || !s_dynLinkOn) return;
+    if (!NOODS_BLOCK_LINK || !NOODS_LINK_DYN || !s_dynLinkOn) return false;
     uint32_t *const target = s_dynLinkArm7 ? s_bxStub7 : s_bxStub;
-    if (!target) return;
+    if (!target) return false;
     *p++ = JitPpc::li(JitPpc::R3, (int16_t)cycles);
+    if (s_bxSharedTail) {
+        *p = JitPpc::b((int32_t)((target - p) * 4));
+        p++;
+        return true;
+    }
     *p = JitPpc::bl((int32_t)((target - p) * 4));
     p++;
+    return false;
 }
 #endif
 
@@ -6839,10 +6941,11 @@ bool ArmPpcJit::emitInlineBxArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode,
         emitLoadImm32(p, JitPpc::R5, brAddr + 4u);
         emitStoreGuestReg(p, JitPpc::R5, 14);
     }
+    bool sharedTail = false;
 #if NOODS_JIT_DYN_CACHE
-    emitBxCacheTry(p, prefixCycles + 3);
+    sharedTail = emitBxCacheTry(p, prefixCycles + 3);
 #endif
-
+    if (!sharedTail) {
     // Check mapped page fast refill for both ARM (bit0==0) and Thumb (bit0==1) targets!
     uint32_t *slowFix[6];
     uint8_t slowKind[6];
@@ -6932,6 +7035,7 @@ bool ArmPpcJit::emitInlineBxArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode,
     *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R1, JIT_LR_SAVE_OFF);
     *p++ = JitPpc::mtlr(JitPpc::R0);
     emitRet(prefixCycles + 3);
+    }
 
     if (bNotTaken) {
         *bNotTaken = JitPpc::bc(bxTrueWhenSet ? 4u : 12u, bxBi, (int16_t)((p - bNotTaken) * 4));
@@ -7000,7 +7104,7 @@ bool ArmPpcJit::emitInlineBxThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcod
         emitStoreGuestReg(p, JitPpc::R5, 14);
     }
 #if NOODS_JIT_DYN_CACHE
-    emitBxCacheTry(p, prefixCycles + 3);
+    if (emitBxCacheTry(p, prefixCycles + 3)) return true;
 #endif
 
     uint32_t *slowFix[6];

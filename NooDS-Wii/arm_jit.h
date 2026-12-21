@@ -176,6 +176,11 @@ class Interpreter;
 #ifndef NOODS_NOFIT_STEP_DIRECT
 #define NOODS_NOFIT_STEP_DIRECT NOODS_NOFIT_CHAIN
 #endif
+// Indirect branches (BX/BLX) end in "li r3, cycles; b bx stub"; the stub's miss path is one shared
+// copy of the page refill each site used to carry (about 45 instructions per site).
+#ifndef NOODS_BX_SHARED_TAIL
+#define NOODS_BX_SHARED_TAIL 1
+#endif
 // A direct link's trampoline calls one shared copy of its tests. Inline, each trampoline was
 // 15 to 19 instructions in cache lines of its own, a fifth of the generated code a frame touches.
 #ifndef NOODS_LINK_SHARED_CHECK
