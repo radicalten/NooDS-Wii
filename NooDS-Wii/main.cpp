@@ -1478,8 +1478,10 @@ struct NoodsTestHarness {
                 if (ndsCore) {
                     uint32_t d[10];
                     ndsCore->gpu3D.debugState(d);
-                    fprintf(f, "GX_STATE state=%u raw_entries=%u raw_words=%u dec=%08X pipe=%u fifo=%u stat=%08X gxfifo=%08X cnt=%u head=%u\n",
-                            d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9]);
+                    fprintf(
+                        f,
+                        "GX_STATE state=%u raw_entries=%u raw_words=%u dec=%08X pipe=%u fifo=%u stat=%08X gxfifo=%08X cnt=%u head=%u\n",
+                        d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9]);
                 }
                 extern uint32_t g_gxSpanStats[4];
                 fprintf(f, "GX_SPANS polygons=%u rows=%u emitted=%u ineligible=%u\n", g_gxSpanStats[0],
