@@ -6946,95 +6946,95 @@ bool ArmPpcJit::emitInlineBxArm(uint32_t *&p, Interpreter *cpu, uint32_t opcode,
     sharedTail = emitBxCacheTry(p, prefixCycles + 3);
 #endif
     if (!sharedTail) {
-    // Check mapped page fast refill for both ARM (bit0==0) and Thumb (bit0==1) targets!
-    uint32_t *slowFix[6];
-    uint8_t slowKind[6];
-    int slowCnt = 0;
-    auto fixSlow = [&](uint8_t k) {
-        slowFix[slowCnt] = p++;
-        slowKind[slowCnt] = k;
-        slowCnt++;
-    };
+        // Check mapped page fast refill for both ARM (bit0==0) and Thumb (bit0==1) targets!
+        uint32_t *slowFix[6];
+        uint8_t slowKind[6];
+        int slowCnt = 0;
+        auto fixSlow = [&](uint8_t k) {
+            slowFix[slowCnt] = p++;
+            slowKind[slowCnt] = k;
+            slowCnt++;
+        };
 
-    *p++ = JitPpc::rlwinm(JitPpc::R10, JitPpc::R8, 0, 20, 30); // target & 0xFFE
-    *p++ = JitPpc::cmpwi(0, JitPpc::R10, 8);
-    fixSlow(2); // blt slow
-    *p++ = JitPpc::cmplwi(0, JitPpc::R10, 0xFA0);
-    fixSlow(3); // bgt slow
+        *p++ = JitPpc::rlwinm(JitPpc::R10, JitPpc::R8, 0, 20, 30); // target & 0xFFE
+        *p++ = JitPpc::cmpwi(0, JitPpc::R10, 8);
+        fixSlow(2); // blt slow
+        *p++ = JitPpc::cmplwi(0, JitPpc::R10, 0xFA0);
+        fixSlow(3); // bgt slow
 
-    *p++ = JitPpc::rlwinm(JitPpc::R5, JitPpc::R8, 22, 10, 29); // (address >> 12) * 4
-    // The Core and its inline page tables remain stable until JIT reset.
-    emitLoadImm32(p, JitPpc::R4, (uint32_t)(uintptr_t)cpu->core + offReadMap);
-    *p++ = JitPpc::lwzx(JitPpc::R6, JitPpc::R4, JitPpc::R5);
-    *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
-    fixSlow(0); // beq slow
+        *p++ = JitPpc::rlwinm(JitPpc::R5, JitPpc::R8, 22, 10, 29); // (address >> 12) * 4
+        // The Core and its inline page tables remain stable until JIT reset.
+        emitLoadImm32(p, JitPpc::R4, (uint32_t)(uintptr_t)cpu->core + offReadMap);
+        *p++ = JitPpc::lwzx(JitPpc::R6, JitPpc::R4, JitPpc::R5);
+        *p++ = JitPpc::cmpwi(0, JitPpc::R6, 0);
+        fixSlow(0); // beq slow
 
-    // Update CPSR.T bit from bit 0 of target
-    {
-        uint8_t cr = cpsrOrLoad(p, JitPpc::R9);
-        emitInsertBit(p, cr, JitPpc::R8, 5, 0);
-        commitCpsr(p, cr);
-    }
+        // Update CPSR.T bit from bit 0 of target
+        {
+            uint8_t cr = cpsrOrLoad(p, JitPpc::R9);
+            emitInsertBit(p, cr, JitPpc::R8, 5, 0);
+            commitCpsr(p, cr);
+        }
 
-    *p++ = JitPpc::andi_rc(JitPpc::R0, JitPpc::R8, 1u);
-    uint32_t *bThumbTarget = p++;
+        *p++ = JitPpc::andi_rc(JitPpc::R0, JitPpc::R8, 1u);
+        uint32_t *bThumbTarget = p++;
 
-    // ARM return target
-    *p++ = JitPpc::rlwinm(JitPpc::R9, JitPpc::R8, 0, 0, 29);   // A = target & ~3
-    *p++ = JitPpc::rlwinm(JitPpc::R10, JitPpc::R9, 0, 20, 29); // A & 0xFFC
-    *p++ = JitPpc::add(JitPpc::R7, JitPpc::R6, JitPpc::R10);
-    *p++ = JitPpc::lwbrx(JitPpc::R11, 0, JitPpc::R7);
-    *p++ = JitPpc::addi(JitPpc::R7, JitPpc::R7, 4);
-    *p++ = JitPpc::lwbrx(JitPpc::R12, 0, JitPpc::R7);
-    *p++ = JitPpc::stw(JitPpc::R11, JitPpc::R31, offPipe0);
-    *p++ = JitPpc::stw(JitPpc::R12, JitPpc::R31, offPipe1);
-    *p++ = JitPpc::stw(JitPpc::R7, JitPpc::R31, offPcDat);
-    *p++ = JitPpc::addi(JitPpc::R9, JitPpc::R9, 4);
-    *p++ = JitPpc::stw(JitPpc::R9, JitPpc::R31, offR15);
-    emitRet(prefixCycles + 3);
+        // ARM return target
+        *p++ = JitPpc::rlwinm(JitPpc::R9, JitPpc::R8, 0, 0, 29);   // A = target & ~3
+        *p++ = JitPpc::rlwinm(JitPpc::R10, JitPpc::R9, 0, 20, 29); // A & 0xFFC
+        *p++ = JitPpc::add(JitPpc::R7, JitPpc::R6, JitPpc::R10);
+        *p++ = JitPpc::lwbrx(JitPpc::R11, 0, JitPpc::R7);
+        *p++ = JitPpc::addi(JitPpc::R7, JitPpc::R7, 4);
+        *p++ = JitPpc::lwbrx(JitPpc::R12, 0, JitPpc::R7);
+        *p++ = JitPpc::stw(JitPpc::R11, JitPpc::R31, offPipe0);
+        *p++ = JitPpc::stw(JitPpc::R12, JitPpc::R31, offPipe1);
+        *p++ = JitPpc::stw(JitPpc::R7, JitPpc::R31, offPcDat);
+        *p++ = JitPpc::addi(JitPpc::R9, JitPpc::R9, 4);
+        *p++ = JitPpc::stw(JitPpc::R9, JitPpc::R31, offR15);
+        emitRet(prefixCycles + 3);
 
-    // Thumb return target
-    *bThumbTarget = JitPpc::bne((int16_t)((p - bThumbTarget) * 4));
-    *p++ = JitPpc::rlwinm(JitPpc::R9, JitPpc::R8, 0, 0, 30); // A = target & ~1
-    *p++ = JitPpc::add(JitPpc::R7, JitPpc::R6, JitPpc::R10);
-    *p++ = JitPpc::lhbrx(JitPpc::R11, 0, JitPpc::R7);
-    *p++ = JitPpc::addi(JitPpc::R7, JitPpc::R7, 2);
-    *p++ = JitPpc::lhbrx(JitPpc::R12, 0, JitPpc::R7);
-    *p++ = JitPpc::stw(JitPpc::R11, JitPpc::R31, offPipe0);
-    *p++ = JitPpc::stw(JitPpc::R12, JitPpc::R31, offPipe1);
-    *p++ = JitPpc::stw(JitPpc::R7, JitPpc::R31, offPcDat);
-    *p++ = JitPpc::addi(JitPpc::R9, JitPpc::R9, 2);
-    *p++ = JitPpc::stw(JitPpc::R9, JitPpc::R31, offR15);
-    emitRet(prefixCycles + 3);
+        // Thumb return target
+        *bThumbTarget = JitPpc::bne((int16_t)((p - bThumbTarget) * 4));
+        *p++ = JitPpc::rlwinm(JitPpc::R9, JitPpc::R8, 0, 0, 30); // A = target & ~1
+        *p++ = JitPpc::add(JitPpc::R7, JitPpc::R6, JitPpc::R10);
+        *p++ = JitPpc::lhbrx(JitPpc::R11, 0, JitPpc::R7);
+        *p++ = JitPpc::addi(JitPpc::R7, JitPpc::R7, 2);
+        *p++ = JitPpc::lhbrx(JitPpc::R12, 0, JitPpc::R7);
+        *p++ = JitPpc::stw(JitPpc::R11, JitPpc::R31, offPipe0);
+        *p++ = JitPpc::stw(JitPpc::R12, JitPpc::R31, offPipe1);
+        *p++ = JitPpc::stw(JitPpc::R7, JitPpc::R31, offPcDat);
+        *p++ = JitPpc::addi(JitPpc::R9, JitPpc::R9, 2);
+        *p++ = JitPpc::stw(JitPpc::R9, JitPpc::R31, offR15);
+        emitRet(prefixCycles + 3);
 
-    // Slow fallback: flushPipeline via C helper (note LR already set if isBlx; write target & call flushPipeline via
-    // execBranchArm with safe non-link BX opcode!)
-    uint32_t *slow = p;
-    for (int i = 0; i < slowCnt; i++) {
-        int16_t d = (int16_t)((slow - slowFix[i]) * 4);
-        if (slowKind[i] == 0)
-            *slowFix[i] = JitPpc::beq(d);
-        else if (slowKind[i] == 2)
-            *slowFix[i] = JitPpc::blt(d);
-        else
-            *slowFix[i] = JitPpc::bgt(d);
-    }
-    {
-        uint8_t cr = cpsrOrLoad(p, JitPpc::R9);
-        emitInsertBit(p, cr, JitPpc::R8, 5, 0);
-        commitCpsr(p, cr);
-    }
-    emitFlushPinned(p);
-    *p++ = JitPpc::stw(JitPpc::R8, JitPpc::R31, offR15);
-    *p++ = JitPpc::mr(JitPpc::R3, JitPpc::R31);
-    *p++ = JitPpc::li(JitPpc::R4, 0x0F); // bxReg with Rm = R15 already written to registersUsr[15]!
-    emitLoadImm32(p, JitPpc::R12, (uint32_t)resolveArmHandler(0xE12FFF1Fu));
-    *p++ = JitPpc::mtctr(JitPpc::R12);
-    *p++ = JitPpc::bctrl();
-    emitReloadPinned(p);
-    *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R1, JIT_LR_SAVE_OFF);
-    *p++ = JitPpc::mtlr(JitPpc::R0);
-    emitRet(prefixCycles + 3);
+        // Slow fallback: flushPipeline via C helper (note LR already set if isBlx; write target & call flushPipeline
+        // via execBranchArm with safe non-link BX opcode!)
+        uint32_t *slow = p;
+        for (int i = 0; i < slowCnt; i++) {
+            int16_t d = (int16_t)((slow - slowFix[i]) * 4);
+            if (slowKind[i] == 0)
+                *slowFix[i] = JitPpc::beq(d);
+            else if (slowKind[i] == 2)
+                *slowFix[i] = JitPpc::blt(d);
+            else
+                *slowFix[i] = JitPpc::bgt(d);
+        }
+        {
+            uint8_t cr = cpsrOrLoad(p, JitPpc::R9);
+            emitInsertBit(p, cr, JitPpc::R8, 5, 0);
+            commitCpsr(p, cr);
+        }
+        emitFlushPinned(p);
+        *p++ = JitPpc::stw(JitPpc::R8, JitPpc::R31, offR15);
+        *p++ = JitPpc::mr(JitPpc::R3, JitPpc::R31);
+        *p++ = JitPpc::li(JitPpc::R4, 0x0F); // bxReg with Rm = R15 already written to registersUsr[15]!
+        emitLoadImm32(p, JitPpc::R12, (uint32_t)resolveArmHandler(0xE12FFF1Fu));
+        *p++ = JitPpc::mtctr(JitPpc::R12);
+        *p++ = JitPpc::bctrl();
+        emitReloadPinned(p);
+        *p++ = JitPpc::lwz(JitPpc::R0, JitPpc::R1, JIT_LR_SAVE_OFF);
+        *p++ = JitPpc::mtlr(JitPpc::R0);
+        emitRet(prefixCycles + 3);
     }
 
     if (bNotTaken) {
