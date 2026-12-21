@@ -168,6 +168,23 @@ class Gpu3D {
     friend class ArmPpcJit;
 
   public:
+    // Auto frameskip: the next rendered frame is dropped, so skip building vertices/polygons for it.
+    // Declared outside the GX_HW_TNL block: gpu.cpp uses it in every configuration.
+    bool skipGeometry = false;
+    // Debug: one line of geometry-engine state for the test harness checkpoint log.
+    void debugState(uint32_t out[10]) const
+    {
+        out[0] = state;
+        out[1] = rawFifo.entryCount;
+        out[2] = rawFifo.wordCount;
+        out[3] = rawFifo.decCmds;
+        out[4] = pipeSize;
+        out[5] = fifo.count;
+        out[6] = gxStat;
+        out[7] = gxFifo;
+        out[8] = gxFifoCount;
+        out[9] = rawFifo.head;
+    }
     _Polygon *polygonsOut = polygons2;
     Vertex *verticesOut = vertices2;
     uint16_t polygonCountOut = 0;
@@ -495,25 +512,6 @@ class Gpu3D {
     uint8_t hwFastVtx = 0;
     bool hwTnlActive = false;
 
-  public:
-    // Debug: one line of geometry-engine state for the test harness checkpoint log.
-    void debugState(uint32_t out[10]) const
-    {
-        out[0] = state;
-        out[1] = rawFifo.entryCount;
-        out[2] = rawFifo.wordCount;
-        out[3] = rawFifo.decCmds;
-        out[4] = pipeSize;
-        out[5] = fifo.count;
-        out[6] = gxStat;
-        out[7] = gxFifo;
-        out[8] = gxFifoCount;
-        out[9] = rawFifo.head;
-    }
-    // Auto frameskip: the next rendered frame is dropped, so skip building vertices/polygons for it.
-    bool skipGeometry = false;
-
-  private:
     bool hwTnlFailed = false;
     bool hwBatchOpen = false;
     bool hwPosDirty = true;
