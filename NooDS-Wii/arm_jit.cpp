@@ -1910,8 +1910,8 @@ int ArmPpcJit::execBranchThumb(Interpreter *cpu, uint32_t opcode, int32_t remDel
 // Run as instructions, every poll before the next word is ready is a trip through the I/O
 // read path, and every word an interpreted load: Animal Crossing: Wild World spends about a
 // tenth of its title screen here. matchCardPollLoop recognises the loop when its head block
-// is compiled; execCardPollLoop then runs it with the same reads and stores (through the
-// memory system, so the cartridge sees every access) but skips the polls that would find
+// is compiled; execCardPollLoop then runs it with the same reads (the cartridge calls that
+// Memory::readFallback makes for these two words) and stores, but skips the polls that would find
 // no word ready in one step, up to the cycle the word is due. Cycles are charged as the
 // interpreter charges these instructions (1 per instruction, 3 per taken branch), and the
 // loop stops at the next scheduler event, leaving the CPU at its head.
@@ -1995,10 +1995,10 @@ int ArmPpcJit::execCardPollLoop(Interpreter *cpu, uint32_t packedRegs, uint32_t 
         const uint32_t lim = limitNow();
         if ((int32_t)(lim - t) <= (int32_t)kWord || cpu->halted) break;
         core->globalCycles = t;
-        const uint32_t v = core->memory.read<uint32_t>(false, 0x040001A4u);
+        const uint32_t v = cart.readRomCtrl(false); // what Memory::readFallback does for this word
         if (v & BIT(23)) {
             core->globalCycles = t + 3u;
-            const uint32_t data = core->memory.read<uint32_t>(false, 0x04100010u);
+            const uint32_t data = cart.readRomDataIn(false);
             *rv = v;
             *rt = v & 0x00800000u;
             *rd = data;
