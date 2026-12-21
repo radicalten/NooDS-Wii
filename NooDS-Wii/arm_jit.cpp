@@ -1897,6 +1897,169 @@ int ArmPpcJit::execBranchThumb(Interpreter *cpu, uint32_t opcode, int32_t remDel
 // the real branch test decides the exit. Register, flags, exit and cycle count (the loop
 // multiplies its per-iteration cost by the iteration counter) are the same as running every
 // iteration.
+// The Nitro SDK reads the cartridge with the CPU in this loop (registers vary):
+//   L: LDR   Rv, [Rc]              ; ROMCTRL (Rc = 0x040001A4)
+//      ANDS  Rt, Rv, #0x00800000   ; word ready?
+//      BEQ   S
+//      LDR   Rd, [Rp]              ; data port (Rp = 0x04100010)
+//      CMP   Ri, #imm
+//      STRCC Rd, [Rb, Ri, LSL #2]
+//      ADDCC Ri, Ri, #1
+//   S: ANDS  Rt2, Rv, #0x80000000  ; still busy?
+//      BNE   L
+// Run as instructions, every poll before the next word is ready is a trip through the I/O
+// read path, and every word an interpreted load: Animal Crossing: Wild World spends about a
+// tenth of its title screen here. matchCardPollLoop recognises the loop when its head block
+// is compiled; execCardPollLoop then runs it with the same reads and stores (through the
+// memory system, so the cartridge sees every access) but skips the polls that would find
+// no word ready in one step, up to the cycle the word is due. Cycles are charged as the
+// interpreter charges these instructions (1 per instruction, 3 per taken branch), and the
+// loop stops at the next scheduler event, leaving the CPU at its head.
+bool ArmPpcJit::matchCardPollLoop(const uint8_t *code, uint32_t &packedRegs, uint32_t &cmpImm)
+{
+    uint32_t op[9];
+    for (int i = 0; i < 9; i++) {
+        uint32_t w;
+        memcpy(&w, code + i * 4, 4);
+#ifdef ENDIAN_BIG
+        w = __builtin_bswap32(w);
+#endif
+        op[i] = w;
+    }
+    if ((op[0] & 0xFFF00FFFu) != 0xE5900000u) return false;
+    const uint32_t rc = (op[0] >> 16) & 0xFu, rv = (op[0] >> 12) & 0xFu;
+    if ((op[1] & 0xFFF00FFFu) != 0xE2100502u || ((op[1] >> 16) & 0xFu) != rv) return false;
+    const uint32_t rt = (op[1] >> 12) & 0xFu;
+    if (op[2] != 0x0A000003u) return false;
+    if ((op[3] & 0xFFF00FFFu) != 0xE5900000u) return false;
+    const uint32_t rp = (op[3] >> 16) & 0xFu, rd = (op[3] >> 12) & 0xFu;
+    if ((op[4] & 0xFFF0F000u) != 0xE3500000u) return false;
+    const uint32_t ri = (op[4] >> 16) & 0xFu;
+    const uint32_t rot = ((op[4] >> 8) & 0xFu) * 2u, imm8 = op[4] & 0xFFu;
+    const uint32_t imm = rot ? ((imm8 >> rot) | (imm8 << (32u - rot))) : imm8;
+    if ((op[5] & 0xFFF00FF0u) != 0x37800100u || ((op[5] >> 12) & 0xFu) != rd || (op[5] & 0xFu) != ri) return false;
+    const uint32_t rb = (op[5] >> 16) & 0xFu;
+    if (op[6] != (0x32800001u | (ri << 16) | (ri << 12))) return false;
+    if ((op[7] & 0xFFF00FFFu) != 0xE2100102u || ((op[7] >> 16) & 0xFu) != rv) return false;
+    const uint32_t rt2 = (op[7] >> 12) & 0xFu;
+    if (op[8] != 0x1AFFFFF6u) return false;
+    // Rt, Rd and Rt2 may be the same register; everything else must be distinct
+    const uint32_t fixed[5] = {rc, rv, rp, ri, rb};
+    for (int a = 0; a < 5; a++) {
+        if (fixed[a] >= 15u) return false;
+        for (int b = a + 1; b < 5; b++)
+            if (fixed[a] == fixed[b]) return false;
+    }
+    for (uint32_t r : {rt, rd, rt2}) {
+        if (r >= 15u) return false;
+        for (int a = 0; a < 5; a++)
+            if (r == fixed[a]) return false;
+    }
+    packedRegs = rc | (rv << 4) | (rt << 8) | (rp << 12) | (rd << 16) | (ri << 20) | (rb << 24) | (rt2 << 28);
+    cmpImm = imm;
+    return true;
+}
+
+int ArmPpcJit::execCardPollLoop(Interpreter *cpu, uint32_t packedRegs, uint32_t instrPC, uint32_t cmpImm)
+{
+    // Entered at the block head: R15 and pcData are one instruction past the pipelined PC (see stepArm)
+    Core *const core = cpu->core;
+    if (cpu->registersUsr[15] - 8u != instrPC || cpu->halted || core->gbaMode || core->dsiMode ||
+        core->memory.mpuDataCheckActive)
+        return 0;
+    uint32_t *const rc = cpu->registers[packedRegs & 0xFu];
+    uint32_t *const rv = cpu->registers[(packedRegs >> 4) & 0xFu];
+    uint32_t *const rt = cpu->registers[(packedRegs >> 8) & 0xFu];
+    uint32_t *const rp = cpu->registers[(packedRegs >> 12) & 0xFu];
+    uint32_t *const rd = cpu->registers[(packedRegs >> 16) & 0xFu];
+    uint32_t *const ri = cpu->registers[(packedRegs >> 20) & 0xFu];
+    uint32_t *const rb = cpu->registers[(packedRegs >> 24) & 0xFu];
+    uint32_t *const rt2 = cpu->registers[(packedRegs >> 28) & 0xFu];
+    if (*rc != 0x040001A4u || *rp != 0x04100010u) return 0;
+
+    const uint32_t kSpin = 9u, kWord = 11u, kWordExit = 9u, kExit = 7u;
+    CartridgeNds &cart = core->cartridgeNds;
+    Interpreter &arm7 = core->interpreter[1];
+    const uint32_t t0 = core->globalCycles;
+    uint32_t t = t0, last = 0;
+    bool exited = false;
+    uint32_t vflag = cpu->cpsr & (1u << 28);
+    auto limitNow = [&]() -> uint32_t {
+        const uint32_t ev = core->events.frontCycles;
+        uint32_t lim = (!core->gbaMode && linkLimit) ? linkLimit : (arm7.halted ? ev : (arm7.cycles < ev ? arm7.cycles : ev));
+        return (int32_t)(ev - lim) < 0 ? ev : lim;
+    };
+
+    for (;;) {
+        const uint32_t lim = limitNow();
+        if ((int32_t)(lim - t) <= (int32_t)kWord || cpu->halted) break;
+        core->globalCycles = t;
+        const uint32_t v = core->memory.read<uint32_t>(false, 0x040001A4u);
+        if (v & BIT(23)) {
+            core->globalCycles = t + 3u;
+            const uint32_t data = core->memory.read<uint32_t>(false, 0x04100010u);
+            *rv = v;
+            *rt = v & 0x00800000u;
+            *rd = data;
+            const uint32_t idx = *ri, res = idx - cmpImm;
+            vflag = (((idx ^ cmpImm) & (idx ^ res)) & 0x80000000u) >> 3;
+            if (idx < cmpImm) {
+                core->globalCycles = t + 5u;
+                core->memory.write<uint32_t>(false, *rb + (idx << 2), data);
+                *ri = idx + 1u;
+            }
+            *rt2 = v & 0x80000000u;
+            last = (v & BIT(31)) ? kWord : kWordExit;
+            t += last;
+            if (!(v & BIT(31))) {
+                exited = true;
+                break;
+            }
+        } else if (v & BIT(31)) {
+            // No word yet: skip every poll that would still find none
+            uint32_t spins = 1u, at;
+            if (cart.pendingWordAt(false, at) && (int32_t)(at - t) > 0) spins = (at - t + kSpin - 1u) / kSpin;
+            const uint32_t room = (lim - t - 1u) / kSpin;
+            if (spins > room) spins = room;
+            if (!spins) break;
+            *rv = v;
+            *rt = 0u;
+            *rt2 = 0x80000000u;
+            last = kSpin;
+            t += spins * kSpin;
+        } else {
+            *rv = v;
+            *rt = 0u;
+            *rt2 = 0u;
+            last = kExit;
+            t += kExit;
+            exited = true;
+            break;
+        }
+    }
+    core->globalCycles = t0;
+    if (t == t0) return 0;
+
+    // Flags of the final ANDS (its rotated immediate has bit 31 set, so C = 1); V comes from the last CMP
+    const uint32_t res = *rt2;
+    cpu->cpsr = (cpu->cpsr & 0x0FFFFFFFu) | (res & 0x80000000u) | (res ? 0u : (1u << 30)) | (1u << 29) | vflag;
+    const uint32_t target = exited ? instrPC + 36u : instrPC;
+    cpu->pcData += (int32_t)(target + 4u - cpu->registersUsr[15]);
+    cpu->registersUsr[15] = target + 4u;
+    uint32_t p0, p1;
+    memcpy(&p0, cpu->pcData - 4, 4);
+    memcpy(&p1, cpu->pcData, 4);
+#ifdef ENDIAN_BIG
+    p0 = __builtin_bswap32(p0);
+    p1 = __builtin_bswap32(p1);
+#endif
+    cpu->pipeline[0] = p0;
+    cpu->pipeline[1] = p1;
+    core->globalCycles = t - last;
+    cpu->cycles = t - last;
+    return (int)last;
+}
+
 int ArmPpcJit::execGxfifoCopyLoop(Interpreter *cpu, uint32_t packedRegs, uint32_t instrPC, uint32_t packedCycles)
 {
     const uint32_t rn = packedRegs & 0xFu;
@@ -10909,6 +11072,32 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         if (!thumb && ((branchOpcode & 0x0FFFFFF0u) == 0x012FFF10u || (branchOpcode & 0x0FFFFFF0u) == 0x012FFF30u))
             helperInBlock = true;
         if (thumb && (branchOpcode & 0xFF00u) == 0x4700u) helperInBlock = true;
+    }
+
+#ifndef NOODS_JIT_CARD_POLL
+#define NOODS_JIT_CARD_POLL 1
+#endif
+    // The SDK's CPU cartridge read loop (see execCardPollLoop): call it before the first instruction
+    if (NOODS_JIT_CARD_POLL && !thumb && !cpu->arm7 && !cpu->core->gbaMode && !cpu->core->dsiMode &&
+        (instrPC & 0xFFFu) <= 0x1000u - 36u) {
+        const uint8_t *page = cpu->core->memory.readMap9A[instrPC >> 12];
+        uint32_t cardRegs = 0, cardImm = 0;
+        if (page && !((uintptr_t)page & 3u) && matchCardPollLoop(page + (instrPC & 0xFFFu), cardRegs, cardImm)) {
+            helperInBlock = true;
+            emitFlushPinned(p);
+            *p++ = JitPpc::mr(JitPpc::R3, JitPpc::R31);
+            emitLoadImm32(p, JitPpc::R4, cardRegs);
+            emitLoadImm32(p, JitPpc::R5, instrPC);
+            emitLoadImm32(p, JitPpc::R6, cardImm);
+            emitLoadImm32(p, JitPpc::R12, (uint32_t)(uintptr_t)&ArmPpcJit::execCardPollLoop);
+            *p++ = JitPpc::mtctr(JitPpc::R12);
+            *p++ = JitPpc::bctrl();
+            emitReloadPinned(p);
+            *p++ = JitPpc::cmpwi(0, JitPpc::R3, 0);
+            uint32_t *bFallback = p++;
+            emitExitReturn(p, true);
+            *bFallback = JitPpc::beq((int16_t)((p - bFallback) * 4));
+        }
     }
 
     if (firstIsLoad) {

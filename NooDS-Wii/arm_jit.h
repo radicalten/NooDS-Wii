@@ -873,6 +873,8 @@ class ArmPpcJit {
                              int32_t prefixCycles);
     static uint32_t spinFastForward(Interpreter *cpu, uint32_t maxIters, uint32_t rd, uint32_t k, uint32_t cond);
     static int execGxfifoCopyLoop(Interpreter *cpu, uint32_t packedRegs, uint32_t instrPC, uint32_t packedCycles);
+    static bool matchCardPollLoop(const uint8_t *code, uint32_t &packedRegs, uint32_t &cmpImm);
+    static int execCardPollLoop(Interpreter *cpu, uint32_t packedRegs, uint32_t instrPC, uint32_t cmpImm);
     struct PollLoop;
     static bool analysePollLoop(const uint32_t *ops, int count, uint32_t instrPC, PollLoop &d);
     static uint32_t pollFastForward(Interpreter *cpu, const PollLoop *d);

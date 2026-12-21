@@ -105,6 +105,13 @@ class CartridgeNds : public Cartridge {
     // "Word ready" without a scheduler event: when no DMA channel waits for the cart, the ready bit is derived from
     // the time it is read at. That keeps the event queue (and the JIT block it would end) out of every word poll.
     void armWordReady(bool cpu);
+    // Cycle at which the next word of a CPU-polled transfer becomes ready, when that is pending (see armWordReady)
+    bool pendingWordAt(bool cpu, uint32_t &at) const
+    {
+        if (!lazyPending[cpu]) return false;
+        at = lazyAt[cpu];
+        return true;
+    }
     void syncWordReady(bool cpu);
     void materializeWordReady(bool cpu);
     void resetCycles(uint32_t base);
