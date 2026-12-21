@@ -462,9 +462,8 @@ void Memory::updateVramMaps(const VramPrev *prev)
     static_assert(8 * sizeof(uint8_t *) == 32, "eight page-map entries to a cache line");
 #endif
     // A claimed line zeroes two slots, so lines are only claimed on a full pass
-    const bool claim9 = !inc9 && !(((uintptr_t)readMap9A | (uintptr_t)writeMap9A | (uintptr_t)readMap9B |
-                                    (uintptr_t)writeMap9B) &
-                                   31u);
+    const bool claim9 =
+        !inc9 && !(((uintptr_t)readMap9A | (uintptr_t)writeMap9A | (uintptr_t)readMap9B | (uintptr_t)writeMap9B) & 31u);
     const bool claim7 = !(((uintptr_t)readMap7 | (uintptr_t)writeMap7) & 31u);
     for (uint32_t address = 0x6000000; address < 0x7000000; address += 0x4000) {
         VramMapping *mapping;
