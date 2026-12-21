@@ -496,6 +496,20 @@ class Gpu3D {
     bool hwTnlActive = false;
 
   public:
+    // Debug: one line of geometry-engine state for the test harness checkpoint log.
+    void debugState(uint32_t out[10]) const
+    {
+        out[0] = state;
+        out[1] = rawFifo.entryCount;
+        out[2] = rawFifo.wordCount;
+        out[3] = rawFifo.decCmds;
+        out[4] = pipeSize;
+        out[5] = fifo.count;
+        out[6] = gxStat;
+        out[7] = gxFifo;
+        out[8] = gxFifoCount;
+        out[9] = rawFifo.head;
+    }
     // Auto frameskip: the next rendered frame is dropped, so skip building vertices/polygons for it.
     bool skipGeometry = false;
 

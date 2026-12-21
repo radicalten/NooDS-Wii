@@ -634,7 +634,7 @@ __attribute__((noinline)) bool Gpu3D::runRawMultiCmd(uint8_t cmd)
     }
     rawFifo.head = rHead;
     rawFifo.wordCount -= n;
-    rawFifo.entryCount -= n;
+    rawFifo.entryCount = (rawFifo.entryCount > n) ? rawFifo.entryCount - n : 0;
     rawFifo.decCmds >>= 8;
 
     switch (cmd) {
@@ -699,7 +699,10 @@ __attribute__((noinline)) bool Gpu3D::runRawTailStep()
         rawFifo.head = (rawFifo.head + 1u) & rMask;
         rawFifo.wordCount--;
     }
-    rawFifo.entryCount -= (need ? need : 1u);
+    {
+        const uint32_t used = need ? need : 1u;
+        rawFifo.entryCount = (rawFifo.entryCount > used) ? rawFifo.entryCount - used : 0;
+    }
     rawFifo.decCmds >>= 8;
 
     switch (cmd) {
@@ -1164,6 +1167,10 @@ void Gpu3D::runRawCommands()
     }
 stop_raw_batch:
     CMD_PROF_END();
+    // The entry count can lag the words already queued, and the fast loop above consumes the words.
+    // An unsigned wrap here made the engine look full: it halted the ARM9, which then could not send
+    // the data the engine was waiting for (Super Mario 64 DS after the title screen).
+    if (__builtin_expect(fCount > 0x80000000u, 0)) fCount = 0;
     rawFifo.head = rHead;
     rawFifo.wordCount = rWords;
     rawFifo.entryCount = fCount;
