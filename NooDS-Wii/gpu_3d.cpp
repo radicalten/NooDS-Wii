@@ -3862,7 +3862,15 @@ void Gpu3D::writeGxFifoBulk(const uint8_t *src, uint32_t wordCount)
     if (!wordCount) return;
 
     const bool aligned = (((uintptr_t)src & 3u) == 0u);
-    if (__builtin_expect(fifo.empty() && aligned, 1)) {
+    // The raw FIFO is decoded again from its own words, so it may only take this burst if its
+    // reader will see the header of any command the writer is part-way through. That holds at a
+    // command boundary (gxFifo == 0), or when the raw FIFO still holds this stream (every entry
+    // path flushes it first, so the pending header is in it). A header written by the CPU to
+    // GXFIFO with its parameters following by DMA (Super Mario 64 DS) is in neither: those
+    // parameters must go to the entry FIFO, or the reader takes them for headers and runs stray
+    // MTX_PUSH/POP and BOX_TEST commands that were never queued, leaving GXSTAT busy for good.
+    const bool rawInSync = (gxFifo == 0) || rawFifo.wordCount != 0 || rawFifo.decCmds != 0;
+    if (__builtin_expect(fifo.empty() && aligned && rawInSync, 1)) {
         rawFifo.ensureExtra(wordCount);
         const uint32_t rCap = rawFifo.cap;
         const uint32_t rMask = rCap - 1u;
