@@ -181,6 +181,10 @@ class Interpreter;
 #ifndef NOODS_BX_SHARED_TAIL
 #define NOODS_BX_SHARED_TAIL 1
 #endif
+// The exit after an interpreted instruction inside a block is one shared routine per state.
+#ifndef NOODS_SLOW_EXIT_SHARED
+#define NOODS_SLOW_EXIT_SHARED 1
+#endif
 // A direct link's trampoline calls one shared copy of its tests. Inline, each trampoline was
 // 15 to 19 instructions in cache lines of its own, a fifth of the generated code a frame touches.
 #ifndef NOODS_LINK_SHARED_CHECK

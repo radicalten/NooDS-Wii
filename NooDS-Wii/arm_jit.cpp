@@ -2608,6 +2608,9 @@ static uint32_t *s_linkStub[8];
 static uint32_t *s_linkCheck[8][2];
 static uint32_t *s_slowTramp = nullptr; // v1.121
 static uint32_t *s_jitExit = nullptr;
+// The exit after an interpreted instruction that may leave the block (emitSlowCall), shared:
+// [0] ARM, [1] Thumb. In: R5 = new R15, R9 = pcData delta, R10 = cycles to add to R3.
+static uint32_t *s_slowExit[2] = {nullptr, nullptr};
 static Core *s_activeCore = nullptr;
 static uint32_t *s_smcCheck = nullptr;
 static uint32_t *s_pollHalf[2] = {};       // generation-local MMIO leaf routines
@@ -2659,6 +2662,7 @@ void ArmPpcJit::init()
 #endif
     s_slowTramp = nullptr;
     s_jitExit = nullptr;
+    s_slowExit[0] = s_slowExit[1] = nullptr;
     s_smcCheck = nullptr;
     s_ioReadWord9 = nullptr;
     s_ioWriteWord9 = nullptr;
@@ -2756,6 +2760,7 @@ void ArmPpcJit::wrapPool()
 #endif
     s_slowTramp = nullptr;
     s_jitExit = nullptr;
+    s_slowExit[0] = s_slowExit[1] = nullptr;
     s_smcCheck = nullptr;
     s_ioReadWord9 = nullptr;
     s_ioWriteWord9 = nullptr;
@@ -4298,6 +4303,28 @@ void ArmPpcJit::ensureSlowTramp(Interpreter *cpu)
     poolWordsUsed += exitWords;
     flushCodeRange(exitStart, exitWords * sizeof(uint32_t));
     s_jitExit = exitStart;
+#if NOODS_SLOW_EXIT_SHARED
+    for (int t = 0; t < 2; t++) {
+        const int16_t step = t ? 2 : 4;
+        uint32_t *const xs = codePool + poolWordsUsed;
+        uint32_t *xp = xs;
+        *xp++ = JitPpc::stw(JitPpc::R5, JitPpc::R31, (int16_t)(offsetof(Interpreter, registersUsr) + 15 * 4));
+        *xp++ = JitPpc::lwz(JitPpc::R4, JitPpc::R31, (int16_t)offsetof(Interpreter, pcData));
+        *xp++ = JitPpc::add(JitPpc::R4, JitPpc::R4, JitPpc::R9);
+        *xp++ = JitPpc::stw(JitPpc::R4, JitPpc::R31, (int16_t)offsetof(Interpreter, pcData));
+        *xp++ = JitPpc::addi(JitPpc::R5, JitPpc::R4, (int16_t)-step);
+        *xp++ = t ? JitPpc::lhbrx(JitPpc::R6, 0, JitPpc::R5) : JitPpc::lwbrx(JitPpc::R6, 0, JitPpc::R5);
+        *xp++ = t ? JitPpc::lhbrx(JitPpc::R7, 0, JitPpc::R4) : JitPpc::lwbrx(JitPpc::R7, 0, JitPpc::R4);
+        *xp++ = JitPpc::stw(JitPpc::R6, JitPpc::R31, (int16_t)offsetof(Interpreter, pipeline));
+        *xp++ = JitPpc::stw(JitPpc::R7, JitPpc::R31, (int16_t)(offsetof(Interpreter, pipeline) + 4));
+        *xp++ = JitPpc::add(JitPpc::R3, JitPpc::R3, JitPpc::R10);
+        *xp = JitPpc::b((int32_t)((s_jitExit - xp) * 4));
+        xp++;
+        poolWordsUsed += (size_t)(xp - xs);
+        flushCodeRange(xs, (size_t)(xp - xs) * sizeof(uint32_t));
+        s_slowExit[t] = xs;
+    }
+#endif
 #endif
 #if NOODS_JIT_SHARED_SMC
     alignCodePool();
@@ -5096,6 +5123,25 @@ static void emitSlowCall(uint32_t *&p)
     if (s_emitCheckedExitIdx >= 0) {
         *p++ = JitPpc::cmpwi(0, JitPpc::R0, 0);
         uint32_t *bStay = p++;
+        const int32_t exitDelta = (int32_t)s_emitExitNextPC - (int32_t)s_emitExitInstrPC - (int32_t)s_emitExitStep;
+#if NOODS_JIT_PINNED && NOODS_SLOW_EXIT_SHARED
+        uint32_t *const shared = s_slowExit[s_emitExitThumb ? 1 : 0];
+        if (shared && !s_emitInSelfLoop && exitDelta == (int16_t)exitDelta &&
+            s_emitExitPrefixCycles == (int16_t)s_emitExitPrefixCycles) {
+            emitLoadImm32(p, JitPpc::R5, s_emitExitNextPC + (uint32_t)s_emitExitStep);
+            *p++ = JitPpc::li(JitPpc::R9, (int16_t)exitDelta);
+            *p++ = JitPpc::li(JitPpc::R10, (int16_t)s_emitExitPrefixCycles);
+            if (isInColdBuf(p)) {
+                emitColdJumpBack(p, shared);
+            } else {
+                *p = JitPpc::b((int32_t)((shared - p) * 4));
+                ++p;
+            }
+            *bStay = JitPpc::beq((int16_t)((p - bStay) * 4));
+            s_regCache.emitReloadAll(p);
+            return;
+        }
+#endif
         const int16_t offR15 = s_emitOffR15;
         const int16_t offPcDat = s_emitOffPcDat;
         const int16_t offPipe0 = s_emitOffPipe0;
