@@ -911,7 +911,7 @@ struct NoodsTestHarness {
     static uint32_t inputStartRepeatFrom, inputStartRepeatTo;
     static uint32_t inputTouchRepeatFrom, inputTouchRepeatTo;
     static uint32_t inputARepeatFrom, inputARepeatTo, inputARepeatLen, inputARepeatPeriod;
-    static uint32_t inputARepeat2From, inputARepeat2To, inputARepeat3From, inputARepeat3To; // extra windows, same period/length
+    static uint32_t inputARepeat2From, inputARepeat2To, inputARepeat3From, inputARepeat3To, inputARepeat3Period, inputARepeat3Len; // window 3 has its own period/length
     static uint32_t inputUpFrom, inputUpTo, inputUp2From, inputUp2To;
     static uint32_t vramDumpFrom, vramDumpTo;
 #endif
@@ -982,6 +982,8 @@ struct NoodsTestHarness {
         inputTouchRepeatFrom = inputTouchRepeatTo = 0;
         inputARepeatFrom = inputARepeatTo = 0;
         inputARepeat2From = inputARepeat2To = inputARepeat3From = inputARepeat3To = 0;
+        inputARepeat3Period = 40;
+        inputARepeat3Len = 3;
         inputARepeatLen = 2;
         inputARepeatPeriod = 16;
         inputUpFrom = inputUpTo = inputUp2From = inputUp2To = 0;
@@ -1132,6 +1134,11 @@ struct NoodsTestHarness {
                         inputTouchRepeatFrom = (uint32_t)strtoul(line.c_str() + 24, nullptr, 10);
                     } else if (line.rfind("INPUT_TOUCH_REPEAT_TO=", 0) == 0) {
                         inputTouchRepeatTo = (uint32_t)strtoul(line.c_str() + 22, nullptr, 10);
+                    } else if (line.rfind("INPUT_A_REPEAT3_PERIOD=", 0) == 0) {
+                        inputARepeat3Period = (uint32_t)strtoul(line.c_str() + 23, nullptr, 10);
+                        if (inputARepeat3Period == 0) inputARepeat3Period = 40;
+                    } else if (line.rfind("INPUT_A_REPEAT3_LEN=", 0) == 0) {
+                        inputARepeat3Len = (uint32_t)strtoul(line.c_str() + 20, nullptr, 10);
                     } else if (line.rfind("INPUT_A_REPEAT3_FROM=", 0) == 0) {
                         inputARepeat3From = (uint32_t)strtoul(line.c_str() + 21, nullptr, 10);
                     } else if (line.rfind("INPUT_A_REPEAT3_TO=", 0) == 0) {
@@ -1797,7 +1804,8 @@ uint32_t NoodsTestHarness::inputStart3From = 0, NoodsTestHarness::inputStart3To 
 uint32_t NoodsTestHarness::inputStartRepeatFrom = 0, NoodsTestHarness::inputStartRepeatTo = 0;
 uint32_t NoodsTestHarness::inputTouchRepeatFrom = 0, NoodsTestHarness::inputTouchRepeatTo = 0;
 uint32_t NoodsTestHarness::inputARepeat2From = 0, NoodsTestHarness::inputARepeat2To = 0,
-         NoodsTestHarness::inputARepeat3From = 0, NoodsTestHarness::inputARepeat3To = 0;
+         NoodsTestHarness::inputARepeat3From = 0, NoodsTestHarness::inputARepeat3To = 0,
+         NoodsTestHarness::inputARepeat3Period = 40, NoodsTestHarness::inputARepeat3Len = 3;
 uint32_t NoodsTestHarness::inputARepeatFrom = 0, NoodsTestHarness::inputARepeatTo = 0,
          NoodsTestHarness::inputARepeatLen = 2, NoodsTestHarness::inputARepeatPeriod = 16;
 uint32_t NoodsTestHarness::inputUpFrom = 0, NoodsTestHarness::inputUpTo = 0;
@@ -1959,8 +1967,8 @@ static sptr EmulatorThreadMain(void * /*arg*/)
                          NoodsTestHarness::inputARepeatLen) ||
                     (NoodsTestHarness::inputARepeat3From && f >= NoodsTestHarness::inputARepeat3From &&
                      f < NoodsTestHarness::inputARepeat3To &&
-                     ((f - NoodsTestHarness::inputARepeat3From) % NoodsTestHarness::inputARepeatPeriod) <
-                         NoodsTestHarness::inputARepeatLen))
+                     ((f - NoodsTestHarness::inputARepeat3From) % NoodsTestHarness::inputARepeat3Period) <
+                         NoodsTestHarness::inputARepeat3Len))
                     buttons |= (1u << NDS_KEY_A);
                 if ((NoodsTestHarness::inputRightFrom && f >= NoodsTestHarness::inputRightFrom &&
                      f < NoodsTestHarness::inputRightTo) ||
