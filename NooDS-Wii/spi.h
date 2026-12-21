@@ -49,6 +49,7 @@ class Spi {
         language = lang;
     }
     void sendMicData(const int16_t *samples, size_t count, size_t rate);
+    void resetCycles(uint32_t base) { micCycles -= base; }
 
     uint16_t readSpiCnt()
     {
@@ -63,6 +64,7 @@ class Spi {
     void writeSpiData(uint8_t value);
 
   private:
+    void applyNickname();
     Core *core;
 
     static Language language;
@@ -71,6 +73,7 @@ class Spi {
 
     int16_t *micBuffer = nullptr;
     size_t micBufSize = 0;
+    size_t micBufCapacity = 0;
     uint32_t micCycles = 0;
     uint32_t micStep = 0;
     uint16_t micSample = 0;

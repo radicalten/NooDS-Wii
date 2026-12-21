@@ -23,9 +23,7 @@
 #include <cstdint>
 #include <atomic>
 
-extern "C" {
-#include <tuxedo/thread.h>
-}
+#include "wii_os.h"
 
 #include "defines.h"
 

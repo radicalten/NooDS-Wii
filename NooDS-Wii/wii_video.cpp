@@ -19,17 +19,21 @@
 
 #include "wii_video.h"
 #include "settings.h"
+#include "overlay.h"
 #include <gccore.h>
 #include <string.h>
 #include <malloc.h>
 #include <stdio.h>
 #include <stdarg.h>
-#include <tuxedo/ppc/clock.h>
+#include "wii_os.h"
+#if NOODS_LIBWIIOSK
+#include <wiiuse/wpad.h>
+#include <wiiosk.h>
+#if NOODS_LIBWIIINPUT
+#include <wiiosk_input_wii.h>
+#endif
+#endif
 
-extern "C" {
-#include <tuxedo/thread.h>
-#include <tuxedo/ppc/intrinsics.h>
-}
 
 extern float g_cursorX;
 extern float g_cursorY;
@@ -194,12 +198,11 @@ static void TileImageRGBA8_fromABGR(const uint32_t *__restrict__ src, u8 *__rest
     }
 }
 
-#include <tuxedo/sync.h>
-static KMutex s_gxMutex;
+static mutex_t s_gxMutex = LWP_MUTEX_NULL;
 // v1.111: when the graphics FIFO fills up, libogc pauses "the GX thread" until the GPU has
 // caught up. That has to be the thread that is actually writing, or the writer runs on and
 // overflows the FIFO (Dolphin: "FIFO is overflowed by GatherPipe! CPU thread is too fast!").
-static KThread *s_displayThread;
+static lwp_t s_displayThread = LWP_THREAD_NULL;
 static bool s_ownerIsDisplay;
 static uint64_t s_holdStart;
 static uint64_t s_displayWait, s_maxDisplayWait, s_emuHold, s_maxEmuHold;
@@ -218,8 +221,8 @@ uint32_t Wii_VideoRetraceCount()
 void Wii_GxLock()
 {
     const uint64_t begin = PPCGetTickCount();
-    KMutexLock(&s_gxMutex);
-    s_ownerIsDisplay = KThreadGetSelf() == s_displayThread;
+    LWP_MutexLock(s_gxMutex);
+    s_ownerIsDisplay = LWP_GetSelf() == s_displayThread;
     s_holdStart = PPCGetTickCount();
     if (s_ownerIsDisplay) {
         const uint64_t wait = s_holdStart - begin;
@@ -236,7 +239,7 @@ void Wii_GxUnlock()
         if (hold > s_maxEmuHold) s_maxEmuHold = hold;
         ++s_emuTransactions;
     }
-    KMutexUnlock(&s_gxMutex);
+    LWP_MutexUnlock(s_gxMutex);
 }
 void Wii_VideoDumpTiming(FILE *f)
 {
@@ -357,7 +360,8 @@ bool Wii_Is240p()
 
 void Wii_VideoInit()
 {
-    s_displayThread = KThreadGetSelf();
+    s_displayThread = LWP_GetSelf();
+    LWP_MutexInit(&s_gxMutex, false);
     VIDEO_Init();
     s_previousRetrace = VIDEO_SetPostRetraceCallback(countRetrace);
     PAD_Init();
@@ -931,6 +935,22 @@ static void Wii_ComputeScreenRects(int fbW, int fbH, bool gbaMode, WiiScreenRect
 
     memset(out, 0, sizeof(*out));
 
+    // The overlay picture decides where both screens go; the layout settings don't apply.
+    if (const ScreenOverlay *overlay = gbaMode ? nullptr : Overlay_Active()) {
+        const float *upper = swap ? overlay->bottom : overlay->top;
+        const float *lower = swap ? overlay->top : overlay->bottom;
+        out->topX1 = upper[0];
+        out->topY1 = upper[1];
+        out->topX2 = upper[2];
+        out->topY2 = upper[3];
+        out->botX1 = lower[0];
+        out->botY1 = lower[1];
+        out->botX2 = lower[2];
+        out->botY2 = lower[3];
+        out->topVis = out->botVis = true;
+        return;
+    }
+
     if (gbaMode) {
         if (s1 == 9) return;
         float sc = (s1 == 0) ? 2.0f : kSizeScales[s1];
@@ -1491,6 +1511,11 @@ void Wii_VideoRender(const uint32_t *srcTop, const uint32_t *srcBottom, bool gba
         GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
     };
 
+    if (const ScreenOverlay *overlay = gbaMode ? nullptr : Overlay_Active()) {
+        GXTexObj tex = overlay->tex;
+        DrawScreenQuad(&tex, 0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT, false);
+    }
+
     // The screen that sits on top (the small one in a corner layout) is drawn last, on its frame.
     for (int pass = 0; pass < 2; pass++) {
         bool drawTop = (pass == 0) != rects.topLast;
@@ -1609,3 +1634,76 @@ void Wii_VideoFlushAsync()
     VIDEO_SetNextFramebuffer(wiiVid.xfbList[wiiVid.currentXfb]);
     VIDEO_Flush();
 }
+
+#if NOODS_LIBWIIOSK
+bool Wii_TextPrompt(const char *title, std::string &text, unsigned maxChars, bool (*filter)(uint32_t code, void *))
+{
+    // The numeric setup is the one that doesn't pull in the word-prediction dictionaries.
+    osk_config config;
+    OSK_NumericConfig(&config, OSK_LAYOUT_NUMERIC);
+    config.layout = OSK_LAYOUT_QWERTY;
+    config.title = title;
+    config.initial = text.c_str();
+    config.max_chars = maxChars;
+    config.filter = filter;
+    config.flags |= OSK_FLAG_NO_ENTER;
+    if (CONF_GetAspectRatio() == CONF_ASPECT_16_9) config.flags |= OSK_FLAG_WIDESCREEN;
+    config.screen_width = rmode->fbWidth;
+    config.screen_height = rmode->efbHeight;
+    osk_keyboard *osk = OSK_Create(&config);
+    if (!osk) return false;
+
+#if NOODS_LIBWIIINPUT
+    INPUT_SetScreenSize(config.screen_width, config.screen_height);
+#else
+    WPAD_SetVRes(WPAD_CHAN_ALL, config.screen_width, config.screen_height);
+#endif
+
+    osk_status status = OSK_STATUS_EDITING;
+    int settle = 60; // frames to wait for the closing button to be let go
+    while (status == OSK_STATUS_EDITING || settle > 0) {
+        bool held;
+        osk_input input;
+#if NOODS_LIBWIIINPUT
+        INPUT_Update();
+        OSK_ReadInputWii(&input);
+        held = INPUT_PadsHeld() != 0;
+#else
+        WPAD_ScanPads();
+        PAD_ScanPads();
+        OSK_ReadInput(&input, WPAD_CHAN_0, PAD_CHAN0);
+        held = input.held != 0;
+#endif
+        if (status == OSK_STATUS_EDITING)
+            status = OSK_Update(osk, &input);
+        else
+            settle = held ? settle - 1 : 0;
+
+        // Held for one frame at a time: a running game draws its 3D with GX too.
+        Wii_GxLock();
+        Wii_GxRestoreDisplayState();
+        OSK_Draw(osk);
+        GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
+        GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+        GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0);
+        Wii_GxRestoreDisplayState();
+        Wii_VideoFlushAsync();
+        Wii_GxUnlock();
+        VIDEO_WaitVSync();
+    }
+
+    if (status == OSK_STATUS_DONE) text = OSK_GetText(osk);
+    // Nothing the GPU still has queued may point into the keyboard.
+    Wii_GxLock();
+    GX_DrawDone();
+    Wii_GxUnlock();
+    OSK_Destroy(osk);
+
+#if NOODS_LIBWIIINPUT
+    INPUT_SetScreenSize(VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+#else
+    WPAD_SetVRes(WPAD_CHAN_ALL, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+#endif
+    return status == OSK_STATUS_DONE;
+}
+#endif

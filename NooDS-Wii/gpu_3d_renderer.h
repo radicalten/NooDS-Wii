@@ -34,9 +34,7 @@
 #define NOODS_GX_DIRECT_3D 1
 #endif
 
-extern "C" {
-#include <tuxedo/thread.h>
-}
+#include "wii_os.h"
 
 class Core;
 struct Vertex;

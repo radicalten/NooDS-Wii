@@ -34,7 +34,7 @@ index 8d47a81..cee817e 100644
                       if (m_control.DMA == 0)
                       {
 diff --git a/Source/Core/Core/IOS/SDIO/SDIOSlot0.cpp b/Source/Core/Core/IOS/SDIO/SDIOSlot0.cpp
-index 5edff3a..2fbae34 100644
+index 5edff3a..bc36fd7 100644
 --- a/Source/Core/Core/IOS/SDIO/SDIOSlot0.cpp
 +++ b/Source/Core/Core/IOS/SDIO/SDIOSlot0.cpp
 @@ -236,7 +236,10 @@ s32 SDIOSlot0Device::ExecuteCommand(const Request& request, u32 buffer_in, u32 b
@@ -49,6 +49,14 @@ index 5edff3a..2fbae34 100644
      memory.CopyToEmuSwapped(buffer_out, csd.data(), csd.size() * sizeof(u32));
    }
    break;
+@@ -323,6 +326,7 @@ s32 SDIOSlot0Device::ExecuteCommand(const Request& request, u32 buffer_in, u32 b
+                       std::feof(m_card.GetHandle()));
+         ret = RET_FAIL;
+       }
++      m_card.Flush();
+     }
+   }
+     memory.Write_U32(0x900, buffer_out);
 diff --git a/Source/Core/Core/PowerPC/JitArm64/JitArm64_SystemRegisters.cpp b/Source/Core/Core/PowerPC/JitArm64/JitArm64_SystemRegisters.cpp
 index df4ea49..102831c 100644
 --- a/Source/Core/Core/PowerPC/JitArm64/JitArm64_SystemRegisters.cpp

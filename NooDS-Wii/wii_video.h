@@ -25,6 +25,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <string>
 
 #define NDS_SCREEN_WIDTH  256
 #define NDS_SCREEN_HEIGHT 192
@@ -71,6 +72,9 @@ bool Wii_GetTouchScreenRect(float *outLeft, float *outTop, float *outRight, floa
 void Wii_VideoFlushAsync();
 // True while the TV runs at 240 progressive lines (Settings::videoMode).
 bool Wii_Is240p();
+// Full-screen keyboard (libwiiosk). Edits text and returns true on OK, false on cancel.
+// Runs its own loop on the display thread; never call it with GX locked.
+bool Wii_TextPrompt(const char *title, std::string &text, unsigned maxChars, bool (*filter)(uint32_t code, void *));
 // v1.112: the next Wii_VideoRender source pointers are ready-made RGB565 textures
 void Wii_VideoSetPreTiled(bool on);
 void Wii_VideoSetDirect3D(const void *tex3d, uint32_t texGen, int screenIdx, uint32_t backdropRgb6, bool opaque3d,

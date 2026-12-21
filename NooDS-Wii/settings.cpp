@@ -37,6 +37,8 @@ int Settings::screenGhost = 0;
 int Settings::emulateAudio = 1;
 int Settings::audio16Bit = 1;
 int Settings::monoAudio = 0; // default: stereo
+int Settings::microphone = 1;
+int Settings::screenOverlay = 0;
 int Settings::savesFolder = 0;
 int Settings::statesFolder = 1;
 int Settings::cheatsFolder = 1;
@@ -92,6 +94,7 @@ std::string Settings::firmwarePath = "firmware.bin";
 std::string Settings::gbaBiosPath = "gba_bios.bin";
 std::string Settings::sdImagePath = "sd.img";
 std::string Settings::basePath = ".";
+std::string Settings::nickname = "";
 
 std::vector<Setting> Settings::settings = {
     Setting("directBoot", &directBoot, false),
@@ -107,6 +110,9 @@ std::vector<Setting> Settings::settings = {
     Setting("emulateAudio", &emulateAudio, false),
     Setting("audio16Bit", &audio16Bit, false),
     Setting("monoAudio", &monoAudio, false),
+    Setting("microphone", &microphone, false),
+    Setting("screenOverlay", &screenOverlay, false),
+    Setting("nickname", &nickname, true),
     Setting("savesFolder", &savesFolder, false),
     Setting("statesFolder", &statesFolder, false),
     Setting("cheatsFolder", &cheatsFolder, false),
@@ -199,6 +205,8 @@ bool Settings::load(std::string path)
     if (wiiScreenGap < 0 || wiiScreenGap > 4) wiiScreenGap = 1;
     if (screenFilter < 0 || screenFilter > 2) screenFilter = 0;
     armJit = (armJit != 0) ? 1 : 0;
+    microphone = (microphone != 0) ? 1 : 0;
+    screenOverlay = (screenOverlay != 0) ? 1 : 0;
     gbaFastTiming = (gbaFastTiming != 0) ? 1 : 0;
     stylusEdgeClamp = (stylusEdgeClamp != 0) ? 1 : 0;
     return true;

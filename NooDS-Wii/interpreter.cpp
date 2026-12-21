@@ -738,7 +738,7 @@ __attribute__((always_inline)) inline void execute(Registers &regs, uint32_t &cp
 #include "arm_jit.h"
 
 
-#include <tuxedo/thread.h>
+#include "wii_os.h"
 
 #ifndef NOODS_STRICT_SINGLE_PRECHECK
 #define NOODS_STRICT_SINGLE_PRECHECK 1

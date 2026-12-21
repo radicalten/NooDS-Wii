@@ -392,9 +392,7 @@ static inline void fbSiteRecord(int idx, uint32_t pc, uint32_t opcode, int kind)
 #endif
 
 #if NOODS_JIT_PROFILE
-extern "C" {
-#include <tuxedo/ppc/clock.h>
-}
+#include "wii_os.h"
 // Guest-timebase profiling of dispatch categories. Buckets:
 // 0 block, 1 stub, 2 fallback LDR/STR/halfword, 3 fallback LDM/STM, 4 fallback B/BL,
 // 5 fallback other ARM, 6 fallback Thumb, 7 fallback ARM9 CP15

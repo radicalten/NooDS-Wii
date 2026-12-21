@@ -46,6 +46,9 @@ class Settings {
     static int emulateAudio;
     static int audio16Bit;
     static int monoAudio; // 0 = stereo, 1 = mono
+    static int microphone;        // 1 = Wii Speak or USB microphone feeds the DS mic
+    static int screenOverlay;     // 1 = DS screens drawn inside sd:/noods/overlay.png
+    static std::string nickname; // DS user name; empty keeps the firmware's own
     static int savesFolder;
     static int statesFolder;
     static int cheatsFolder;
