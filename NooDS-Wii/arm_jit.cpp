@@ -2069,6 +2069,106 @@ int ArmPpcJit::execCardPollLoop(Interpreter *cpu, uint32_t packedRegs, uint32_t 
     return (int)last;
 }
 
+// A three-instruction ARM wait on an I/O status bit, as the SDK uses for the geometry engine
+// (GXSTAT) and for DMA channels (MI_WaitDma polls DMAxCNT):
+//   L: LDR       Rv, [Rc]          ; Rc = 0x04000600, or 0x040000B8 + 12 * channel
+//      ANDS/TST  (Rd,) Rv, #mask
+//      BNE/BEQ   L
+// Run as instructions every pass ends its block at the I/O load and goes through the
+// dispatcher. Those registers are only changed by scheduled events (geometry commands, DMA
+// transfers) and by the ARM9's own writes, so until the next event every pass reads the same
+// value: when the branch would be taken, execIoWaitLoop applies all the passes that complete
+// before the next event (or the ARM7's current time) in one step and leaves the CPU at the
+// head with the registers and flags they leave. The last pass before the event runs for real.
+bool ArmPpcJit::matchIoWaitLoop(const uint8_t *code, uint32_t &packed, uint32_t &mask)
+{
+    uint32_t op[3];
+    for (int i = 0; i < 3; i++) {
+        uint32_t w;
+        memcpy(&w, code + i * 4, 4);
+#ifdef ENDIAN_BIG
+        w = __builtin_bswap32(w);
+#endif
+        op[i] = w;
+    }
+    if ((op[0] & 0xFFF00FFFu) != 0xE5900000u) return false;
+    const uint32_t rc = (op[0] >> 16) & 0xFu, rv = (op[0] >> 12) & 0xFu;
+    uint32_t rd;
+    if ((op[1] & 0xFFF00000u) == 0xE2100000u)
+        rd = (op[1] >> 12) & 0xFu; // ANDS
+    else if ((op[1] & 0xFFF0F000u) == 0xE3100000u)
+        rd = 0xFu; // TST: no destination
+    else
+        return false;
+    if (((op[1] >> 16) & 0xFu) != rv) return false;
+    bool loopWhileSet;
+    if (op[2] == 0x1AFFFFFCu)
+        loopWhileSet = true; // BNE
+    else if (op[2] == 0x0AFFFFFCu)
+        loopWhileSet = false; // BEQ
+    else
+        return false;
+    if (rc >= 15u || rv >= 15u || rc == rv || rd == rc || (rd == 15u && (op[1] & 0xFFF00000u) == 0xE2100000u))
+        return false;
+    const uint32_t rot = ((op[1] >> 8) & 0xFu) * 2u, imm8 = op[1] & 0xFFu;
+    mask = rot ? ((imm8 >> rot) | (imm8 << (32u - rot))) : imm8;
+    packed = rc | (rv << 4) | (rd << 8) | ((loopWhileSet ? 1u : 0u) << 12) | ((rot ? 1u : 0u) << 13);
+    return true;
+}
+
+int ArmPpcJit::execIoWaitLoop(Interpreter *cpu, uint32_t packed, uint32_t instrPC, uint32_t mask)
+{
+    Core *const core = cpu->core;
+    // Entered at the block head: R15 and pcData are one instruction past the pipelined PC
+    if (cpu->registersUsr[15] - 8u != instrPC || cpu->halted || core->gbaMode || core->memory.mpuDataCheckActive)
+        return 0;
+    const uint32_t addr = *cpu->registers[packed & 0xFu];
+    uint32_t v;
+    if (addr == 0x04000600u) {
+        v = core->gpu3D.readGxStat(); // what Memory::readFallback returns for this word
+    } else if (addr >= 0x040000B8u && addr <= 0x040000DCu && (addr - 0x040000B8u) % 12u == 0u) {
+        v = core->dma[0].readDmaCnt((int)((addr - 0x040000B8u) / 12u)); // DMAxCNT, as ioRead9 reads it
+    } else {
+        return 0;
+    }
+    const uint32_t r = v & mask;
+    if ((r != 0u) != (((packed >> 12) & 1u) != 0u)) return 0; // the loop exits on this pass
+
+    const uint32_t kPass = 5u; // LDR 1, ANDS 1, taken branch 3
+    Interpreter &arm7 = core->interpreter[1];
+    const uint32_t t0 = core->globalCycles;
+    const uint32_t ev = core->events.frontCycles;
+    uint32_t lim = (!core->gbaMode && linkLimit) ? linkLimit : (arm7.halted ? ev : (arm7.cycles < ev ? arm7.cycles : ev));
+    if ((int32_t)(ev - lim) < 0) lim = ev;
+    if ((int32_t)(lim - t0) <= (int32_t)kPass) return 0;
+    const uint32_t passes = (lim - t0 - 1u) / kPass;
+    if (!passes) return 0;
+
+    *cpu->registers[(packed >> 4) & 0xFu] = v;
+    const uint32_t rd = (packed >> 8) & 0xFu;
+    if (rd != 15u) *cpu->registers[rd] = r;
+    uint32_t cpsr = (cpu->cpsr & 0x3FFFFFFFu) | (r & 0x80000000u) | (r ? 0u : (1u << 30));
+    if ((packed >> 13) & 1u) cpsr = (cpsr & ~(1u << 29)) | ((mask >> 2) & (1u << 29));
+    cpu->cpsr = cpsr;
+    // Resume at the loop head: R15 = head + 4, pcData at it, pipeline = [op(head), op(head + 4)]
+    uint8_t *const pCode = cpu->pcData - 4;
+    cpu->registersUsr[15] = instrPC + 4u;
+    cpu->pcData = pCode;
+    uint32_t p0, p1;
+    memcpy(&p0, pCode - 4, 4);
+    memcpy(&p1, pCode, 4);
+#ifdef ENDIAN_BIG
+    p0 = __builtin_bswap32(p0);
+    p1 = __builtin_bswap32(p1);
+#endif
+    cpu->pipeline[0] = p0;
+    cpu->pipeline[1] = p1;
+    const uint32_t t = t0 + passes * kPass;
+    core->globalCycles = t - kPass;
+    cpu->cycles = t - kPass;
+    return (int)kPass;
+}
+
 int ArmPpcJit::execGxfifoCopyLoop(Interpreter *cpu, uint32_t packedRegs, uint32_t instrPC, uint32_t packedCycles)
 {
     const uint32_t rn = packedRegs & 0xFu;
@@ -11086,6 +11186,7 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
 #ifndef NOODS_JIT_CARD_POLL
 #define NOODS_JIT_CARD_POLL 1
 #endif
+    bool loopIdiom = false; // a wait-loop helper was emitted at the head of this block
     // The SDK's CPU cartridge read loop (see execCardPollLoop): call it before the first instruction
     if (NOODS_JIT_CARD_POLL && !thumb && !cpu->arm7 && !cpu->core->gbaMode && !cpu->core->dsiMode &&
         (instrPC & 0xFFFu) <= 0x1000u - 36u) {
@@ -11093,12 +11194,38 @@ bool ArmPpcJit::compileBlock(Interpreter *cpu, uint32_t instrPC, uint32_t opcode
         uint32_t cardRegs = 0, cardImm = 0;
         if (page && !((uintptr_t)page & 3u) && matchCardPollLoop(page + (instrPC & 0xFFFu), cardRegs, cardImm)) {
             helperInBlock = true;
+            loopIdiom = true;
             emitFlushPinned(p);
             *p++ = JitPpc::mr(JitPpc::R3, JitPpc::R31);
             emitLoadImm32(p, JitPpc::R4, cardRegs);
             emitLoadImm32(p, JitPpc::R5, instrPC);
             emitLoadImm32(p, JitPpc::R6, cardImm);
             emitLoadImm32(p, JitPpc::R12, (uint32_t)(uintptr_t)&ArmPpcJit::execCardPollLoop);
+            *p++ = JitPpc::mtctr(JitPpc::R12);
+            *p++ = JitPpc::bctrl();
+            emitReloadPinned(p);
+            *p++ = JitPpc::cmpwi(0, JitPpc::R3, 0);
+            uint32_t *bFallback = p++;
+            emitExitReturn(p, true);
+            *bFallback = JitPpc::beq((int16_t)((p - bFallback) * 4));
+        }
+    }
+#ifndef NOODS_JIT_IO_WAIT
+#define NOODS_JIT_IO_WAIT 1
+#endif
+    // A wait on an I/O status bit (see execIoWaitLoop): call it before the first instruction
+    if (NOODS_JIT_IO_WAIT && !loopIdiom && !thumb && !cpu->arm7 && !cpu->core->gbaMode &&
+        (instrPC & 0xFFFu) <= 0x1000u - 12u) {
+        const uint8_t *page = cpu->core->memory.readMap9A[instrPC >> 12];
+        uint32_t ioPacked = 0, ioMask = 0;
+        if (page && !((uintptr_t)page & 3u) && matchIoWaitLoop(page + (instrPC & 0xFFFu), ioPacked, ioMask)) {
+            helperInBlock = true;
+            emitFlushPinned(p);
+            *p++ = JitPpc::mr(JitPpc::R3, JitPpc::R31);
+            emitLoadImm32(p, JitPpc::R4, ioPacked);
+            emitLoadImm32(p, JitPpc::R5, instrPC);
+            emitLoadImm32(p, JitPpc::R6, ioMask);
+            emitLoadImm32(p, JitPpc::R12, (uint32_t)(uintptr_t)&ArmPpcJit::execIoWaitLoop);
             *p++ = JitPpc::mtctr(JitPpc::R12);
             *p++ = JitPpc::bctrl();
             emitReloadPinned(p);
