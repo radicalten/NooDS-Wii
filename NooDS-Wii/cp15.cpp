@@ -205,8 +205,10 @@ void Cp15::updateMpuState()
             uint8_t dataAp = (regionPerms[r] >> 4) & 0x0F;
             const bool privRW = (dataAp == 1 || dataAp == 2 || dataAp == 3);
             if (!privRW && base >= 0x02000000u && base < 0x08000000u && !(base == dtcmAddr && sizeField == 11) &&
-                !(sizeField <= 17 && base >= 0x023C0000u &&
-                  base < 0x02400000u) && // allow top of Main RAM SDK guard (up to 256 KB)
+                // allow top of Main RAM SDK guard (up to 256 KB); main RAM repeats every 4 MB, and
+                // Super Mario 64 DS puts that guard at the mirror 0x027C0000
+                !(sizeField <= 17 && base >= 0x023C0000u && base < 0x03000000u &&
+                  (base & 0x003FFFFFu) >= 0x003C0000u) &&
                 !checkAccess(base, true, true, true)) {
                 privOk = false;
                 break;
