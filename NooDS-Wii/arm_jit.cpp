@@ -3772,6 +3772,20 @@ bool ArmPpcJit::emitNativeThumb(uint32_t *&p, Interpreter *cpu, uint16_t opcode,
             outCycles = 1;
             return true;
         }
+        if (emitFlags && kind == 2 && rn_or_imm == 0) {
+            // ADDS Rd, Rs, #0 is how Thumb spells a low-register move: the result is the source,
+            // N and Z follow it, and C and V come out 0 (no carry, no overflow adding zero).
+            uint8_t dst = regOrScratch(rd, JitPpc::R3);
+            if (dst != op1) *p++ = JitPpc::mr(dst, op1);
+            commitGuestReg(p, rd, dst);
+            uint8_t cr = cpsrOrLoad(p, JitPpc::R6);
+            *p++ = JitPpc::li(JitPpc::R7, 0);
+            *p++ = JitPpc::rlwimi(cr, JitPpc::R7, 0, 2, 3); // clear C,V
+            commitCpsr(p, cr);
+            emitUpdateNZ(p, dst);
+            outCycles = 1;
+            return true;
+        }
         uint8_t op2;
         if (kind & 2) {
             *p++ = JitPpc::li(JitPpc::R5, (int16_t)rn_or_imm);
