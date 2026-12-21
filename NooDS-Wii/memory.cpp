@@ -330,6 +330,7 @@ void Memory::copyBiosLogo(uint8_t *logo)
 void Memory::updateMap9(uint32_t start, uint32_t end, bool tcm)
 {
     if (!readMap9B || !writeMap9B) return;
+    if (start < 0x7000000u && end > 0x6000000u) vramMaps9Fast = false;
 
     // Update the ARM9 read and write memory maps in the given range
     for (uint64_t address = start; address < end; address += 0x1000) {
@@ -430,7 +431,15 @@ void Memory::updateMap9(uint32_t start, uint32_t end, bool tcm)
 // the ARM9 and 128 KB units on the ARM7, so the tables are filled directly from the bank
 // lists. Same contents as the general functions, which still handle the rare layouts (a TCM
 // placed over the VRAM range, GBA mode).
-void Memory::updateVramMaps()
+static inline bool sameVramMapping(const VramMapping &a, const VramMapping &b)
+{
+    if (a.count != b.count) return false;
+    for (int i = 0; i < a.count; i++)
+        if (a.mappings[i] != b.mappings[i]) return false;
+    return true;
+}
+
+void Memory::updateVramMaps(const VramPrev *prev)
 {
     const uint64_t dtcmLo = core->cp15.dtcmAddr, dtcmHi = dtcmLo + core->cp15.dtcmSize;
     const bool tcmClear = core->cp15.itcmSize <= 0x6000000u && (dtcmHi <= 0x6000000u || dtcmLo >= 0x7000000u);
@@ -439,33 +448,52 @@ void Memory::updateVramMaps()
         updateMap7(0x6000000, 0x7000000);
         return;
     }
+    // A VRAMCNT write usually moves one bank. When the tables already hold the previous bank
+    // lists, rewrite only the 16 KB slots whose list changed, and drop JIT code only there:
+    // Animal Crossing: Wild World runs ARM7 code from VRAM and rebanks ARM9 VRAM about once a
+    // frame, and each full pass threw that code away and scanned both block tables.
+    const bool inc9 = prev && vramMaps9Fast;
+    const bool inc7 = prev && vramMaps7Fast;
+    const bool do7 = !(inc7 && sameVramMapping(vram7[0], prev->vram7[0]) && sameVramMapping(vram7[1], prev->vram7[1]));
+    uint32_t changedLo = 0x7000000u, changedHi = 0x6000000u;
     // Every entry of 0x6000000-0x6FFFFFF is rewritten below, eight pages to a cache line: each
     // line is claimed before its first entry is written. Only safe with the maps on line starts.
 #ifdef GEKKO
     static_assert(8 * sizeof(uint8_t *) == 32, "eight page-map entries to a cache line");
 #endif
-    const bool claim9 =
-        !(((uintptr_t)readMap9A | (uintptr_t)writeMap9A | (uintptr_t)readMap9B | (uintptr_t)writeMap9B) & 31u);
+    // A claimed line zeroes two slots, so lines are only claimed on a full pass
+    const bool claim9 = !inc9 && !(((uintptr_t)readMap9A | (uintptr_t)writeMap9A | (uintptr_t)readMap9B |
+                                    (uintptr_t)writeMap9B) &
+                                   31u);
     const bool claim7 = !(((uintptr_t)readMap7 | (uintptr_t)writeMap7) & 31u);
     for (uint32_t address = 0x6000000; address < 0x7000000; address += 0x4000) {
         VramMapping *mapping;
+        const VramMapping *old;
         switch (address & 0xFFE00000) {
         case 0x6000000:
             mapping = &engABg[(address & 0x7FFFF) >> 14];
+            old = inc9 ? &prev->engABg[(address & 0x7FFFF) >> 14] : nullptr;
             break;
         case 0x6200000:
             mapping = &engBBg[(address & 0x1FFFF) >> 14];
+            old = inc9 ? &prev->engBBg[(address & 0x1FFFF) >> 14] : nullptr;
             break;
         case 0x6400000:
             mapping = &engAObj[(address & 0x3FFFF) >> 14];
+            old = inc9 ? &prev->engAObj[(address & 0x3FFFF) >> 14] : nullptr;
             break;
         case 0x6600000:
             mapping = &engBObj[(address & 0x1FFFF) >> 14];
+            old = inc9 ? &prev->engBObj[(address & 0x1FFFF) >> 14] : nullptr;
             break;
         default:
             mapping = &lcdc[(address & 0xFFFFF) >> 14];
+            old = inc9 ? &prev->lcdc[(address & 0xFFFFF) >> 14] : nullptr;
             break;
         }
+        if (old && sameVramMapping(*mapping, *old)) continue;
+        if (address < changedLo) changedLo = address;
+        changedHi = address + 0x4000;
         uint8_t *const base = (mapping->count == 1) ? mapping->mappings[0] : nullptr;
         const uint32_t page = address >> 12;
         const bool is2DVram = (address < 0x6800000u);
@@ -489,7 +517,7 @@ void Memory::updateVramMaps()
             writeMap9B[page + k] = ptr;
         }
     }
-    for (uint32_t address = 0x6000000; address < 0x7000000; address += 0x1000) {
+    for (uint32_t address = 0x6000000; do7 && address < 0x7000000; address += 0x1000) {
         VramMapping *mapping = &vram7[(address & 0x3FFFF) >> 17];
         uint8_t *const ptr = (mapping->count == 1) ? &mapping->mappings[0][address & 0x1FFFF] : nullptr;
         if (claim7 && !((address >> 12) & 7u)) {
@@ -508,13 +536,19 @@ void Memory::updateVramMaps()
     core->interpreter[0].getOpcode16();
     core->interpreter[1].getOpcode16();
 #if NOODS_JIT
-    ArmPpcJit::invalidateMapRange(false, 0x6000000, 0x7000000);
-    ArmPpcJit::invalidateMapRange(true, 0x6000000, 0x7000000);
+    if (!inc9)
+        ArmPpcJit::invalidateMapRange(false, 0x6000000, 0x7000000);
+    else if (changedHi > changedLo)
+        ArmPpcJit::invalidateMapRange(false, changedLo, changedHi);
+    if (do7) ArmPpcJit::invalidateMapRange(true, 0x6000000, 0x7000000);
 #endif
+    vramMaps9Fast = true;
+    vramMaps7Fast = true;
 }
 
 void Memory::updateMap7(uint32_t start, uint32_t end)
 {
+    if (start < 0x7000000u && end > 0x6000000u) vramMaps7Fast = false;
     // Update the ARM7 read and write memory maps in the given range
     for (uint64_t address = start; address < end; address += 0x1000) {
         // Get the current read and write pointers
@@ -625,6 +659,9 @@ void Memory::updateVram()
     uint8_t *prevEngAExtPal[5], *prevEngBExtPal[5];
     uint8_t *prevTex3D[4];
     uint8_t *prevPal3D[6];
+    VramMapping prevLcdc[64], prevVram7[2];
+    memcpy(prevLcdc, lcdc, sizeof(lcdc));
+    memcpy(prevVram7, vram7, sizeof(vram7));
     memcpy(prevEngABg, engABg, sizeof(engABg));
     memcpy(prevEngBBg, engBBg, sizeof(engBBg));
     memcpy(prevEngAObj, engAObj, sizeof(engAObj));
@@ -918,7 +955,8 @@ void Memory::updateVram()
 
     // Update the memory maps at the VRAM locations
     g_evCnt[3]++;
-    updateVramMaps();
+    const VramPrev prev = {prevEngABg, prevEngBBg, prevEngAObj, prevEngBObj, prevLcdc, prevVram7};
+    updateVramMaps(&prev);
     core->gpu.invalidate3D();
 }
 

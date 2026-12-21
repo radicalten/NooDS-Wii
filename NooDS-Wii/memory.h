@@ -90,7 +90,14 @@ class Memory {
 
     void updateMap9(uint32_t start, uint32_t end, bool tcm = false);
     void updateMap7(uint32_t start, uint32_t end);
-    void updateVramMaps();
+    // Bank lists in effect before a VRAMCNT write; lets updateVramMaps touch only what changed
+    struct VramPrev {
+        const VramMapping *engABg, *engBBg, *engAObj, *engBObj, *lcdc, *vram7;
+    };
+    void updateVramMaps(const VramPrev *prev = nullptr);
+    // The 0x06000000-0x06FFFFFF page tables were last filled by updateVramMaps (cleared by
+    // updateMap9 / updateMap7 over that range), so they match the previous bank lists
+    bool vramMaps9Fast = false, vramMaps7Fast = false;
     void updateVram();
 
     void setGbaBiosOpenBus(uint32_t val)
