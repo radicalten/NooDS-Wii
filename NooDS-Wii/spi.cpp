@@ -21,7 +21,9 @@
 #include <algorithm>
 #include <cstring>
 
-#include "wii_os.h"
+extern "C" {
+#include <tuxedo/ppc/intrinsics.h>
+}
 
 #include "core.h"
 
@@ -83,7 +85,6 @@ bool Spi::loadFirmware()
             firmware[0x2B] = crc >> 8;
         }
 
-        applyNickname();
         return (firmSize > 0x20000);
     }
 
@@ -145,43 +146,7 @@ bool Spi::loadFirmware()
         firmware[addr + 0x73] = crc >> 8;
     }
 
-    applyNickname();
     return false;
-}
-
-// Put Settings::nickname into both copies of the firmware's user settings, in memory only.
-void Spi::applyNickname()
-{
-    if (Settings::nickname.empty() || firmSize < 0x200) return;
-
-    // The DS keeps up to 10 UTF-16 characters.
-    uint16_t name[10] = {};
-    int length = 0;
-    const std::string &utf8 = Settings::nickname;
-    for (size_t i = 0; i < utf8.size() && length < 10;) {
-        const uint8_t lead = utf8[i++];
-        int extra = (lead < 0x80) ? 0 : (lead >= 0xC0 && lead < 0xE0) ? 1 : (lead >= 0xE0 && lead < 0xF0) ? 2 : -1;
-        if (extra < 0) continue; // outside the DS's range, or a stray byte
-        uint32_t code = (extra == 0) ? lead : (extra == 1) ? (lead & 0x1F) : (lead & 0x0F);
-        while (extra > 0 && i < utf8.size() && ((uint8_t)utf8[i] & 0xC0) == 0x80) {
-            code = (code << 6) | ((uint8_t)utf8[i++] & 0x3F);
-            extra--;
-        }
-        if (extra == 0 && code >= 0x20) name[length++] = code;
-    }
-    if (length == 0) return;
-
-    for (uint32_t addr = firmSize - 0x200; addr < firmSize; addr += 0x100) {
-        for (int i = 0; i < 10; i++) {
-            firmware[addr + 0x06 + i * 2] = name[i] >> 0;
-            firmware[addr + 0x07 + i * 2] = name[i] >> 8;
-        }
-        firmware[addr + 0x1A] = length;
-        firmware[addr + 0x1B] = 0;
-        const uint16_t crc = crc16(0xFFFF, &firmware[addr], 0x70);
-        firmware[addr + 0x72] = crc >> 0;
-        firmware[addr + 0x73] = crc >> 8;
-    }
 }
 
 void Spi::directBoot()
@@ -227,23 +192,16 @@ void Spi::sendMicData(const int16_t *samples, size_t count, size_t rate)
 {
     // IRQ lock protects micBuffer, micBufSize, micCycles, micStep
     // against concurrent reads in writeSpiData (mic channel).
-    if (count == 0 || rate == 0) return;
-    int16_t *grown = (count > micBufCapacity) ? new int16_t[count] : nullptr;
-    int16_t *old = nullptr;
     PPCIrqState st = PPCIrqLockByMsr();
 
-    if (grown) {
-        old = micBuffer;
-        micBuffer = grown;
-        micBufCapacity = count;
-    }
+    if (micBuffer) delete[] micBuffer;
+    micBuffer = new int16_t[count];
     memcpy(micBuffer, samples, count * sizeof(int16_t));
     micBufSize = count;
     micCycles = core->globalCycles;
     micStep = (60 * 263 * 355 * 6) / rate;
 
     PPCIrqUnlockByMsr(st);
-    delete[] old;
 }
 
 void Spi::writeSpiCnt(uint16_t mask, uint16_t value)

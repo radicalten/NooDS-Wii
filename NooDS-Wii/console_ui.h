@@ -28,7 +28,9 @@
 #include "core.h"
 #include "defines.h"
 
-#include "wii_os.h"
+extern "C" {
+#include <tuxedo/thread.h>
+}
 
 enum MenuInputs {
     INPUT_A,
@@ -126,6 +128,7 @@ class ConsoleUI {
     // Tuxedo threads
     static KThread coreThreadObj;
     static KThread saveThreadObj;
+    static KThrQueue saveCondQueue;
     static int fpsLimiterBackup;
 
     static const uint32_t themeColors[];

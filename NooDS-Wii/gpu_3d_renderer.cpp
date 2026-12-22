@@ -20,7 +20,7 @@
 
 #include <cstring>
 #include <vector>
-#include "wii_os.h"
+#include <tuxedo/thread.h>
 
 #include "core.h"
 [[noreturn]] void Noods_FatalOom(const char *what, size_t reqBytes);
@@ -637,7 +637,7 @@ void Gpu3DRenderer::drawScanline(int line)
                 if (!args) Noods_FatalOom("gpu3d_threadArg", sizeof(RendererThreadArg));
                 args->renderer = this;
                 args->threadId = i;
-                KThreadPrepare(&threads[i], drawThreadedEntryPoint, args, threadStacks[i], 32768, 0x50);
+                KThreadPrepare(&threads[i], drawThreadedEntryPoint, args, threadStacks[i] + 32768, 0x50);
                 KThreadResume(&threads[i]);
             }
         }

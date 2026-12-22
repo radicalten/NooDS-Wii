@@ -26,7 +26,9 @@
 
 #include "defines.h"
 
-#include "wii_os.h"
+extern "C" {
+#include <tuxedo/thread.h>
+}
 
 class Core;
 

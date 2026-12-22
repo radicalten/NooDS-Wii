@@ -43,34 +43,11 @@
 #include "settings.h"
 
 #include "console_ui.h"
-#include "mic.h"
-#include "overlay.h"
-#if NOODS_LIBWIIINPUT
-#include <input_wii.h>
-#endif
-#if NOODS_LIBWIIUPDATE
-#include <wiiupdate.h>
-#endif
 
 // Browser build: ignore test-harness autoboot files and ROM fallbacks on SD.
 // Regular regression builds leave this off so G2/G3 continue to auto-run.
 #ifndef NOODS_FORCE_BROWSER
 #define NOODS_FORCE_BROWSER 0
-#endif
-#ifndef NOODS_LIBWIIINPUT
-#define NOODS_LIBWIIINPUT 0 // quatric/libwiiinput instead of the in-tree WPAD/PAD polling
-#endif
-#ifndef NOODS_LIBWIIUPDATE
-#define NOODS_LIBWIIUPDATE 0 // quatric/libwiiupdate GitHub update check
-#endif
-#ifndef NOODS_UPDATE_OWNER
-#define NOODS_UPDATE_OWNER "quatric"
-#endif
-#ifndef NOODS_UPDATE_REPO
-#define NOODS_UPDATE_REPO "NooDS-Wii"
-#endif
-#ifndef NOODS_APP_VERSION
-#define NOODS_APP_VERSION "0.0.0"
 #endif
 #ifndef NOODS_G2_SCRIPTED_INPUT
 #define NOODS_G2_SCRIPTED_INPUT 0
@@ -82,7 +59,12 @@
 #define NOODS_TEST_FAST 0
 #endif
 
-#include "wii_os.h"
+extern "C" {
+#include <tuxedo/thread.h>
+#include <tuxedo/ppc/intrinsics.h>
+#include <tuxedo/ppc/clock.h>
+#include <tuxedo/ppc/exception.h>
+}
 
 #define EMULATION_STACK_SIZE (256 * 1024)
 #define AUDIO_STACK_SIZE     (64 * 1024)
@@ -99,7 +81,7 @@ static KThread *g_emulatorThreadHandle = nullptr;
 
 void InitializeMem2Arena()
 {
-    // libogc2 lets malloc/memalign/free use MEM1 and MEM2 (_sbrk_r)
+    // libogc 3.x (tuxedo) unifies MEM1 + MEM2 inside malloc/memalign/free (_sbrk_r)
     // while leaving Arena2Hi available for WPAD_Init() Bluetooth HCI & USBStorage.
 }
 
@@ -142,13 +124,6 @@ void *Noods_MEM2_Alloc(size_t size)
 void Noods_MEM2_Free(void *ptr)
 {
     free(ptr);
-}
-
-// libogc2 hands all of MEM1 to malloc before main when this is 1 or more, which leaves nothing for
-// the shared JIT arena. Start at 0, then main sets it to 1: malloc then takes MEM1 as it needs it
-// and moves on to MEM2.
-extern "C" {
-u32 MALLOC_MEM2 = 0;
 }
 
 #if NOODS_ALLOC_TRACE
@@ -238,6 +213,21 @@ __attribute__((used)) volatile uint32_t *g_harnessArm7Pc = nullptr;
 #endif
 static bool romLoaded = false;
 
+static void NoodsPanicHandler(unsigned exid, PPCContext *ctx)
+{
+    uint32_t insn = (ctx && ctx->pc >= 0x80000000u) ? *(const uint32_t *)(uintptr_t)ctx->pc : 0u;
+    SYS_Report(
+        "[PANIC] exid=%u pc=0x%08X insn=0x%08X lr=0x%08X ctr=0x%08X r1=0x%08X r3=0x%08X r29=0x%08X r30=0x%08X r31=0x%08X\n",
+        exid, ctx ? ctx->pc : 0, insn, ctx ? ctx->lr : 0, ctx ? ctx->ctr : 0, ctx ? ctx->gpr[1] : 0,
+        ctx ? ctx->gpr[3] : 0, ctx ? ctx->gpr[29] : 0, ctx ? ctx->gpr[30] : 0, ctx ? ctx->gpr[31] : 0);
+    if (ndsCore) {
+        SYS_Report("[PANIC_CPU] arm9_pc=0x%08X arm7_pc=0x%08X gcyc=%u\n", ndsCore->interpreter[0].getPC(),
+                   ndsCore->interpreter[1].getPC(), ndsCore->globalCycles);
+    }
+    while (true) {
+    }
+}
+
 static uint32_t *frontBuffer = nullptr;
 static uint32_t *backBuffer = nullptr;
 static volatile bool frontIs565 = false, backIs565 = false; // v1.112: buffer holds GX RGB565 textures
@@ -312,9 +302,6 @@ static int settingsMenuIndex = 0;
 
 static int s_quitGameSentinel = 0;
 static int s_quitToHomeSentinel = 0;
-#if NOODS_LIBWIIOSK
-static int s_nicknameSentinel = 0;
-#endif
 static int s_hideTopMenu = 0;
 
 struct SettingsEntry {
@@ -344,9 +331,6 @@ static const SettingsEntry s_settingsTable[] = {
     {"GAME", nullptr, 0, nullptr, 0},
     {"Quit Game", &s_quitGameSentinel, 1, nullptr, 0},
     {"Quit to Wii Menu", &s_quitToHomeSentinel, 1, nullptr, 0},
-#if NOODS_LIBWIIOSK
-    {"DS Nickname", &s_nicknameSentinel, 1, nullptr, 0},
-#endif
     {"Stylus Edge Clamp", &Settings::stylusEdgeClamp, 2, s_toggleNames, 2},
     {"SCREEN", nullptr, 0, nullptr, 0},
     {"Screen Layout", &Settings::screenLayout, 8, s_layoutNames, 8},
@@ -359,7 +343,6 @@ static const SettingsEntry s_settingsTable[] = {
     {"Screen 2 Size", &Settings::screen2Size, 10, s_sizeNames, 10},
     {"Screen Gap", &Settings::wiiScreenGap, 5, s_gapNames, 5},
     {"Screen Filter", &Settings::screenFilter, 2, s_filterNames, 2},
-    {"Overlay", &Settings::screenOverlay, 2, s_toggleNames, 2},
     {"VIDEO", nullptr, 0, nullptr, 0},
     {"Video Mode", &Settings::videoMode, 2, s_videoModeNames, 2},
     {"Hide Status Line", &s_hideTopMenu, 2, s_toggleNames, 2},
@@ -375,9 +358,6 @@ static const SettingsEntry s_settingsTable[] = {
     {"Audio Emulation", &Settings::emulateAudio, 2, s_toggleNames, 2},
     {"16-bit Output", &Settings::audio16Bit, 2, s_toggleNames, 2},
     {"Mono Audio", &Settings::monoAudio, 2, s_toggleNames, 2},
-#if NOODS_MIC
-    {"Microphone", &Settings::microphone, 2, s_toggleNames, 2},
-#endif
 };
 
 static const int s_settingsCount = (int)(sizeof(s_settingsTable) / sizeof(s_settingsTable[0]));
@@ -392,11 +372,6 @@ static const char *SettingsHelp(const SettingsEntry &e)
     const int *v = e.value;
     if (v == &s_quitGameSentinel) return "Leave the game for the game list";
     if (v == &s_quitToHomeSentinel) return "Close NooDS, back to Wii Menu";
-#if NOODS_LIBWIIOSK
-    if (v == &s_nicknameSentinel) return "Your name, from the next game on";
-#endif
-    if (v == &Settings::screenOverlay) return "Uses sd:/noods/overlay.png";
-    if (v == &Settings::microphone) return "Wii Speak or USB, for DS mic";
     if (v == &Settings::screenLayout) return "How the two screens are arranged";
     if (v == &Settings::screenRotate) return "Turn both screens for tall games";
     if (v == &Settings::cornerPos) return "Where the small screen sits";
@@ -425,11 +400,6 @@ static const char *SettingsHelp(const SettingsEntry &e)
 static bool SettingsEntryDim(const SettingsEntry &e)
 {
     if (e.value == &s_quitGameSentinel) return !romLoaded;
-    if (Overlay_Active() &&
-        (e.value == &Settings::screenLayout || e.value == &Settings::screenRotate || e.value == &Settings::cornerPos ||
-         e.value == &Settings::cornerSize || e.value == &Settings::swapButton || e.value == &Settings::screen1Size ||
-         e.value == &Settings::screen2Size || e.value == &Settings::wiiScreenGap))
-        return true;
     if (e.value == &Settings::cornerPos || e.value == &Settings::cornerSize) return Settings::screenLayout < 6;
     if (e.value == &Settings::swapButton) return Settings::screenLayout < 4;
     return false;
@@ -439,13 +409,6 @@ static std::string SettingsEntryValue(const SettingsEntry &e)
 {
     if (!e.value) return "";
     if (e.value == &s_quitGameSentinel || e.value == &s_quitToHomeSentinel) return "";
-#if NOODS_LIBWIIOSK
-    if (e.value == &s_nicknameSentinel) return Settings::nickname.empty() ? "Default" : Settings::nickname;
-#endif
-    if (e.value == &Settings::screenOverlay && *e.value && !Overlay_Active()) return "No picture";
-#if NOODS_MIC
-    if (e.value == &Settings::microphone) return Mic::status();
-#endif
     if (e.value == &Settings::frameskip) {
         int idx = Settings::frameskipToIndex(*e.value);
         return s_frameskipNames[idx];
@@ -529,9 +492,6 @@ static void StepSettingsEntry(int idx, int dir)
 {
     const SettingsEntry &e = s_settingsTable[idx];
     if (!e.value || e.value == &s_quitGameSentinel || e.value == &s_quitToHomeSentinel) return;
-#if NOODS_LIBWIIOSK
-    if (e.value == &s_nicknameSentinel) return;
-#endif
     if (e.value == &s_hideTopMenu) {
         s_hideTopMenu = (s_hideTopMenu == 0) ? 1 : 0;
         if (s_hideTopMenu != 0) {
@@ -557,13 +517,6 @@ static void StepSettingsEntry(int idx, int dir)
     *e.value = v;
     if (e.value == &Settings::emulateAudio && Settings::emulateAudio && ndsCore) {
         ndsCore->spu.wakeSpuSchedule();
-    }
-    if (e.value == &Settings::screenOverlay && Settings::screenOverlay) Overlay_Load();
-    if (e.value == &Settings::microphone) {
-        if (Settings::microphone)
-            Mic::open();
-        else
-            Mic::close();
     }
 }
 
@@ -610,7 +563,7 @@ static volatile uint32_t s_dmaWr = 0;
 static volatile uint32_t s_dmaRd = 0;
 static uint32_t s_prevSample = 0;
 static bool s_audioPrimed = false;
-static lwpq_t s_audioQueue = LWP_TQUEUE_NULL;
+static KThrQueue s_audioQueue;
 
 // Resamples `nIntervals` intervals across `pts[0..nIntervals]` into `nDst`
 // big-endian 16-bit stereo frames in `dst`, guaranteeing exact sample
@@ -670,7 +623,7 @@ static void AudioDmaCallback(void)
         s_dmaRd = rd + 1;
     }
     AUDIO_InitDMA((u32)nextBuf, WIIAUD_BUF_BYTES_STEREO);
-    LWP_ThreadBroadcast(s_audioQueue);
+    KThrQueueUnblockAllByValue(&s_audioQueue, 1);
 }
 
 static sptr AudioThreadMain(void * /*arg*/)
@@ -679,7 +632,7 @@ static sptr AudioThreadMain(void * /*arg*/)
         {
             PPCIrqState st = PPCIrqLockByMsr();
             while ((uint32_t)(s_dmaWr - s_dmaRd) >= 2 && runAudioThread)
-                LWP_ThreadSleep(s_audioQueue);
+                KThrQueueBlock(&s_audioQueue, 1);
             PPCIrqUnlockByMsr(st);
         }
         if (!runAudioThread) break;
@@ -792,7 +745,6 @@ static void InitializeAudio()
     DCFlushRange(s_audioBufs, sizeof(s_audioBufs));
     DCFlushRange(s_audioSilence, sizeof(s_audioSilence));
 
-    if (s_audioQueue == LWP_TQUEUE_NULL) LWP_InitQueue(&s_audioQueue);
     s_dmaWr = 0;
     s_dmaRd = 0;
     s_prevSample = 0;
@@ -817,7 +769,7 @@ static void ShutdownAudio()
     runAudioThread = false;
     s_dmaWr = 0;
     s_dmaRd = 0;
-    LWP_ThreadBroadcast(s_audioQueue);
+    KThrQueueUnblockAllByValue(&s_audioQueue, 1);
     PPCIrqUnlockByMsr(st);
     KThreadJoin(&audioThread);
 }
@@ -1266,10 +1218,7 @@ struct NoodsTestHarness {
                     fclose(f);
                 }
 #else
-                if (FILE *f = fopen("sd:/g2_state.log", "wb"))
-                    fclose(f);
-                else
-                    SYS_Report("[NOODS] g2_state.log: errno %d\n", errno);
+                if (FILE *f = fopen("sd:/g2_state.log", "wb")) fclose(f);
 #endif
             }
 #if NOODS_JIT
@@ -1863,11 +1812,6 @@ struct NoodsTestHarness {
                    core->globalCycles, (unsigned long long)hTotalMem, (unsigned long long)hFbAll,
                    (unsigned long long)accumFrameUs);
 
-#if NOODS_LIBWIIUPDATE
-        // Harness only: shows whether the launch check is still running, found
-        // nothing, failed (no network) or is waiting on a notice.
-        SYS_Report("[NOODS] UPDATE state=%d\n", (int)WIIUPDATE_State());
-#endif
         if (maxFrames > 0 && currentFrame >= maxFrames) {
             SYS_Report("[NOODS] MAX_FRAMES_DONE frame=%u\n", currentFrame);
             runEmulatorThread = false;
@@ -1979,7 +1923,6 @@ static sptr EmulatorThreadMain(void * /*arg*/)
                 else
                     ndsRom = loadPath;
             }
-            if (!ndsRom.empty()) Mic::open(); // one search per game when none is connected
 
             Settings::frameskip = Settings::FRAMESKIP_VALUES[Settings::frameskipToIndex(Settings::frameskip)];
 
@@ -2145,7 +2088,6 @@ static sptr EmulatorThreadMain(void * /*arg*/)
             ModelCounters::Snapshot modelFrameStart;
             ModelCounters::read(modelFrameStart);
 #endif
-            Mic::feed(ndsCore);
             ndsCore->runCore();
             uint64_t t1 = PPCGetTickCount();
 #if NOODS_MODEL_COUNTERS
@@ -2287,7 +2229,6 @@ static void InitializeNDS()
             fclose(iniProbe);
             Settings::load("sd:/");
         }
-        if (Settings::screenOverlay) Overlay_Load();
         UpdateFileBrowser(currentDir);
 #if NOODS_FORCE_BROWSER
         SYS_Report("[NOODS] FILE_BROWSER active dir=%s\n", currentDir.c_str());
@@ -2319,12 +2260,12 @@ static void InitializeNDS()
     if (!emulatorThreadStack) Noods_FatalOom("emulatorThreadStack", EMULATION_STACK_SIZE);
     if (!audioThreadStack) Noods_FatalOom("audioThreadStack", AUDIO_STACK_SIZE);
 
-    KThreadPrepare(&emulatorThread, EmulatorThreadMain, nullptr, emulatorThreadStack, EMULATION_STACK_SIZE, 0x50);
+    KThreadPrepare(&emulatorThread, EmulatorThreadMain, nullptr, emulatorThreadStack + EMULATION_STACK_SIZE, 0x50);
     g_emulatorThreadHandle = &emulatorThread;
     KThreadResume(&emulatorThread);
 
     InitializeAudio();
-    KThreadPrepare(&audioThread, AudioThreadMain, nullptr, audioThreadStack, AUDIO_STACK_SIZE, 0x48);
+    KThreadPrepare(&audioThread, AudioThreadMain, nullptr, audioThreadStack + AUDIO_STACK_SIZE, 0x48);
     KThreadResume(&audioThread);
 
     perf.startTime = time(nullptr);
@@ -2382,7 +2323,6 @@ struct ControllerState {
     float irY = 240.0f;
 };
 
-#if !NOODS_LIBWIIINPUT
 static void PollControllers(ControllerState &cs)
 {
     static u32 s_prevMergedHeld = 0;
@@ -2515,159 +2455,6 @@ static void PollControllers(ControllerState &cs)
     s_prevGcR = cs.gcAnalogRHeld;
 }
 
-#endif // !NOODS_LIBWIIINPUT
-
-#if NOODS_LIBWIIINPUT
-// libwiiinput folds every controller onto WPAD_BUTTON_*, which would lose the
-// Classic X/Y/ZL/ZR and GameCube Z that NooDS maps separately, so this reads
-// each controller's own bits through INPUT_DeviceGet and builds the same
-// ControllerState the in-tree poll produces.
-static void PollControllers(ControllerState &cs)
-{
-    static u32 s_prevMergedHeld = 0;
-    static u32 s_prevGcHeld = 0;
-    static bool s_prevClassicL = false;
-    static bool s_prevClassicR = false;
-    static bool s_prevGcL = false;
-    static bool s_prevGcR = false;
-    static int s_classicWarmup[4] = {0, 0, 0, 0};
-    INPUT_Update();
-    // libwiiinput picks the Wii Remote data format once, in INPUT_Init, while no
-    // remote is connected. On libogc 3.x that never reaches a remote connecting
-    // later, so Nunchuk and Classic data would never arrive. Like the in-tree
-    // poll, choose it per channel once WPAD_Probe says the handshake is over,
-    // never while it is still in flight (that aborts the extension handshake).
-    static s32 s_chanFmt[4] = {-1, -1, -1, -1};
-    for (int ch = 0; ch < 4; ch++) {
-        u32 probedExt = WPAD_EXP_NONE;
-        const s32 probeRes = WPAD_Probe(ch, &probedExt);
-        if (probeRes == WPAD_ERR_NONE) {
-            WPADData *pd = WPAD_Data(ch);
-            const bool isWiiUPro = (probedExt == WPAD_EXP_CLASSIC && pd && pd->exp.classic.type == 2);
-            const s32 wantFmt = isWiiUPro ? WPAD_FMT_BTNS_ACC : WPAD_FMT_BTNS_ACC_IR;
-            if (s_chanFmt[ch] != wantFmt) {
-                if (wantFmt == WPAD_FMT_BTNS_ACC_IR) WPAD_SetVRes(ch, 640, 480);
-                WPAD_SetDataFormat(ch, wantFmt);
-                if (wantFmt == WPAD_FMT_BTNS_ACC_IR) WPAD_SetVRes(ch, 640, 480);
-                s_chanFmt[ch] = wantFmt;
-            }
-        } else if (probeRes == WPAD_ERR_NO_CONTROLLER) {
-            s_chanFmt[ch] = -1;
-        }
-    }
-    const int n = INPUT_DeviceCount();
-    for (int i = 0; i < n; i++) {
-        input_device d;
-        if (!INPUT_DeviceGet(i, &d)) continue;
-#ifdef NOODS_INPUT_TRACE
-        {
-            static u32 s_tr[4][3] = {};
-            const int tp = (d.port >= 0 && d.port < 4) ? d.port : 0;
-            if (s_tr[tp][0] != (u32)d.kind || s_tr[tp][1] != d.raw || s_tr[tp][2] != d.raw_ext) {
-                s_tr[tp][0] = (u32)d.kind;
-                s_tr[tp][1] = d.raw;
-                s_tr[tp][2] = d.raw_ext;
-                SYS_Report("[NOODS] INPUT_TRACE kind=%d port=%d name=%s raw=%08X ext=%08X lx=%.2f ly=%.2f\n",
-                           (int)d.kind, d.port, d.name ? d.name : "?", (unsigned)d.raw, (unsigned)d.raw_ext, d.lx,
-                           d.ly);
-            }
-        }
-#endif
-        auto mergeStick = [&](float lx, float ly, float rx, float ry) {
-            if (fabsf(lx) > fabsf(cs.leftX)) cs.leftX = lx;
-            if (fabsf(ly) > fabsf(cs.leftY)) cs.leftY = ly;
-            if (fabsf(rx) > fabsf(cs.rightX)) cs.rightX = rx;
-            if (fabsf(ry) > fabsf(cs.rightY)) cs.rightY = ry;
-        };
-        switch (d.kind) {
-        case INPUT_DEV_WIIMOTE: {
-            const int ch = (d.port >= 0 && d.port < 4) ? d.port : 0;
-            u32 wh = d.raw;
-            if (d.name && strcmp(d.name, "Classic") == 0) {
-                cs.hasClassic = true;
-                // Same guards as the in-tree poll: drop the first packets after a
-                // MotionPlus->Classic handover and any claiming opposite D-Pad keys.
-                u32 cbtns = (d.raw_ext >> 16) & 0xFEFFu;
-                const u32 udMask = (WPAD_CLASSIC_BUTTON_UP | WPAD_CLASSIC_BUTTON_DOWN) >> 16;
-                const u32 lrMask = (WPAD_CLASSIC_BUTTON_LEFT | WPAD_CLASSIC_BUTTON_RIGHT) >> 16;
-                bool bogusPacket = ((cbtns & udMask) == udMask) || ((cbtns & lrMask) == lrMask);
-                if (s_classicWarmup[ch] < 8) {
-                    s_classicWarmup[ch]++;
-                } else if (!bogusPacket) {
-                    wh |= cbtns << 16;
-                    if (d.lt > 0.35f) cs.classicLHeld = true;
-                    if (d.rt > 0.35f) cs.classicRHeld = true;
-                    mergeStick(d.lx, d.ly, d.rx, d.ry);
-                }
-            } else {
-                s_classicWarmup[ch] = 0;
-                if (d.name && strcmp(d.name, "Nunchuk") == 0) {
-                    cs.hasNunchuk = true;
-                    wh |= d.raw_ext & (WPAD_NUNCHUK_BUTTON_Z | WPAD_NUNCHUK_BUTTON_C);
-                    mergeStick(d.lx, d.ly, 0.0f, 0.0f);
-                }
-            }
-            cs.wpadHeld |= wh;
-            if (!cs.irValid && d.pointer) {
-                cs.irValid = true;
-                cs.irX = d.px;
-                cs.irY = d.py;
-            }
-            break;
-        }
-        case INPUT_DEV_PRO: // WPAD_CLASSIC_BUTTON_* bits (libwupc builds only)
-            cs.hasClassic = true;
-            cs.wpadHeld |= d.raw;
-            mergeStick(d.lx, d.ly, d.rx, d.ry);
-            if (d.lt > 0.35f) cs.classicLHeld = true;
-            if (d.rt > 0.35f) cs.classicRHeld = true;
-            break;
-        case INPUT_DEV_GAMECUBE:
-        case INPUT_DEV_GCADAPTER:
-        case INPUT_DEV_USBPAD: // PAD_BUTTON_* bits
-            cs.gcHeld |= d.raw;
-            if (d.lt > 0.32f) cs.gcAnalogLHeld = true;
-            if (d.rt > 0.32f) cs.gcAnalogRHeld = true;
-            mergeStick(d.lx, d.ly, d.rx, d.ry);
-            break;
-        default:
-            break;
-        }
-    }
-    // USB keyboard as a controller (libwiiinput's default key map).
-    cs.wpadHeld |= INPUT_KeyboardPadHeld();
-    cs.wpadPressed = cs.wpadHeld & ~s_prevMergedHeld;
-    cs.gcPressed = cs.gcHeld & ~s_prevGcHeld;
-    s_prevMergedHeld = cs.wpadHeld;
-    s_prevGcHeld = cs.gcHeld;
-    if (cs.wpadHeld & WPAD_CLASSIC_BUTTON_FULL_L) cs.classicLHeld = true;
-    if (cs.wpadHeld & WPAD_CLASSIC_BUTTON_FULL_R) cs.classicRHeld = true;
-    if (cs.gcHeld & PAD_TRIGGER_L) cs.gcAnalogLHeld = true;
-    if (cs.gcHeld & PAD_TRIGGER_R) cs.gcAnalogRHeld = true;
-    cs.classicLDown = (cs.wpadPressed & WPAD_CLASSIC_BUTTON_FULL_L) || (cs.classicLHeld && !s_prevClassicL);
-    cs.classicRDown = (cs.wpadPressed & WPAD_CLASSIC_BUTTON_FULL_R) || (cs.classicRHeld && !s_prevClassicR);
-    cs.gcAnalogLDown = (cs.gcPressed & PAD_TRIGGER_L) || (cs.gcAnalogLHeld && !s_prevGcL);
-    cs.gcAnalogRDown = (cs.gcPressed & PAD_TRIGGER_R) || (cs.gcAnalogRHeld && !s_prevGcR);
-    s_prevClassicL = cs.classicLHeld;
-    s_prevClassicR = cs.classicRHeld;
-    s_prevGcL = cs.gcAnalogLHeld;
-    s_prevGcR = cs.gcAnalogRHeld;
-}
-#endif // NOODS_LIBWIIINPUT
-
-static void ShutdownInputs()
-{
-    Mic::close(); // uses libwiiinput, so before it goes
-#if NOODS_LIBWIIINPUT
-    INPUT_Shutdown();
-#endif
-}
-
-#if NOODS_LIBWIIUPDATE
-static bool g_updatePopupOpen = false;
-static wiiupdate_popup g_updatePopup;
-#endif
-
 static void ReturnToFileBrowserFromGame()
 {
     Settings::save();
@@ -2715,7 +2502,6 @@ static void QuitToWiiMenuSafely()
     KThreadJoin(&emulatorThread);
     ShutdownAudio();
     StopAndDeleteCore();
-    ShutdownInputs();
     exit(0);
 }
 
@@ -2819,14 +2605,6 @@ static bool CheckSettingsCombo(const ControllerState &cs)
 // ---------------------------------------------------------------------------
 static int settingsScrollHoldTimer = 0;
 
-#if NOODS_LIBWIIOSK
-// The DS holds UTF-16 names, and every character has to be one it can store.
-static bool NicknameChar(uint32_t code, void *)
-{
-    return code >= 0x20 && code <= 0xFFFF && !(code >= 0xD800 && code <= 0xDFFF);
-}
-#endif
-
 static void HandleSettingsInput(const ControllerState &cs)
 {
     const u32 pressed = cs.wpadPressed;
@@ -2885,17 +2663,6 @@ static void HandleSettingsInput(const ControllerState &cs)
 
     bool confirmAction =
         (pressed & (WPAD_BUTTON_A | WPAD_BUTTON_2 | WPAD_CLASSIC_BUTTON_A)) || (gcPressed & PAD_BUTTON_A);
-
-#if NOODS_LIBWIIOSK
-    if (s_settingsTable[settingsMenuIndex].value == &s_nicknameSentinel && confirmAction) {
-        std::string name = Settings::nickname;
-        if (Wii_TextPrompt("DS nickname", name, 10, NicknameChar)) {
-            Settings::nickname = name;
-            Settings::save();
-        }
-        return;
-    }
-#endif
 
     // Special action rows: Quit Game -> file browser, Quit to Wii Menu -> HOME exit
     if (s_settingsTable[settingsMenuIndex].value == &s_quitGameSentinel ||
@@ -2976,10 +2743,7 @@ static void DrawSettingsOverlay()
 
     const SettingsEntry &cur = s_settingsTable[settingsMenuIndex];
     Wii_MenuText(14, MENU_VALUE, "%s", SettingsHelp(cur));
-    bool action = (cur.value == &s_quitGameSentinel || cur.value == &s_quitToHomeSentinel);
-#if NOODS_LIBWIIOSK
-    action = action || cur.value == &s_nicknameSentinel;
-#endif
+    const bool action = (cur.value == &s_quitGameSentinel || cur.value == &s_quitToHomeSentinel);
     Wii_MenuText(15, MENU_HINT, "%s", action ? "L/R TAB   A SELECT   B CLOSE" : "L/R TAB   </> CHANGE   B CLOSE");
 }
 
@@ -3011,37 +2775,8 @@ static void ScanWiiInputs()
         KThreadJoin(&emulatorThread);
         ShutdownAudio();
         StopAndDeleteCore();
-        ShutdownInputs();
         exit(0);
     }
-
-#if NOODS_LIBWIIUPDATE
-    // Update popup: only outside a running game, so emulation never loses its
-    // controls to it. While it is open it has the controls.
-    if (!(romLoaded && !showFileBrowser && !showSettingsMenu)) {
-        u32 popBtns = pressed;
-        if (pressed & WPAD_CLASSIC_BUTTON_A) popBtns |= WPAD_BUTTON_A;
-        if (pressed & WPAD_CLASSIC_BUTTON_B) popBtns |= WPAD_BUTTON_B;
-        if (gcPressed & PAD_BUTTON_A) popBtns |= WPAD_BUTTON_A;
-        if (gcPressed & PAD_BUTTON_B) popBtns |= WPAD_BUTTON_B;
-        const int st = WIIUPDATE_Popup(popBtns, &g_updatePopup);
-        if (st == WIIUPDATE_POPUP_EXIT) {
-            // Installed: back to the loader, as the HOME button does.
-            Settings::save();
-            runEmulatorThread = false;
-            PPCCompilerBarrier();
-            KThreadJoin(&emulatorThread);
-            ShutdownAudio();
-            StopAndDeleteCore();
-            ShutdownInputs();
-            exit(0);
-        }
-        g_updatePopupOpen = (st == WIIUPDATE_POPUP_OPEN);
-        if (g_updatePopupOpen) return;
-    } else {
-        g_updatePopupOpen = false;
-    }
-#endif
 
     // -----------------------------------------------------------------------
     // Settings menu — highest priority, blocks everything else.
@@ -3337,42 +3072,20 @@ static void ScanWiiInputs()
     }
 }
 
-int main(int argc, char **argv)
+int main(int /*argc*/, char ** /*argv*/)
 {
-    MALLOC_MEM2 = 1;
+    PPCExcptCurPanicFn = NoodsPanicHandler;
     Wii_VideoInit();
     msMark(0);
     InitializeMem2Arena();
 
-#if NOODS_LIBWIIINPUT
-    // The mouse stays off: nothing in the UI reads it.
-    {
-        const s32 inputRc = INPUT_InitEx(INPUT_INIT_NO_MOUSE | INPUT_INIT_NO_DATAFORMAT);
-        SYS_Report("[NOODS] INPUT_InitEx rc=%d\n", (int)inputRc);
-    }
-    INPUT_SetScreenSize(640, 480);
-    msMark(1);
-    msMark(2);
-#else
     PAD_Init();
     msMark(1);
     WPAD_Init();
     msMark(2);
-#endif
 
     InitializeNDS();
     msMark(3);
-#if NOODS_LIBWIIUPDATE
-    // Crash reporting (Sentry) is deliberately off: WIIUPDATE_CrashInit is never
-    // called, so no crash hook is installed, no record is kept and nothing is
-    // ever posted. Do not add a DSN here.
-    // One check at launch on the library's own thread; failures are silent.
-    WIIUPDATE_SetAppPath(argc > 0 ? argv[0] : nullptr);
-    WIIUPDATE_Start(NOODS_UPDATE_OWNER, NOODS_UPDATE_REPO, NOODS_APP_VERSION);
-#else
-    (void)argc;
-    (void)argv;
-#endif
 
     while (true) {
 #if NOODS_BENCH_HW
@@ -3389,19 +3102,6 @@ int main(int argc, char **argv)
         const uint32_t *renderBottom = nullptr;
         bool haveFrame = false;
         const bool inGame = romLoaded && !showFileBrowser && !showSettingsMenu;
-#if NOODS_LIBWIIUPDATE && defined(NOODS_UPDATE_TRACE)
-        {
-            // Test builds only (EXTRA_DEFS=-DNOODS_UPDATE_TRACE): log each update state change.
-            static int s_lastUpd = -1, s_lastInst = -1;
-            const int us = (int)WIIUPDATE_State(), is = (int)WIIUPDATE_InstallState();
-            if (us != s_lastUpd || is != s_lastInst) {
-                SYS_Report("[NOODS] UPDATE_TRACE state=%d install=%d popup=%d msg=%s\n", us, is, (int)g_updatePopupOpen,
-                           WIIUPDATE_Message());
-                s_lastUpd = us;
-                s_lastInst = is;
-            }
-        }
-#endif
 
         if (romLoaded && !showFileBrowser) {
             if (inGame) {
@@ -3455,57 +3155,11 @@ int main(int argc, char **argv)
         // Overlay — settings menu takes all 8 lines when open; Hide Top Menu
         // suppresses the entire top-left box until re-opened via hotkey.
         // -------------------------------------------------------------------
-#if NOODS_LIBWIIUPDATE
-        const bool shouldShowOverlay = g_updatePopupOpen || showSettingsMenu || (s_hideTopMenu == 0);
-#else
         const bool shouldShowOverlay = showSettingsMenu || (s_hideTopMenu == 0);
-#endif
         const bool inGameHud = !showSettingsMenu && !showFileBrowser && !romLoading;
-#if NOODS_LIBWIIUPDATE
-        Wii_MenuSetEnabled(shouldShowOverlay, inGameHud && !g_updatePopupOpen);
-#else
         Wii_MenuSetEnabled(shouldShowOverlay, inGameHud);
-#endif
         if (shouldShowOverlay) {
-#if NOODS_LIBWIIUPDATE
-            if (g_updatePopupOpen) {
-                // Title, the message wrapped at spaces, detail, progress bar, button hints.
-                Wii_MenuTitle(0, g_updatePopup.title ? g_updatePopup.title : "UPDATE", nullptr);
-                Wii_MenuText(1, MENU_TEXT, "");
-                const int room = MENU_COLS - 2;
-                const char *t = g_updatePopup.text;
-                int row = 2;
-                while (row < 11) {
-                    int len = (int)strlen(t);
-                    if (len > room) {
-                        len = room;
-                        while (len > 0 && t[len] != ' ')
-                            len--; // break at a space
-                        if (len == 0) len = room;
-                    }
-                    Wii_MenuText(row++, MENU_TEXT, "%.*s", len, t);
-                    t += len;
-                    while (*t == ' ')
-                        t++;
-                }
-                Wii_MenuText(11, MENU_TEXT, "");
-                Wii_MenuText(12, MENU_VALUE, "%s", g_updatePopup.detail ? g_updatePopup.detail : "");
-                if (g_updatePopup.progress >= 0) {
-                    char bar[MENU_COLS + 1];
-                    const int width = 24;
-                    const int fill = g_updatePopup.progress * width / 100;
-                    for (int k = 0; k < width; k++)
-                        bar[k] = k < fill ? '#' : '-';
-                    snprintf(bar + width, sizeof(bar) - width, " %3d%%", g_updatePopup.progress);
-                    Wii_MenuText(13, MENU_VALUE, "%s", bar);
-                } else {
-                    Wii_MenuText(13, MENU_TEXT, "");
-                }
-                Wii_MenuText(14, MENU_TEXT, "");
-                Wii_MenuText(15, MENU_HINT, "%s", g_updatePopup.hint ? g_updatePopup.hint : "");
-            } else
-#endif
-                if (showSettingsMenu) {
+            if (showSettingsMenu) {
                 DrawSettingsOverlay();
             } else if (showFileBrowser) {
                 char where[16];

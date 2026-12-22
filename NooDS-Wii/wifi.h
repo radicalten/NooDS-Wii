@@ -24,7 +24,9 @@
 #include <cstdio>
 #include <vector>
 
-#include "wii_os.h"
+extern "C" {
+#include <tuxedo/thread.h>
+}
 
 class Core;
 

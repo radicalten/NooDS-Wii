@@ -21,7 +21,11 @@
 #include <cstring>
 #include <algorithm>
 
-#include "wii_os.h"
+extern "C" {
+#include <tuxedo/thread.h>
+#include <tuxedo/ppc/intrinsics.h>
+#include <tuxedo/ppc/clock.h>
+}
 
 #include "core.h"
 
@@ -48,6 +52,8 @@ Spu::Spu(Core *core) : core(core)
     ringRead = 0;
     lastPopSample = 0;
     memset(ringBuf, 0, sizeof(ringBuf));
+    memset(&waitQueue1, 0, sizeof(waitQueue1));
+    memset(&waitQueue2, 0, sizeof(waitQueue2));
 }
 
 Spu::~Spu()
@@ -223,6 +229,8 @@ int Spu::drainSamples(uint32_t *dst, int maxCount, uint32_t *availAfter, int min
         if (availAfter) *availAfter = avail - n;
         PPCIrqUnlockByMsr(st);
     }
+
+    if (n > 0 && Settings::fpsLimiter == 1) KThrQueueUnblockAllByValue(&waitQueue1, 1);
 
     return (int)n;
 }

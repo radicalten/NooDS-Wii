@@ -2,7 +2,7 @@
 export DEVKITPRO ?= /opt/devkitpro
 export DEVKITPPC	:= $(DEVKITPRO)/devkitPPC
 export PATH := $(DEVKITPRO)/tools/bin:$(DEVKITPPC)/bin:$(PATH)
-include $(DEVKITPRO)/libogc2/wii_rules
+include $(DEVKITPPC)/wii_rules
 
 JIT       ?= 1
 BLOCKS    ?= 1
@@ -122,76 +122,6 @@ V130_JIT ?= 1
 V130_GX ?= 1
 LTO_JOBS ?= 2
 EXTRA_DEFS ?=
-# quatric/libwiiinput, quatric/libwiiupdate and quatric/libwiiosk are git
-# submodules under libs/ (git submodule update --init). 0 falls back to the
-# in-tree WPAD/PAD polling (WII_INPUT), leaves out the GitHub update check
-# (WII_UPDATE), the on-screen keyboard (WII_OSK) or the microphone (WII_MIC,
-# Wii Speak and USB microphones through libwiiinput), so the same tree can be
-# A/B timed. Each setting builds into its own folder.
-WII_INPUT  ?= 1
-WII_UPDATE ?= 1
-WII_OSK    ?= 1
-WII_MIC    ?= $(WII_INPUT)
-# Version the update check compares against the newest GitHub release tag: the
-# nearest tag, else the VERSION file (CI checkouts carry no tags).
-APP_VERSION ?= $(or $(shell git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//'),$(shell cat VERSION 2>/dev/null),0.0.0)
-# GitHub repo the update check reads releases from (only changed to test the popup).
-UPDATE_OWNER ?= radicalten
-UPDATE_REPO  ?= NooDS-Wii
-ifneq ($(filter-out 0 1,$(WII_INPUT)),)
-  $(error WII_INPUT must be 0 or 1, not "$(WII_INPUT)")
-endif
-ifneq ($(filter-out 0 1,$(WII_UPDATE)),)
-  $(error WII_UPDATE must be 0 or 1, not "$(WII_UPDATE)")
-endif
-ifneq ($(filter-out 0 1,$(WII_OSK)),)
-  $(error WII_OSK must be 0 or 1, not "$(WII_OSK)")
-endif
-ifneq ($(filter-out 0 1,$(WII_MIC)),)
-  $(error WII_MIC must be 0 or 1, not "$(WII_MIC)")
-endif
-ifeq ($(WII_MIC)$(WII_INPUT),10)
-  $(error WII_MIC=1 needs WII_INPUT=1: the microphone drivers are part of libwiiinput)
-endif
-LIBWIIINPUT_DIR  := libs/libwiiinput
-LIBWIIUPDATE_DIR := libs/libwiiupdate
-LIBWIIINPUT_A    := $(LIBWIIINPUT_DIR)/lib/libinput-wii.a
-LIBWIIUPDATE_A   := $(LIBWIIUPDATE_DIR)/lib/libwiiupdate.a
-LIBWIIOSK_DIR    := libs/libwiiosk
-LIBWIIOSK_A      := $(LIBWIIOSK_DIR)/lib/libwiiosk.a
-# The Wii Speak needs Nintendo's boot firmware, which is never built in
-# (PMIC_FIRM=none): NooDS reads it from sd:/noods/pmic_firm.bin instead.
-LIBWIIINPUT_OPTS := WITH_HIDPADS=1 WITH_GCADAPTER=1 WITH_MIC=$(WII_MIC) PMIC_FIRM=none
-LIB_DEFS :=
-LIB_LIBS :=
-LIB_DEPS :=
-ifeq ($(WII_INPUT),1)
-  ifeq ($(wildcard $(LIBWIIINPUT_DIR)/Makefile),)
-    $(error libs/libwiiinput is empty: run git submodule update --init, or build with WII_INPUT=0)
-  endif
-  LIB_DEFS += -DNOODS_LIBWIIINPUT=1 -I$(LIBWIIINPUT_DIR)/include
-  LIB_LIBS += -L$(LIBWIIINPUT_DIR)/lib -linput-wii
-  LIB_DEPS += $(LIBWIIINPUT_A)
-endif
-ifeq ($(WII_UPDATE),1)
-  ifeq ($(wildcard $(LIBWIIUPDATE_DIR)/Makefile),)
-    $(error libs/libwiiupdate is empty: run git submodule update --init, or build with WII_UPDATE=0)
-  endif
-  LIB_DEFS += -DNOODS_LIBWIIUPDATE=1 -DNOODS_APP_VERSION=\"$(APP_VERSION)\" -DNOODS_UPDATE_OWNER=\"$(UPDATE_OWNER)\" -DNOODS_UPDATE_REPO=\"$(UPDATE_REPO)\" -I$(LIBWIIUPDATE_DIR)/include
-  LIB_LIBS += -L$(LIBWIIUPDATE_DIR)/lib -lwiiupdate
-  LIB_DEPS += $(LIBWIIUPDATE_A)
-endif
-ifeq ($(WII_OSK),1)
-  ifeq ($(wildcard $(LIBWIIOSK_DIR)/Makefile),)
-    $(error libs/libwiiosk is empty: run git submodule update --init, or build with WII_OSK=0)
-  endif
-  LIB_DEFS += -DNOODS_LIBWIIOSK=1 -I$(LIBWIIOSK_DIR)/include
-  LIB_LIBS += -L$(LIBWIIOSK_DIR)/lib -lwiiosk
-  LIB_DEPS += $(LIBWIIOSK_A)
-endif
-ifeq ($(WII_MIC),1)
-  LIB_DEFS += -DNOODS_MIC=1
-endif
 
 ifeq ($(GBA_AFFINE_VERIFY),1)
   ifneq ($(GBA_AFFINE_WINDOW),1)
@@ -214,7 +144,7 @@ endif
 
 CC      := $(DEVKITPPC)/bin/powerpc-eabi-g++
 MACHDEP := -DGEKKO -mrvl -mcpu=750 -meabi -mhard-float -fsigned-char -ffast-math -funroll-loops -fauto-inc-dec -finline-functions
-INCLUDES += -I$(DEVKITPRO)/portlibs/wii/include -I$(DEVKITPRO)/portlibs/ppc/include -I$(LIBOGC_INC)
+INCLUDES += -I$(DEVKITPRO)/portlibs/wii/include -I$(DEVKITPRO)/portlibs/ppc/include -I$(DEVKITPRO)/libogc/include
 JIT_DEFS := -DNOODS_MPU_PATH_STATS=$(MPU_PATH_STATS) -DNOODS_JIT_DISPATCH_STATS=$(JIT_DISPATCH_STATS) -DNOODS_GX_NORMAL_MATH=$(GX_NORMAL_MATH) -DNOODS_GX_NORMAL_VERIFY=$(GX_NORMAL_VERIFY) -DNOODS_DMA_GXFIFO_VERIFY=$(DMA_GXFIFO_VERIFY) -DNOODS_DMA_GXFIFO_MAP=$(DMA_GXFIFO_MAP) -DNOODS_DMA_GXFIFO_FAST=$(DMA_GXFIFO_FAST) -DNOODS_DMA_GXFIFO_STATS=$(DMA_GXFIFO_STATS) -DNOODS_MPU_PURE_JIT=$(MPU_PURE_JIT) -DNOODS_MPU_JIT_PAGE_CACHE=$(MPU_JIT_PAGE_CACHE) -DNOODS_MPU_PAGE_CACHE=$(MPU_PAGE_CACHE) -DNOODS_MPU_CACHE_VERIFY=$(MPU_CACHE_VERIFY) -DNOODS_MPU_PURE_FAST=$(MPU_PURE_FAST) -DNOODS_GX_SPAN_COVERAGE=$(GX_SPAN_COVERAGE) -DNOODS_GX_ACCURACY_FALLBACK=$(GX_ACCURACY_FALLBACK) -DNOODS_V160_GX_DELTA=$(GX_DELTA) -DNOODS_GX_DELTA_MAX_POLYS=$(GX_DELTA_MAX_POLYS) -DNOODS_GX_DELTA_MAX_CRITICAL=$(GX_DELTA_MAX_CRITICAL) -DNOODS_GX_DELTA_MAX_ROWS=$(GX_DELTA_MAX_ROWS) -DNOODS_V161_GX_OVERLAY=$(GX_OVERLAY) -DNOODS_GX_OVERLAY_MAX_POLYS=$(GX_OVERLAY_MAX_POLYS) -DNOODS_GBA_AFFINE_WINDOW=$(GBA_AFFINE_WINDOW) -DNOODS_GBA_AFFINE_VERIFY=$(GBA_AFFINE_VERIFY) -DNOODS_GX_TEX_INDEX=$(GX_TEX_INDEX) -DNOODS_GBA_DEDICATED=$(GBA_DEDICATED) -DNOODS_GBA_ROM_ISLAND=$(GBA_ROM_ISLAND) -DNOODS_GBA_ISLAND_STATS=$(GBA_ISLAND_STATS) -DNOODS_GBA_THUMB_ISLAND=$(GBA_THUMB_ISLAND) -DNOODS_GBA_ISLAND_VERIFY=$(GBA_ISLAND_VERIFY) -DNOODS_GBA_ARM_BURST=$(GBA_ARM_BURST) -DNOODS_GBA_OBJ_MASK=$(GBA_OBJ_MASK) -DNOODS_GX_2D_BITMAP=$(GX_2D_BITMAP) -DNOODS_GX_2D_IO=$(GX_2D_IO) -DNOODS_GX_2D_PAL_CACHE=$(GX_2D_PAL_CACHE) -DNOODS_GX_2D_BATCH=$(GX_2D_BATCH) -DNOODS_GX_2D=$(GX_2D) -DNOODS_GX_2D_VERIFY=$(GX_2D_VERIFY) -DNOODS_GX_DIRECT_3D=$(GX_DIRECT_3D) -DNOODS_GX_DIRECT_M5=$(GX_DIRECT_M5) -DNOODS_GX_HW_TNL=$(GX_HW_TNL) -DNOODS_GX_INDEXED=$(GX_INDEXED) -DNOODS_GX_INDEXED_VERIFY=$(GX_INDEXED_VERIFY) -DNOODS_JIT_FORWARD=$(JIT_FORWARD) -DNOODS_JIT_REGCACHE=$(JIT_REGCACHE) -DNOODS_JIT_PINNED=$(JIT_PINNED) -DNOODS_JIT_PIN_GPRS=$(JIT_PIN_GPRS) -DNOODS_REJECT_DISPATCH=$(REJECT_DISPATCH) -DNOODS_JIT_CONTEXT_CANDIDATES=$(JIT_CONTEXT_CANDIDATES) -DNOODS_ARM_NOFIT_STEP=$(ARM_NOFIT_STEP) -DNOODS_OBJ_WORD_READS=$(OBJ_WORD_READS) -DNOODS_DS_OBJ_FAST=$(DS_OBJ_FAST) -DNOODS_DS_OBJ_VERIFY=$(DS_OBJ_VERIFY) -DNOODS_DIRECT_HANDLERS=$(DIRECT_HANDLERS) -DNOODS_SOLO_TEXT=$(SOLO_TEXT) -DNOODS_SOLO_TEXT_VERIFY=$(SOLO_TEXT_VERIFY) -DNOODS_BUDGET_DISPATCH=$(BUDGET_DISPATCH) -DNOODS_GX_EMPTY_FAST=$(GX_EMPTY_FAST) -DNOODS_GX_UNLOCK_WAIT=$(GX_UNLOCK_WAIT) -DNOODS_GX_DEFER_DRAWDONE=$(GX_DEFER_DRAWDONE) -DNOODS_NDS_DUAL_SLICE=$(NDS_DUAL_SLICE)u -DNOODS_RAM_FAST=$(RAM_FAST) -DNOODS_OBJ_CACHE_VERIFY=$(OBJ_CACHE_VERIFY) -DNOODS_JIT_RANGE_INVALIDATE=$(JIT_RANGE_INVALIDATE) -DNOODS_JIT_ENTRY_ONLY=$(JIT_ENTRY_ONLY) -DNOODS_JIT_SHARED_SMC=$(JIT_SHARED_SMC) -DNOODS_JIT_CODEGEN_KIB=$(JIT_CODEGEN_KIB) -DNOODS_JIT_HOT_VISITS=$(JIT_HOT_VISITS) -DNOODS_JIT_LINE_ALIGN=$(JIT_LINE_ALIGN) -DNOODS_V130_JIT=$(V130_JIT) -DNOODS_V130_GX=$(V130_GX) -DNOODS_JIT=$(JIT) -DNOODS_JIT_BLOCKS=$(BLOCKS) -DNOODS_GBA_JIT=$(GBA_JIT) -DNOODS_JIT_POLL_SKIP=$(POLL_SKIP) -DNOODS_JIT_STATS=$(JIT_STATS) -DNOODS_STORE_EXIT=$(STORE_EXIT) -DNOODS_GBA_FAST=$(GBA_FAST) -DNOODS_HW3D=$(HW3D)
 BROWSER_DEFS := -DNOODS_FORCE_BROWSER=$(BROWSER)
 TEST_DEFS := -DNOODS_GBA_FETCH_FAST=$(GBA_FETCH_FAST) -DNOODS_GX_EDGE_EXPERIMENT=$(GX_EDGE_EXPERIMENT)
@@ -245,7 +175,7 @@ CXXFLAGS += -O3 -fno-rtti -MMD -MP \
 -DNOODS_V172_OPT -DNOODS_V174_OPT -DNOODS_V175_OPT -DNOODS_V176_OPT -DNOODS_V177_OPT -DNOODS_V178_OPT -DNOODS_V180_OPT \
 $(JIT_DEFS) \
 $(BROWSER_DEFS) \
-$(TEST_DEFS) $(EXTRA_DEFS) $(LIB_DEFS) \
+$(TEST_DEFS) $(EXTRA_DEFS) \
 $(INCLUDES) $(MACHDEP) \
 -finline-limit=1000 -fgcse-after-reload -fpredictive-commoning -ftree-vectorize -flto=$(LTO_JOBS) -fno-stack-protector
 LDFLAGS += -flto=$(LTO_JOBS) -fuse-linker-plugin -Wl,--gc-sections
@@ -317,22 +247,7 @@ endif
 ifneq ($(GBA_DEDICATED),0)
   CONFIG_TAG := d_$(CONFIG_TAG)
 endif
-ifeq ($(WII_INPUT),0)
-  CONFIG_TAG := $(CONFIG_TAG)_noinput
-endif
-ifeq ($(WII_UPDATE),0)
-  CONFIG_TAG := $(CONFIG_TAG)_noupdate
-endif
-ifeq ($(WII_OSK),0)
-  CONFIG_TAG := $(CONFIG_TAG)_noosk
-endif
-ifeq ($(WII_MIC)$(WII_INPUT),01)
-  CONFIG_TAG := $(CONFIG_TAG)_nomic
-endif
-ifneq ($(UPDATE_REPO),NooDS-Wii)
-  CONFIG_TAG := $(CONFIG_TAG)_upd$(UPDATE_REPO)v$(APP_VERSION)
-endif
-BUILDDIR   := build_ogc2_$(CONFIG_TAG)
+BUILDDIR   := build_$(CONFIG_TAG)
 TARGET     := NooDS-Wii
 CONFIG_OUT := $(TARGET)_$(CONFIG_TAG)
 
@@ -340,8 +255,9 @@ LDFLAGS += $(CXXFLAGS) \
 -Wl,-Map,$(CONFIG_OUT).elf.map \
 -L$(DEVKITPRO)/portlibs/wii/lib \
 -L$(DEVKITPRO)/portlibs/ppc/lib \
--L$(LIBOGC_LIB) \
-$(LIB_LIBS) -lpng16 -lz -lwiikeyboard -lfat -lwiiuse -lbte -logc -lm
+-L$(DEVKITPRO)/libogc/lib \
+-L$(DEVKITPRO)/libogc/lib/wii \
+-lwiikeyboard -lfat -lwiiuse -lbte -logc -lm
 
 EXCLUDE    :=
 SRCDIR     := NooDS-Wii
@@ -365,49 +281,18 @@ all: $(CONFIG_OUT).dol
 $(CONFIG_OUT).dol: $(CONFIG_OUT).elf
 	$(ELF2DOL) $< $@
 
-$(CONFIG_OUT).elf: $(OBJECTS) | $(LIB_DEPS)
+$(CONFIG_OUT).elf: $(OBJECTS)
 	$(CC) $^ -o $@ $(LDFLAGS)
 
 $(BUILDDIR)/%.o: %.cpp
 	@mkdir -p $(dir $@)
 	$(CC) -c $< -o $@ $(CXXFLAGS)
 
-# main.cpp has the version and the update source built in: rebuild it when they change.
-UPDATE_STAMP := $(BUILDDIR)/update.stamp
-$(BUILDDIR)/$(SRCDIR)/main.o: $(UPDATE_STAMP)
-$(UPDATE_STAMP): FORCE
-	@mkdir -p $(dir $@)
-	@echo '$(UPDATE_OWNER)/$(UPDATE_REPO) $(APP_VERSION)' | cmp -s - $@ || \
-	  echo '$(UPDATE_OWNER)/$(UPDATE_REPO) $(APP_VERSION)' > $@
-.PHONY: FORCE
-FORCE:
-
 $(BUILDDIR)/%.o: %.S
 	@mkdir -p $(dir $@)
 	$(CC) -c $< -o $@ $(CXXFLAGS)
 
-# The libraries are built with the same devkitPPC and libogc as the app. Their
-# own Makefiles decide what is stale; the archives are order-only prerequisites.
-.PHONY: libwiiinput libwiiupdate libwiiosk
-$(LIBWIIINPUT_A): libwiiinput
-	@:  # empty recipe: keeps devkitPro's %.a pattern rule (gcc-ar) away
-libwiiinput:
-	$(MAKE) -C $(LIBWIIINPUT_DIR) LIBOGC=$(DEVKITPRO)/libogc2/wii $(LIBWIIINPUT_OPTS)
-
-$(LIBWIIUPDATE_A): libwiiupdate
-	@:  # empty recipe: keeps devkitPro's %.a pattern rule (gcc-ar) away
-libwiiupdate:
-	$(MAKE) -C $(LIBWIIUPDATE_DIR) LIBOGC=$(DEVKITPRO)/libogc2/wii
-
-$(LIBWIIOSK_A): libwiiosk
-	@:  # empty recipe: keeps devkitPro's %.a pattern rule (gcc-ar) away
-libwiiosk:
-	$(MAKE) -C $(LIBWIIOSK_DIR) lib/libwiiosk.a
-
 clean:
-	-$(MAKE) -C $(LIBWIIINPUT_DIR) clean
-	-$(MAKE) -C $(LIBWIIUPDATE_DIR) clean
-	-$(MAKE) -C $(LIBWIIOSK_DIR) clean
 	rm -rf $(BUILDDIR) $(CONFIG_OUT).elf $(CONFIG_OUT).dol $(CONFIG_OUT).elf.map $(TARGET).elf $(TARGET).dol $(TARGET).elf.map
 
 clean-all:

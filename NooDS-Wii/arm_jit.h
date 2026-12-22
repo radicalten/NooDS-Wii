@@ -18,7 +18,6 @@
 */
 
 // Restricted-MPU pure-instruction classifier shared by interpreter and JIT.
-#include "wii_os.h"
 #include <stdint.h>
 #ifndef NOODS_MPU_PURE_JIT
 #define NOODS_MPU_PURE_JIT 0
@@ -196,7 +195,7 @@ extern "C" void jit_exit(void);
 extern "C" int jit_fallback_arm(Interpreter *cpu, uint32_t opcode);
 extern "C" int jit_fallback_thumb(Interpreter *cpu, uint32_t opcode);
 
-// Use namespace JitPpc — never PPC (the compiler may define PPC).
+// Use namespace JitPpc — never PPC (libogc <tuxedo/ppc/intrinsics.h> defines #define PPC).
 namespace JitPpc {
 
 enum Reg : uint8_t {

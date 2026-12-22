@@ -1,9 +1,0 @@
-[submodule "libs/libwiiinput"]
-	path = libs/libwiiinput
-	url = https://github.com/quatric/libwiiinput.git
-[submodule "libs/libwiiupdate"]
-	path = libs/libwiiupdate
-	url = https://github.com/quatric/libwiiupdate.git
-[submodule "libs/libwiiosk"]
-	path = libs/libwiiosk
-	url = https://github.com/quatric/libwiiosk.git
