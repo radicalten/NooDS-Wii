@@ -25,13 +25,13 @@
 #include <deque>
 
 extern "C" {
-#include <tuxedo/thread.h>
+    #include <tuxedo/thread.h>
 }
 
 class Core;
 
 class Spu {
-  public:
+public:
     explicit Spu(Core *core);
     ~Spu();
 
@@ -49,11 +49,8 @@ class Spu {
     // ---------------------------------------------------------------------------
     bool getSamples(uint32_t *dst, int count);
     // True while the audio ring is more than 1024 samples below its target level.
-    bool ringLow() const
-    {
-        return (ringWrite - ringRead) + 1024u < SPU_TARGET_LATENCY;
-    }
-    int drainSamples(uint32_t *dst, int maxCount, uint32_t *availAfter = nullptr, int minCount = 1);
+    bool ringLow() const { return (ringWrite - ringRead) + 1024u < SPU_TARGET_LATENCY; }
+    int  drainSamples(uint32_t *dst, int maxCount, uint32_t *availAfter = nullptr, int minCount = 1);
 
     void runGbaSample();
     void runSample();
@@ -63,50 +60,21 @@ class Spu {
     void wakeNdsSpu();
 
     // GBA register accessors
-    uint8_t readGbaSoundCntL(int channel);
+    uint8_t  readGbaSoundCntL(int channel);
     uint16_t readGbaSoundCntH(int channel);
     uint16_t readGbaSoundCntX(int channel);
-    uint16_t readGbaMainSoundCntL()
-    {
-        return gbaMainSoundCntL;
-    }
-    uint16_t readGbaMainSoundCntH()
-    {
-        return gbaMainSoundCntH;
-    }
-    uint8_t readGbaMainSoundCntX()
-    {
-        return gbaMainSoundCntX;
-    }
-    uint16_t readGbaSoundBias()
-    {
-        return gbaSoundBias;
-    }
-    uint8_t readGbaWaveRam(int index);
+    uint16_t readGbaMainSoundCntL()  { return gbaMainSoundCntL; }
+    uint16_t readGbaMainSoundCntH()  { return gbaMainSoundCntH; }
+    uint8_t  readGbaMainSoundCntX()  { return gbaMainSoundCntX; }
+    uint16_t readGbaSoundBias()      { return gbaSoundBias;      }
+    uint8_t  readGbaWaveRam(int index);
 
     // NDS register accessors
-    uint32_t readSoundCnt(int channel)
-    {
-        if (enabled & (1u << channel)) syncNdsSpu();
-        return soundCnt[channel];
-    }
-    uint16_t readMainSoundCnt()
-    {
-        return mainSoundCnt;
-    }
-    uint16_t readSoundBias()
-    {
-        return soundBias;
-    }
-    uint8_t readSndCapCnt(int channel)
-    {
-        if (sndCapCnt[channel] & 0x80u) syncNdsSpu();
-        return sndCapCnt[channel];
-    }
-    uint32_t readSndCapDad(int channel)
-    {
-        return sndCapDad[channel];
-    }
+    uint32_t readSoundCnt(int channel)    { if (enabled & (1u << channel)) syncNdsSpu(); return soundCnt[channel]; }
+    uint16_t readMainSoundCnt()           { return mainSoundCnt;      }
+    uint16_t readSoundBias()              { return soundBias;          }
+    uint8_t  readSndCapCnt(int channel)   { if (sndCapCnt[channel] & 0x80u) syncNdsSpu(); return sndCapCnt[channel]; }
+    uint32_t readSndCapDad(int channel)   { return sndCapDad[channel]; }
 
     // GBA register writers
     void writeGbaSoundCntL(int channel, uint8_t value);
@@ -132,7 +100,7 @@ class Spu {
     void writeSndCapDad(int channel, uint32_t mask, uint32_t value);
     void writeSndCapLen(int channel, uint16_t mask, uint16_t value);
 
-  private:
+private:
     Core *core;
 
     // ---------------------------------------------------------------------------
@@ -151,112 +119,87 @@ class Spu {
     //   2. Copy from buffers[readIdx] (the buffer NOT currently being written).
     //   3. Clear ready under lock.
     // ---------------------------------------------------------------------------
-    static constexpr uint32_t SPU_RING_SIZE = 8192;
-    static constexpr uint32_t SPU_RING_MASK = SPU_RING_SIZE - 1;
-    static constexpr uint32_t SPU_TARGET_LATENCY =
-        5120; // ~156 ms max buffered ahead: rides out frames that spike past 50 ms
-    static const int SPU_BUF_FRAMES = 699;
+    static constexpr uint32_t SPU_RING_SIZE      = 8192;
+    static constexpr uint32_t SPU_RING_MASK      = SPU_RING_SIZE - 1;
+    static constexpr uint32_t SPU_TARGET_LATENCY = 5120; // ~156 ms max buffered ahead: rides out frames that spike past 50 ms
+    static const int          SPU_BUF_FRAMES     = 699;
 
-    uint32_t ringBuf[SPU_RING_SIZE];
-    volatile uint32_t ringWrite = 0;
-    volatile uint32_t ringRead = 0;
-    uint32_t lastPopSample = 0;
+    uint32_t          ringBuf[SPU_RING_SIZE];
+    volatile uint32_t ringWrite     = 0;
+    volatile uint32_t ringRead      = 0;
+    uint32_t          lastPopSample = 0;
 
-    KThrQueue waitQueue1; // emulator blocks here when audio ring is full
-    KThrQueue waitQueue2; // reserved
+    KThrQueue waitQueue1;   // emulator blocks here when audio ring is full
+    KThrQueue waitQueue2;   // reserved
 
     // ---- GBA state ----
-    int16_t gbaFrameSequencer = 0;
-    int32_t gbaSoundTimers[4] = {};
-    int8_t gbaEnvelopes[3] = {};
-    int8_t gbaEnvTimers[3] = {};
-    int8_t gbaSweepTimer = 0;
-    int8_t gbaWaveDigit = 0;
-    uint16_t gbaNoiseValue = 0;
+    int16_t  gbaFrameSequencer    = 0;
+    int32_t  gbaSoundTimers[4]    = {};
+    int8_t   gbaEnvelopes[3]      = {};
+    int8_t   gbaEnvTimers[3]      = {};
+    int8_t   gbaSweepTimer        = 0;
+    int8_t   gbaWaveDigit         = 0;
+    uint16_t gbaNoiseValue        = 0;
 
     struct GbaAudioFifo {
         int8_t data[64] = {};
         uint8_t head = 0;
         uint8_t sz = 0;
-        inline size_t size() const
-        {
-            return sz;
+        inline size_t size() const { return sz; }
+        inline bool empty() const { return sz == 0; }
+        inline void clear() { head = 0; sz = 0; }
+        inline int8_t front() const { return data[head & 63]; }
+        inline void pop_front() { head = (head + 1) & 63; sz--; }
+        inline void push_back(int8_t v) {
+            if (sz < 64) { data[(head + sz) & 63] = v; sz++; }
         }
-        inline bool empty() const
-        {
-            return sz == 0;
-        }
-        inline void clear()
-        {
-            head = 0;
-            sz = 0;
-        }
-        inline int8_t front() const
-        {
-            return data[head & 63];
-        }
-        inline void pop_front()
-        {
-            head = (head + 1) & 63;
-            sz--;
-        }
-        inline void push_back(int8_t v)
-        {
-            if (sz < 64) {
-                data[(head + sz) & 63] = v;
-                sz++;
-            }
-        }
-        inline const int8_t &operator[](size_t i) const
-        {
-            return data[(head + i) & 63];
-        }
+        inline const int8_t& operator[](size_t i) const { return data[(head + i) & 63]; }
     };
 
-    uint8_t gbaWaveRam[2][16] = {};
+    uint8_t  gbaWaveRam[2][16]    = {};
     GbaAudioFifo gbaFifos[2];
-    int8_t gbaSampleA = 0, gbaSampleB = 0;
-    uint32_t spuSilentNextCycle = 0;
-    uint32_t spuSilentBatch = 1;
-    uint32_t ndsBatchStartCycle = 0;
-    uint32_t ndsBatchCount = 1;
+    int8_t   gbaSampleA = 0, gbaSampleB = 0;
+    uint32_t spuSilentNextCycle   = 0;
+    uint32_t spuSilentBatch       = 1;
+    uint32_t ndsBatchStartCycle   = 0;
+    uint32_t ndsBatchCount        = 1;
 
-    uint16_t enabled = 0;
+    uint16_t enabled              = 0;
 
-    static const int indexTable[8];
+    static const int     indexTable[8];
     static const int16_t adpcmTable[89];
 
-    int32_t adpcmValue[16] = {};
+    int32_t adpcmValue[16]     = {};
     int32_t adpcmLoopValue[16] = {};
-    int8_t adpcmIndex[16] = {};
-    int8_t adpcmLoopIndex[16] = {};
-    bool adpcmToggle[16] = {};
+    int8_t  adpcmIndex[16]     = {};
+    int8_t  adpcmLoopIndex[16] = {};
+    bool    adpcmToggle[16]    = {};
 
-    uint8_t dutyCycles[6] = {};
-    uint16_t noiseValues[2] = {};
-    uint32_t soundCurrent[16] = {};
-    uint16_t soundTimers[16] = {};
-    uint32_t sndCapCurrent[2] = {};
-    uint16_t sndCapTimers[2] = {};
+    uint8_t  dutyCycles[6]     = {};
+    uint16_t noiseValues[2]    = {};
+    uint32_t soundCurrent[16]  = {};
+    uint16_t soundTimers[16]   = {};
+    uint32_t sndCapCurrent[2]  = {};
+    uint16_t sndCapTimers[2]   = {};
 
-    uint8_t gbaSoundCntL[2] = {};
-    uint16_t gbaSoundCntH[4] = {};
-    uint16_t gbaSoundCntX[4] = {};
-    uint16_t gbaMainSoundCntL = 0;
-    uint16_t gbaMainSoundCntH = 0;
-    uint8_t gbaMainSoundCntX = 0;
-    uint16_t gbaSoundBias = 0;
+    uint8_t  gbaSoundCntL[2]   = {};
+    uint16_t gbaSoundCntH[4]   = {};
+    uint16_t gbaSoundCntX[4]   = {};
+    uint16_t gbaMainSoundCntL  = 0;
+    uint16_t gbaMainSoundCntH  = 0;
+    uint8_t  gbaMainSoundCntX  = 0;
+    uint16_t gbaSoundBias      = 0;
 
-    uint32_t soundCnt[16] = {};
-    uint32_t soundSad[16] = {};
-    uint16_t soundTmr[16] = {};
-    uint16_t soundPnt[16] = {};
-    uint32_t soundLen[16] = {};
-    uint16_t mainSoundCnt = 0;
-    uint16_t soundBias = 0;
-    uint8_t sndCapCnt[2] = {};
-    uint32_t sndCapDad[2] = {};
-    uint16_t sndCapLen[2] = {};
+    uint32_t soundCnt[16]      = {};
+    uint32_t soundSad[16]      = {};
+    uint16_t soundTmr[16]      = {};
+    uint16_t soundPnt[16]      = {};
+    uint32_t soundLen[16]      = {};
+    uint16_t mainSoundCnt      = 0;
+    uint16_t soundBias         = 0;
+    uint8_t  sndCapCnt[2]      = {};
+    uint32_t sndCapDad[2]      = {};
+    uint16_t sndCapLen[2]      = {};
 
     void pushSample(int16_t sampleLeft, int16_t sampleRight);
     void pushSamplesBatch(const uint32_t *packed, uint32_t count);

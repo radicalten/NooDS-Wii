@@ -20,8 +20,7 @@
 
 #include "core.h"
 
-void Timers::saveState(FILE *file)
-{
+void Timers::saveState(FILE *file) {
     // Write state data to the file
     fwrite(timers, 2, sizeof(timers) / 2, file);
     fwrite(shifts, 1, sizeof(shifts), file);
@@ -33,8 +32,7 @@ void Timers::saveState(FILE *file)
     fwrite(tmCntH, 2, sizeof(tmCntH) / 2, file);
 }
 
-void Timers::loadState(FILE *file)
-{
+void Timers::loadState(FILE *file) {
     // Read state data from the file
     fread(timers, 2, sizeof(timers) / 2, file);
     fread(shifts, 1, sizeof(shifts), file);
@@ -46,8 +44,7 @@ void Timers::loadState(FILE *file)
     fread(tmCntH, 2, sizeof(tmCntH) / 2, file);
 }
 
-void Timers::resetCycles()
-{
+void Timers::resetCycles() {
     // Adjust timer end cycles for a global cycle reset
     for (int i = 0; i < 4; i++) {
         endCycles[i] -= core->globalCycles;
@@ -56,19 +53,16 @@ void Timers::resetCycles()
     }
 }
 
-void Timers::overflow(int timer)
-{
+void Timers::overflow(int timer) {
     // Ensure the timer is enabled and the end cycle is correct if not in count-up mode
     // The end cycle check ensures that if a timer was changed while running, outdated events are ignored
-    if (!(tmCntH[timer] & BIT(7)) ||
-        ((timer == 0 || !(tmCntH[timer] & BIT(2))) && endCycles[timer] != core->globalCycles))
-        return;
+    if (!(tmCntH[timer] & BIT(7)) || ((timer == 0 || !(tmCntH[timer] & BIT(2)))
+        && endCycles[timer] != core->globalCycles)) return;
 
     // If TMxCNT_L was written on or 1 cycle before the overflow tick, hardware still reloads the previous value once.
-    uint16_t reloadVal =
-        (core->gbaMode && reloadWriteCycle[timer] != 0 && core->globalCycles <= reloadWriteCycle[timer] + 1u)
-            ? prevTmCntL[timer]
-            : tmCntL[timer];
+    uint16_t reloadVal = (core->gbaMode && reloadWriteCycle[timer] != 0 &&
+                          core->globalCycles <= reloadWriteCycle[timer] + 1u)
+                         ? prevTmCntL[timer] : tmCntL[timer];
     timers[timer] = reloadVal;
     if (timer == 0 || !(tmCntH[timer] & BIT(2))) {
         uint32_t nextSpan = (0x10000u - timers[timer]) << shifts[timer];
@@ -77,10 +71,12 @@ void Timers::overflow(int timer)
     }
 
     // Trigger a timer overflow IRQ if enabled
-    if (tmCntH[timer] & BIT(6)) core->interpreter[arm7].sendInterrupt(3 + timer);
+    if (tmCntH[timer] & BIT(6))
+        core->interpreter[arm7].sendInterrupt(3 + timer);
 
     // Trigger a GBA sound FIFO event
-    if (core->gbaMode && timer < 2) core->spu.gbaFifoTimer(timer);
+    if (core->gbaMode && timer < 2)
+        core->spu.gbaFifoTimer(timer);
 
     // If the next timer has count-up timing enabled, tick it now
     // In count-up timing mode, the timer only ticks when the previous timer overflows
@@ -88,8 +84,7 @@ void Timers::overflow(int timer)
         overflow(timer + 1);
 }
 
-void Timers::writeTmCntL(int timer, uint16_t mask, uint16_t value)
-{
+void Timers::writeTmCntL(int timer, uint16_t mask, uint16_t value) {
     // Write to one of the TMCNT_L registers
     // Save 1-cycle shadow in case an overflow fires on this exact cycle
     prevTmCntL[timer] = tmCntL[timer];
@@ -97,11 +92,11 @@ void Timers::writeTmCntL(int timer, uint16_t mask, uint16_t value)
     tmCntL[timer] = (tmCntL[timer] & ~mask) | (value & mask);
 }
 
-void Timers::writeTmCntH(int timer, uint16_t mask, uint16_t value)
-{
+void Timers::writeTmCntH(int timer, uint16_t mask, uint16_t value) {
     // Update the current timer value if it's running on the scheduler
     bool dirty = false;
-    if ((tmCntH[timer] & BIT(7)) && (timer == 0 || !(tmCntH[timer] & BIT(2)))) timers[timer] = readTmCntL(timer);
+    if ((tmCntH[timer] & BIT(7)) && (timer == 0 || !(tmCntH[timer] & BIT(2))))
+        timers[timer] = readTmCntL(timer);
 
     // Update the timer shift if the prescaler setting was changed
     // The prescaler allows timers to tick at frequencies of f/1, f/64, f/256, or f/1024 (when not in count-up mode)
@@ -133,42 +128,44 @@ void Timers::writeTmCntH(int timer, uint16_t mask, uint16_t value)
             uint32_t firstAligned = (enCyc & ~pMask) + ((0x10000u - timers[timer]) << shifts[timer]);
             endCycles[timer] = firstAligned;
             core->schedule(SchedTask(TIMER9_OVERFLOW0 + (arm7 << 2) + timer), firstAligned - core->globalCycles);
-        } else {
-            core->schedule(SchedTask(TIMER9_OVERFLOW0 + (arm7 << 2) + timer), (0x10000 - timers[timer])
-                                                                                  << shifts[timer]);
+        }
+        else {
+            core->schedule(SchedTask(TIMER9_OVERFLOW0 + (arm7 << 2) + timer), (0x10000 - timers[timer]) << shifts[timer]);
             endCycles[timer] = core->globalCycles + ((0x10000 - timers[timer]) << shifts[timer]);
         }
     }
 }
 
-uint16_t Timers::readTmCntL(int timer)
-{
+uint16_t Timers::readTmCntL(int timer) {
     // Read the current timer value, updating it if it's running on the scheduler
     if ((tmCntH[timer] & BIT(7)) && (timer == 0 || !(tmCntH[timer] & BIT(2)))) {
         if (core->gbaMode) {
-            if ((int32_t)(core->globalCycles - enableCycles[timer]) <= 0) return timers[timer];
+            if ((int32_t)(core->globalCycles - enableCycles[timer]) <= 0)
+                return timers[timer];
             int32_t diff = (int32_t)(endCycles[timer] - core->globalCycles);
             if (diff > 0) {
                 uint32_t pMask = (1u << shifts[timer]) - 1u;
                 timers[timer] = uint16_t(0x10000u - ((uint32_t(diff) + pMask) >> shifts[timer]));
-            } else {
+            }
+            else {
                 // Counter has just crossed endCycles mid-instruction before scheduled overflow ran!
                 uint32_t elapsed = uint32_t(-diff);
-                uint16_t firstReload =
-                    (reloadWriteCycle[timer] != 0 && endCycles[timer] <= reloadWriteCycle[timer] + 1u)
-                        ? prevTmCntL[timer]
-                        : tmCntL[timer];
+                uint16_t firstReload = (reloadWriteCycle[timer] != 0 &&
+                                        endCycles[timer] <= reloadWriteCycle[timer] + 1u)
+                                       ? prevTmCntL[timer] : tmCntL[timer];
                 uint32_t span1 = (0x10000u - firstReload) << shifts[timer];
                 if (elapsed < span1) {
                     timers[timer] = uint16_t(firstReload + (elapsed >> shifts[timer]));
-                } else {
+                }
+                else {
                     elapsed -= span1;
                     uint32_t spanN = (0x10000u - tmCntL[timer]) << shifts[timer];
                     elapsed %= spanN;
                     timers[timer] = uint16_t(tmCntL[timer] + (elapsed >> shifts[timer]));
                 }
             }
-        } else {
+        }
+        else {
             timers[timer] = 0x10000 - ((endCycles[timer] - core->globalCycles) >> shifts[timer]);
         }
     }

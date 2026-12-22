@@ -25,7 +25,7 @@
 #include <vector>
 
 extern "C" {
-#include <tuxedo/thread.h>
+    #include <tuxedo/thread.h>
 }
 
 class Core;
@@ -37,10 +37,10 @@ struct ARCheat {
 };
 
 class ActionReplay {
-  public:
+public:
     std::vector<ARCheat> cheats;
 
-    ActionReplay(Core *core) : core(core) {}
+    ActionReplay(Core *core): core(core) {}
     void setPath(std::string path);
     void setFd(int fd);
 
@@ -48,7 +48,7 @@ class ActionReplay {
     bool saveCheats();
     void applyCheats();
 
-  private:
+private:
     Core *core;
     std::string path;
     int fd = -1;

@@ -24,7 +24,7 @@
 #include <atomic>
 
 extern "C" {
-#include <tuxedo/thread.h>
+    #include <tuxedo/thread.h>
 }
 
 #include "defines.h"
@@ -33,12 +33,7 @@ class Core;
 
 class Gpu {
     friend class ArmPpcJit;
-
-  public:
-    // Auto frameskip: leave the next frame unrendered (the host is behind real time).
-    // Armed now: vertex transform is skipped for the frame being submitted and rendering is skipped for the
-    // frame after it (geometry submitted in frame N is rendered in N+1, so both are dropped together).
-    void skipNextRender();
+public:
     Gpu(Core *core);
     ~Gpu();
 
@@ -46,10 +41,7 @@ class Gpu {
     void loadState(FILE *file);
 
     bool getFrame(uint32_t *out, bool gbaCrop);
-    void invalidate3D()
-    {
-        dirty3D |= BIT(0);
-    }
+    void invalidate3D() { dirty3D |= BIT(0); }
     struct Direct3DInfo {
         const void *tex3d = nullptr;
         const void *behindTex = nullptr;
@@ -79,11 +71,7 @@ class Gpu {
         uint32_t backdropRgb6 = 0;
     };
     // v1.112: finished DS frame written directly as two GX RGB565 (or RGB5A3 overlay) textures (4x4 tiles)
-    bool getFrameTex565(uint8_t *top, uint8_t *bottom, uint32_t *slotTopGen = nullptr, uint32_t *slotBotGen = nullptr,
-                        bool *topDirty = nullptr, bool *botDirty = nullptr, uint32_t *slotTopStrips = nullptr,
-                        uint32_t *slotBotStrips = nullptr, uint32_t *topDirtyRange = nullptr,
-                        uint32_t *botDirtyRange = nullptr, Direct3DInfo *direct3DOut = nullptr,
-                        DirectM5Info *directM5Out = nullptr);
+    bool getFrameTex565(uint8_t *top, uint8_t *bottom, uint32_t *slotTopGen = nullptr, uint32_t *slotBotGen = nullptr, bool *topDirty = nullptr, bool *botDirty = nullptr, uint32_t *slotTopStrips = nullptr, uint32_t *slotBotStrips = nullptr, uint32_t *topDirtyRange = nullptr, uint32_t *botDirtyRange = nullptr, Direct3DInfo *direct3DOut = nullptr, DirectM5Info *directM5Out = nullptr);
     void peekFrame(uint32_t *out); // current 2D output as ABGR8 (test harness)
 
     void gbaHblankDma();
@@ -92,37 +80,19 @@ class Gpu {
     void scanline256();
     void scanline355();
 
-    uint16_t readDispStat(bool cpu)
-    {
-        return dispStat[cpu];
-    }
-    uint16_t readVCount()
-    {
-        return vCount;
-    }
-    uint32_t readDispCapCnt()
-    {
-        return dispCapCnt;
-    }
-    bool captureMayRead()
-    {
-        return (dispCapCnt & (1u << 31)) != 0 || displayCapture;
-    } // v1.118
+    uint16_t readDispStat(bool cpu) { return dispStat[cpu]; }
+    uint16_t readVCount() { return vCount; }
+    uint32_t readDispCapCnt() { return dispCapCnt; }
+    bool captureMayRead() { return (dispCapCnt & (1u << 31)) != 0 || displayCapture; } // v1.118
     // A setting can change while a frame's worker is still winding down.
-    bool has2DWorker() const
-    {
-        return gpuThreadStack != nullptr;
-    }
-    uint16_t readPowCnt1()
-    {
-        return powCnt1;
-    }
+    bool has2DWorker() const { return gpuThreadStack != nullptr; }
+    uint16_t readPowCnt1() { return powCnt1; }
 
     void writeDispStat(bool cpu, uint16_t mask, uint16_t value);
     void writeDispCapCnt(uint32_t mask, uint32_t value);
     void writePowCnt1(uint16_t mask, uint16_t value);
 
-  private:
+private:
     friend class ArmPpcJit; // guarded MMIO fast path reads the live DISPSTAT field
     Core *core;
 
@@ -141,33 +111,21 @@ class Gpu {
     // and its large size() arithmetic on every deque block allocation.
     // Push/pop remain inside the existing Wii IRQ-protected regions.
     class FrameQueue {
-      public:
-        bool empty() const
-        {
-            return size() == 0;
-        }
-        unsigned size() const
-        {
-            return count.load(std::memory_order_relaxed);
-        }
-        Buffers &front()
-        {
-            return slots[head];
-        }
-        void push(const Buffers &v)
-        {
+    public:
+        bool empty() const { return size() == 0; }
+        unsigned size() const { return count.load(std::memory_order_relaxed); }
+        Buffers &front() { return slots[head]; }
+        void push(const Buffers &v) {
             const unsigned n = size();
             slots[(head + n) & 1u] = v;
             count.store(n + 1, std::memory_order_relaxed);
         }
-        void pop()
-        {
+        void pop() {
             const unsigned n = size();
             head = (head + 1) & 1u;
             count.store(n - 1, std::memory_order_relaxed);
         }
-
-      private:
+    private:
         Buffers slots[2]{};
         unsigned head = 0;
         std::atomic<unsigned> count{0};
@@ -203,28 +161,26 @@ class Gpu {
 
 
 namespace NoodsGx {
-inline uint16_t paletteRgb5A3(uint16_t ds, bool transparent)
-{
-    return transparent ? 0 : (uint16_t)(0x8000u | ((ds & 31u) << 10) | (ds & 0x3E0u) | ((ds >> 10) & 31u));
+inline uint16_t paletteRgb5A3(uint16_t ds, bool transparent) {
+    return transparent ? 0 : (uint16_t)(0x8000u | ((ds & 31u) << 10) |
+                                      (ds & 0x3E0u) | ((ds >> 10) & 31u));
 }
-inline void packPalette(const uint8_t *src, uint8_t *dst, unsigned entries, bool trans0)
-{
+inline void packPalette(const uint8_t *src, uint8_t *dst, unsigned entries, bool trans0) {
     for (unsigned i = 0; i < entries; ++i) {
-        const uint16_t v = paletteRgb5A3((uint16_t)(src[i * 2] | (src[i * 2 + 1] << 8)), trans0 && i == 0);
-        dst[i * 2] = v >> 8;
-        dst[i * 2 + 1] = v;
+        const uint16_t v = paletteRgb5A3((uint16_t)(src[i*2] | (src[i*2+1] << 8)), trans0 && i == 0);
+        dst[i*2] = v >> 8; dst[i*2+1] = v;
     }
 }
-inline void packIndices(const uint8_t *src, uint8_t *dst, unsigned w, unsigned h, unsigned fmt)
-{
+inline void packIndices(const uint8_t *src, uint8_t *dst, unsigned w, unsigned h, unsigned fmt) {
     const unsigned shift = fmt == 2 ? 2 : (fmt == 3 ? 1 : 0);
     const unsigned bits = 8u >> shift, mask = (1u << bits) - 1u;
     for (unsigned ty = 0; ty < h; ty += 4)
         for (unsigned tx = 0; tx < w; tx += 8)
             for (unsigned y = 0; y < 4; ++y)
                 for (unsigned x = 0; x < 8; ++x) {
-                    const unsigned pos = (ty + y) * w + tx + x;
-                    *dst++ = (src[pos >> shift] >> ((pos & ((1u << shift) - 1u)) * bits)) & mask;
+                    const unsigned pos = (ty+y)*w+tx+x;
+                    *dst++ = (src[pos >> shift] >> ((pos & ((1u << shift)-1u))*bits)) & mask;
                 }
 }
-} // namespace NoodsGx
+}
+

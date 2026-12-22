@@ -28,16 +28,13 @@ class Core;
 class HleBios;
 
 class Interpreter {
-  public:
+public:
     HleBios *bios = nullptr;
     uint32_t entryAddr = 0;
     uint8_t halted = 0;
 
     Interpreter(Core *core, bool arm7);
-    uint32_t *cyclesPtr()
-    {
-        return &cycles;
-    } // v1.106: inline GBA bus accounting
+    uint32_t *cyclesPtr() { return &cycles; } // v1.106: inline GBA bus accounting
     void saveState(FILE *file);
     void loadState(FILE *file);
 
@@ -68,18 +65,9 @@ class Interpreter {
     void sendInterrupt(int bit);
     void interrupt();
 
-    bool isThumb()
-    {
-        return cpsr & BIT(5);
-    }
-    bool isPrivileged() const
-    {
-        return (cpsr & 0x1F) != 0x10;
-    }
-    uint32_t getPC()
-    {
-        return *registers[15];
-    }
+    bool isThumb() { return cpsr & BIT(5); }
+    bool isPrivileged() const { return (cpsr & 0x1F) != 0x10; }
+    uint32_t getPC() { return *registers[15]; }
     int handleHleIrq();
     int takeAbort(uint8_t vector, uint32_t lrVal);
     void advanceGbaCycles(int c);
@@ -95,22 +83,10 @@ class Interpreter {
     bool inGbaHaltSwi = false;
     bool irqFromHalt = false;
 
-    uint8_t readIme()
-    {
-        return ime;
-    }
-    uint32_t readIe()
-    {
-        return ie;
-    }
-    uint32_t readIrf()
-    {
-        return irf;
-    }
-    uint8_t readPostFlg()
-    {
-        return postFlg;
-    }
+    uint8_t readIme() { return ime; }
+    uint32_t readIe() { return ie; }
+    uint32_t readIrf() { return irf; }
+    uint8_t readPostFlg() { return postFlg; }
 
     void writeIme(uint8_t value);
     void writeIe(uint32_t mask, uint32_t value);
@@ -120,7 +96,7 @@ class Interpreter {
     friend struct NoodsTestHarness;
     friend class ArmPpcJit;
 
-  private:
+private:
     Core *core;
     bool arm7;
 

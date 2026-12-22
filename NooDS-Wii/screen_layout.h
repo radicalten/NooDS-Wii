@@ -21,7 +21,7 @@
 #pragma once
 
 class ScreenLayout {
-  public:
+public:
     static int screenPosition;
     static int screenRotation;
     static int screenArrangement;
