@@ -25,7 +25,7 @@
 // the Makefile is invoked with PROFILE=1; release builds contain no timing
 // reads or global counters.
 #ifdef NOODS_V180_PROFILE
-#include "wii_os.h"
+#include <tuxedo/ppc/clock.h>
 
 extern volatile uint64_t g_v180Profile[24];
 

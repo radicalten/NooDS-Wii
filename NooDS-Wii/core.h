@@ -24,7 +24,12 @@
 #include <string>
 #include <vector>
 
-#include "wii_os.h"
+extern "C" {
+#include <tuxedo/thread.h>
+#include <tuxedo/tick.h>
+#include <tuxedo/ppc/intrinsics.h>
+#include <tuxedo/ppc/clock.h>
+}
 
 #include "action_replay.h"
 #include "cartridge.h"

@@ -24,7 +24,9 @@
 #include <cstdio>
 #include <deque>
 
-#include "wii_os.h"
+extern "C" {
+#include <tuxedo/thread.h>
+}
 
 class Core;
 
@@ -159,6 +161,9 @@ class Spu {
     volatile uint32_t ringWrite = 0;
     volatile uint32_t ringRead = 0;
     uint32_t lastPopSample = 0;
+
+    KThrQueue waitQueue1; // emulator blocks here when audio ring is full
+    KThrQueue waitQueue2; // reserved
 
     // ---- GBA state ----
     int16_t gbaFrameSequencer = 0;

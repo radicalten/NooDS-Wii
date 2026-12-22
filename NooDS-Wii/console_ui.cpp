@@ -25,7 +25,10 @@
 #include <sys/stat.h>
 #include <gccore.h>
 
-#include "wii_os.h"
+extern "C" {
+#include <tuxedo/thread.h>
+#include <tuxedo/ppc/intrinsics.h>
+}
 
 #include "console_ui.h"
 #include "nds_icon.h"
@@ -64,6 +67,7 @@ KThread ConsoleUI::saveThreadObj;
 alignas(32) static uint8_t coreThreadStack[16384];
 alignas(32) static uint8_t saveThreadStack[16384];
 
+KThrQueue ConsoleUI::saveCondQueue;
 int ConsoleUI::fpsLimiterBackup = 0;
 
 int ConsoleUI::showFpsCounter = 0;
@@ -179,6 +183,8 @@ void ConsoleUI::initialize(int width, int height, std::string root, std::string 
     lineHeight = height / 480;
     basePath = curPath = root;
     changed = true;
+
+    memset(&saveCondQueue, 0, sizeof(saveCondQueue));
 }
 
 void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
@@ -1033,8 +1039,8 @@ void ConsoleUI::startCore()
     running = true;
     PPCIrqUnlockByMsr(st);
 
-    KThreadPrepare(&coreThreadObj, runCore, nullptr, coreThreadStack, sizeof(coreThreadStack), KTHR_MAIN_PRIO);
-    KThreadPrepare(&saveThreadObj, checkSave, nullptr, saveThreadStack, sizeof(saveThreadStack), KTHR_MAIN_PRIO + 1);
+    KThreadPrepare(&coreThreadObj, runCore, nullptr, coreThreadStack + sizeof(coreThreadStack), KTHR_MAIN_PRIO);
+    KThreadPrepare(&saveThreadObj, checkSave, nullptr, saveThreadStack + sizeof(saveThreadStack), KTHR_MAIN_PRIO + 1);
 
     KThreadResume(&coreThreadObj);
     KThreadResume(&saveThreadObj);
@@ -1051,6 +1057,7 @@ void ConsoleUI::stopCore()
     running = false;
     PPCIrqUnlockByMsr(st);
 
+    KThrQueueUnblockAllByValue(&saveCondQueue, 0);
 
     KThreadJoin(&coreThreadObj);
     KThreadJoin(&saveThreadObj);

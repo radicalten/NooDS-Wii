@@ -19,7 +19,7 @@
 */
 
 #include <algorithm>
-#include "wii_os.h"
+#include <tuxedo/thread.h>
 #include "core.h"
 
 #define MS_CYCLES 34418

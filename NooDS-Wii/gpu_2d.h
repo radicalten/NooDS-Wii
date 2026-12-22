@@ -445,7 +445,8 @@ static inline bool gbaAffineAllWindowsAllow(uint16_t winIn, uint16_t winOut, uin
 
 #include <cstdint>
 #ifdef NOODS_V180_PROFILE
-#include "wii_os.h"
+#include <tuxedo/ppc/clock.h>
+#include <tuxedo/ppc/intrinsics.h>
 extern uint64_t g_gx2dTicks[8];
 struct Gx2DProfileScope {
     unsigned index;

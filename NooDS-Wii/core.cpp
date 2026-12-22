@@ -25,7 +25,11 @@
 #include <malloc.h>
 #endif
 
-#include "wii_os.h"
+extern "C" {
+#include <tuxedo/thread.h>
+#include <tuxedo/ppc/intrinsics.h>
+#include <tuxedo/ppc/clock.h>
+}
 
 #include "core.h"
 
@@ -367,7 +371,6 @@ void Core::resetCycles()
     spu.wakeNdsSpu();
     divSqrt.resetCycles(globalCycles);
     cartridgeNds.resetCycles(globalCycles);
-    spi.resetCycles(globalCycles);
     const size_t n = events.size();
     for (size_t i = 0; i < n; i++)
         events[i].cycles = (events[i].cycles > globalCycles) ? (events[i].cycles - globalCycles) : 0;
