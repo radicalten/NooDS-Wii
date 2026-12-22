@@ -37,7 +37,7 @@ struct VramMapping {
 };
 
 class Memory {
-  public:
+public:
     // 32-bit address space, split into 4KB blocks
     alignas(32) uint8_t *readMap9A[0x100000] = {}; // eight entries to a cache line (updateVramMaps)
     uint8_t **readMap9B = nullptr;
@@ -47,14 +47,13 @@ class Memory {
     alignas(32) uint8_t *writeMap7[0x100000] = {};
 
     uint8_t palette[0x800] = {}; // 2KB palette
-    uint8_t oam[0x800] = {};     // 2KB OAM
-    uint32_t oamGen = 1;         // v1.123: bumped on every DS-side write to OAM (see Gpu2D::buildObjectLineDs)
-    uint32_t vramBgGen[2] = {1, 1};
-    uint32_t vramBgOtherGen[2] = {1, 1};
+    uint8_t oam[0x800] = {}; // 2KB OAM
+    uint32_t oamGen = 1; // v1.123: bumped on every DS-side write to OAM (see Gpu2D::buildObjectLineDs)
+    uint32_t vramBgGen[2] = { 1, 1 };
+    uint32_t vramBgOtherGen[2] = { 1, 1 };
     uint32_t vramBgSlot0Gen = 1;
     uint64_t engABgSlot0Dirty = 0;
-    FORCE_INLINE void markEngABgDirty(uint32_t addr, uint32_t len)
-    {
+    FORCE_INLINE void markEngABgDirty(uint32_t addr, uint32_t len) {
         vramBgGen[0]++;
         const uint32_t off = addr & 0x7FFFFu;
         if (off < 0x4000u) {
@@ -70,9 +69,9 @@ class Memory {
             vramBgOtherGen[0]++;
         }
     }
-    uint32_t vramObjGen[2] = {1, 1}; // bumped on 2D BG/OBJ VRAM writes or VRAM bank remaps
-    uint32_t palGen[2] = {1, 1};     // bumped on engine A/B palette writes
-    uint32_t oamEngGen[2] = {1, 1};  // bumped on engine A/B OAM writes
+        uint32_t vramObjGen[2] = { 1, 1 }; // bumped on 2D BG/OBJ VRAM writes or VRAM bank remaps
+    uint32_t palGen[2] = { 1, 1 };    // bumped on engine A/B palette writes
+    uint32_t oamEngGen[2] = { 1, 1 }; // bumped on engine A/B OAM writes
     uint8_t *engAExtPal[5] = {};
     uint8_t *engBExtPal[5] = {};
     uint8_t *tex3D[4] = {};
@@ -90,38 +89,15 @@ class Memory {
 
     void updateMap9(uint32_t start, uint32_t end, bool tcm = false);
     void updateMap7(uint32_t start, uint32_t end);
-    // Bank lists in effect before a VRAMCNT write; lets updateVramMaps touch only what changed
-    struct VramPrev {
-        const VramMapping *engABg, *engBBg, *engAObj, *engBObj, *lcdc, *vram7;
-    };
-    void updateVramMaps(const VramPrev *prev = nullptr);
-    // The 0x06000000-0x06FFFFFF page tables were last filled by updateVramMaps (cleared by
-    // updateMap9 / updateMap7 over that range), so they match the previous bank lists
-    bool vramMaps9Fast = false, vramMaps7Fast = false;
+    void updateVramMaps();
     void updateVram();
 
-    void setGbaBiosOpenBus(uint32_t val)
-    {
-        gbaBiosOpenBus = val;
-    }
-    void setGbaDmaLatch(uint32_t val)
-    {
-        gbaDmaOpenBus = val;
-        gbaDmaOpenBusActive = true;
-    }
-    void clearGbaDmaOpenBus()
-    {
-        gbaDmaOpenBusActive = false;
-    }
+    void setGbaBiosOpenBus(uint32_t val) { gbaBiosOpenBus = val; }
+    void setGbaDmaLatch(uint32_t val) { gbaDmaOpenBus = val; gbaDmaOpenBusActive = true; }
+    void clearGbaDmaOpenBus() { gbaDmaOpenBusActive = false; }
     void completeGbaSioTransfer();
-    uint16_t getWaitCnt() const
-    {
-        return gbaWaitCnt;
-    }
-    uint8_t *gbaOamData()
-    {
-        return oam;
-    } // v1.106: GBA DMA fast path (OAM is 1 KB, mirrored)
+    uint16_t getWaitCnt() const { return gbaWaitCnt; }
+    uint8_t *gbaOamData() { return oam; } // v1.106: GBA DMA fast path (OAM is 1 KB, mirrored)
     bool mpuDataCheckActive = false;
     bool gbaModeCached = false;
     bool gbaCpuExecActive = false;
@@ -131,8 +107,7 @@ class Memory {
     // prefetcher is idle) costs one cycle and touches nothing else, so it is accounted inline.
     GbaBus *gbaBusFast = nullptr;
     uint32_t *gbaCyclesFast = nullptr, *gbaGlobalFast = nullptr;
-    FORCE_INLINE void gbaDataAccess(uint32_t address, uint32_t sizeBytes, bool isLoad)
-    {
+    FORCE_INLINE void gbaDataAccess(uint32_t address, uint32_t sizeBytes, bool isLoad) {
         GbaBus &bus = *gbaBusFast;
         const uint32_t region = address >> 24;
         if (__builtin_expect(!bus.active && region < 8 && ((0x9Bu >> region) & 1), 1)) {
@@ -152,7 +127,7 @@ class Memory {
     friend struct NoodsTestHarness;
     friend class ArmPpcJit;
 
-  private:
+private:
     Core *core;
     uint32_t gbaBiosAddr = 0;
     uint32_t gbaBiosOpenBus = 0xE129F000u;
@@ -185,26 +160,26 @@ class Memory {
     // Keep all page-mapped storage word-aligned for Broadway's byte-reversed
     // halfword/word bus accesses. The mapped arrays below have 4-byte sizes.
     alignas(4) uint8_t bios9[0x8000] = {}; // 32KB ARM9 BIOS
-    uint8_t bios7[0x4000] = {};            // 16KB ARM7 BIOS
-    uint8_t gbaBios[0x4000] = {};          // 16KB GBA BIOS
+    uint8_t bios7[0x4000] = {}; // 16KB ARM7 BIOS
+    uint8_t gbaBios[0x4000] = {}; // 16KB GBA BIOS
 
     uint8_t *ram = nullptr; // Dynamically sized main RAM (256KB GBA / 4MB NDS / 16MB DSi)
     size_t ramAllocBytes = 0;
-    uint8_t wram[0x8000] = {};     // 32KB shared WRAM
+    uint8_t wram[0x8000] = {}; // 32KB shared WRAM
     uint8_t instrTcm[0x8000] = {}; // 32KB instruction TCM
-    uint8_t dataTcm[0x4000] = {};  // 16KB data TCM
-    uint8_t wram7[0x10000] = {};   // 64KB ARM7 WRAM
-    uint8_t wifiRam[0x2000]{};     // 8KB WiFi RAM
+    uint8_t dataTcm[0x4000] = {}; // 16KB data TCM
+    uint8_t wram7[0x10000] = {}; // 64KB ARM7 WRAM
+    uint8_t wifiRam[0x2000] {}; // 8KB WiFi RAM
 
     uint8_t vramA[0x20000] = {}; // 128KB VRAM block A
     uint8_t vramB[0x20000] = {}; // 128KB VRAM block B
     uint8_t vramC[0x20000] = {}; // 128KB VRAM block C
     uint8_t vramD[0x20000] = {}; // 128KB VRAM block D
     uint8_t vramE[0x10000] = {}; // 64KB VRAM block E
-    uint8_t vramF[0x4000] = {};  // 16KB VRAM block F
-    uint8_t vramG[0x4000] = {};  // 16KB VRAM block G
-    uint8_t vramH[0x8000] = {};  // 32KB VRAM block H
-    uint8_t vramI[0x4000] = {};  // 16KB VRAM block I
+    uint8_t vramF[0x4000] = {}; // 16KB VRAM block F
+    uint8_t vramG[0x4000] = {}; // 16KB VRAM block G
+    uint8_t vramH[0x8000] = {}; // 32KB VRAM block H
+    uint8_t vramI[0x4000] = {}; // 16KB VRAM block I
 
     VramMapping engABg[32];
     VramMapping engBBg[8];
@@ -229,26 +204,11 @@ class Memory {
     template <typename T> void ioWrite7(uint32_t address, T value);
     template <typename T> void ioWriteGba(uint32_t address, T value);
 
-    uint32_t readDmaFill(int channel)
-    {
-        return dmaFill[channel];
-    }
-    uint8_t readVramCnt(int block)
-    {
-        return vramCnt[block];
-    }
-    uint8_t readVramStat()
-    {
-        return vramStat;
-    }
-    uint8_t readWramCnt()
-    {
-        return wramCnt;
-    }
-    uint8_t readHaltCnt()
-    {
-        return haltCnt;
-    }
+    uint32_t readDmaFill(int channel) { return dmaFill[channel]; }
+    uint8_t readVramCnt(int block) { return vramCnt[block]; }
+    uint8_t readVramStat() { return vramStat; }
+    uint8_t readWramCnt() { return wramCnt; }
+    uint8_t readHaltCnt() { return haltCnt; }
 
     void writeDmaFill(int channel, uint32_t mask, uint32_t value);
     void writeVramCnt(int index, uint8_t value);
@@ -260,12 +220,13 @@ class Memory {
 template uint8_t Memory::read(bool arm7, uint32_t address, bool tcm);
 template uint16_t Memory::read(bool arm7, uint32_t address, bool tcm);
 template uint32_t Memory::read(bool arm7, uint32_t address, bool tcm);
-template <typename T> FORCE_INLINE T Memory::read(bool arm7, uint32_t address, bool tcm)
-{
+template <typename T> FORCE_INLINE T Memory::read(bool arm7, uint32_t address, bool tcm) {
     if (!arm7 && __builtin_expect(mpuDataCheckActive, 0)) {
-        if (handleMpuDataAbort(address, false)) return 0;
+        if (handleMpuDataAbort(address, false))
+            return 0;
     }
-    if (arm7 && gbaCpuExecActive) gbaDataAccess(address, sizeof(T), true);
+    if (arm7 && gbaCpuExecActive)
+        gbaDataAccess(address, sizeof(T), true);
     // Look up a pointer to readable memory and read a value from it LSB-first
     uint8_t **readMap = arm7 ? readMap7 : (tcm ? readMap9A : readMap9B);
     if (uint8_t *data = readMap[address >> 12]) {
@@ -301,12 +262,13 @@ template <typename T> FORCE_INLINE T Memory::read(bool arm7, uint32_t address, b
 template void Memory::write(bool arm7, uint32_t address, uint8_t value, bool tcm);
 template void Memory::write(bool arm7, uint32_t address, uint16_t value, bool tcm);
 template void Memory::write(bool arm7, uint32_t address, uint32_t value, bool tcm);
-template <typename T> FORCE_INLINE void Memory::write(bool arm7, uint32_t address, T value, bool tcm)
-{
+template <typename T> FORCE_INLINE void Memory::write(bool arm7, uint32_t address, T value, bool tcm) {
     if (!arm7 && __builtin_expect(mpuDataCheckActive, 0)) {
-        if (handleMpuDataAbort(address, true)) return;
+        if (handleMpuDataAbort(address, true))
+            return;
     }
-    if (arm7 && gbaCpuExecActive) gbaDataAccess(address, sizeof(T), false);
+    if (arm7 && gbaCpuExecActive)
+        gbaDataAccess(address, sizeof(T), false);
     if constexpr (sizeof(T) == 1) {
         if (arm7 && gbaModeCached && (address >> 24) == 6) {
             writeFallback<uint8_t>(arm7, address, value);
@@ -353,15 +315,12 @@ template <typename T> FORCE_INLINE void Memory::write(bool arm7, uint32_t addres
 // Only ATTR0/ATTR1 determine scanline membership. ATTR2 and affine-matrix
 // writes are reread when building the line list and do not invalidate masks.
 namespace GbaObjMask {
-inline bool changesMembership(const uint8_t *oam, uint32_t address, uint32_t value, unsigned bytes)
-{
-    const unsigned off = address & (bytes == 4 ? 0x3FCu : 0x3FEu);
-    if (bytes == 1 || (off & 4u)) return false;
-    uint32_t old = uint32_t(oam[off]) | (uint32_t(oam[off + 1]) << 8);
-    if (bytes == 4)
-        old |= (uint32_t(oam[off + 2]) << 16) | (uint32_t(oam[off + 3]) << 24);
-    else
-        value &= 0xFFFFu;
-    return old != value;
+inline bool changesMembership(const uint8_t *oam, uint32_t address, uint32_t value, unsigned bytes) {
+    const unsigned off=address & (bytes==4 ? 0x3FCu : 0x3FEu);
+    if (bytes==1 || (off&4u)) return false;
+    uint32_t old=uint32_t(oam[off])|(uint32_t(oam[off+1])<<8);
+    if (bytes==4) old|=(uint32_t(oam[off+2])<<16)|(uint32_t(oam[off+3])<<24);
+    else value &= 0xFFFFu;
+    return old!=value;
 }
-} // namespace GbaObjMask
+}

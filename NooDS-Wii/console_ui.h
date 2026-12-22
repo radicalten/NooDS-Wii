@@ -29,7 +29,7 @@
 #include "defines.h"
 
 extern "C" {
-#include <tuxedo/thread.h>
+    #include <tuxedo/thread.h>
 }
 
 enum MenuInputs {
@@ -56,7 +56,8 @@ struct MenuTouch {
     bool pressed;
     float x, y;
 
-    MenuTouch(bool pressed, float x, float y) : pressed(pressed), x(x), y(y) {}
+    MenuTouch(bool pressed, float x, float y):
+        pressed(pressed), x(x), y(y) {}
 };
 
 struct MenuItem {
@@ -66,18 +67,15 @@ struct MenuItem {
     uint8_t iconSize;
     bool header;
 
-    MenuItem(std::string name, std::string setting = "", void *iconTex = nullptr, uint8_t iconSize = 0)
-        : name(name), setting(setting), iconTex(iconTex), iconSize(iconSize), header(false)
-    {}
-    MenuItem(std::string name, bool header) : name(name), setting(""), iconTex(nullptr), iconSize(0), header(header) {}
-    bool operator<(const MenuItem &item)
-    {
-        return (name < item.name);
-    }
+    MenuItem(std::string name, std::string setting = "", void *iconTex = nullptr, uint8_t iconSize = 0):
+        name(name), setting(setting), iconTex(iconTex), iconSize(iconSize), header(false) {}
+    MenuItem(std::string name, bool header):
+        name(name), setting(""), iconTex(nullptr), iconSize(0), header(header) {}
+    bool operator<(const MenuItem &item) { return (name < item.name); }
 };
 
 class ConsoleUI {
-  public:
+public:
     static Core *core;
     static volatile uint8_t running;
     static uint32_t *framebuffer;
@@ -95,23 +93,26 @@ class ConsoleUI {
     static void endFrame();
     static void *createTexture(uint32_t *data, int width, int height);
     static void destroyTexture(void *texture);
-    static void drawTexture(void *texture, float tx, float ty, float tw, float th, float x, float y, float w, float h,
-                            bool filter = true, int rotation = 0, uint32_t color = 0xFFFFFFFF);
+    static void drawTexture(void *texture, float tx, float ty, float tw, float th,
+        float x, float y, float w, float h, bool filter = true, int rotation = 0,
+        uint32_t color = 0xFFFFFFFF);
     static uint32_t getInputHeld();
     static MenuTouch getInputTouch();
 
-    static void drawRectangle(float x, float y, float w, float h, uint32_t color = 0xFFFFFFFF);
-    static void drawString(std::string string, float x, float y, float size, uint32_t color = 0xFFFFFFFF,
-                           bool alignRight = false);
+    static void drawRectangle(float x, float y, float w, float h,
+        uint32_t color = 0xFFFFFFFF);
+    static void drawString(std::string string, float x, float y,
+        float size, uint32_t color = 0xFFFFFFFF, bool alignRight = false);
 
     static uint32_t getInputPress();
 
     static void initialize(int width, int height, std::string root, std::string prefix);
-    static void mainLoop(MenuTouch (*specialTouch)() = nullptr, ScreenLayout *touchLayout = nullptr);
+    static void mainLoop(MenuTouch (*specialTouch)() = nullptr,
+        ScreenLayout *touchLayout = nullptr);
     static int setPath(std::string path);
     static void fileBrowser();
 
-  private:
+private:
     static void *fileTextures[2];
     static void *folderTextures[2];
     static void *fontTexture;
@@ -138,8 +139,8 @@ class ConsoleUI {
     static void *bmpToTexture(uint8_t *bmp);
     static int stringWidth(std::string &string);
 
-    static uint32_t menu(std::string title, std::vector<MenuItem> &items, int &index, std::string actionX = "",
-                         std::string actionPlus = "");
+    static uint32_t menu(std::string title, std::vector<MenuItem> &items,
+        int &index, std::string actionX = "", std::string actionPlus = "");
     static uint32_t message(std::string title, std::string text, int type = 0);
 
     static void settingsMenu();

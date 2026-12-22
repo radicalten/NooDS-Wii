@@ -26,24 +26,21 @@
 class Core;
 
 class Timers {
-  public:
-    Timers(Core *core, bool arm7) : core(core), arm7(arm7) {}
+public:
+    Timers(Core *core, bool arm7): core(core), arm7(arm7) {}
     void saveState(FILE *file);
     void loadState(FILE *file);
 
     void resetCycles();
     void overflow(int timer);
 
-    uint16_t readTmCntH(int timer)
-    {
-        return tmCntH[timer];
-    }
+    uint16_t readTmCntH(int timer) { return tmCntH[timer]; }
     uint16_t readTmCntL(int timer);
 
     void writeTmCntL(int timer, uint16_t mask, uint16_t value);
     void writeTmCntH(int timer, uint16_t mask, uint16_t value);
 
-  private:
+private:
     Core *core;
     bool arm7;
 

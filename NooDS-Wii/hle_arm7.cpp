@@ -20,30 +20,26 @@
 
 #include "core.h"
 
-void HleArm7::init()
-{
+void HleArm7::init() {
     // Permanently halt the ARM7 and set initial IPC state
     core->interpreter[1].halt(2);
     core->ipc.writeIpcSync(1, -1, 0x700);
     core->ipc.writeIpcFifoCnt(1, -1, 0x8000);
 }
 
-void HleArm7::saveState(FILE *file)
-{
+void HleArm7::saveState(FILE *file) {
     // Write state data to the file
     fwrite(&inited, 1, sizeof(inited), file);
     fwrite(&autoTouch, 1, sizeof(autoTouch), file);
 }
 
-void HleArm7::loadState(FILE *file)
-{
+void HleArm7::loadState(FILE *file) {
     // Read state data from the file
     fread(&inited, 1, sizeof(inited), file);
     fread(&autoTouch, 1, sizeof(autoTouch), file);
 }
 
-void HleArm7::ipcSync(uint8_t value)
-{
+void HleArm7::ipcSync(uint8_t value) {
     // Catch unhandled HLE IPC sync requests
     if (inited) {
         LOG_CRIT("Unhandled HLE IPC sync sent after initialization\n");
@@ -51,23 +47,24 @@ void HleArm7::ipcSync(uint8_t value)
     }
 
     // During init, decrement the sync value and send it back
-    if (value > 0) return core->ipc.writeIpcSync(1, -1, (value - 1) << 8);
+    if (value > 0)
+        return core->ipc.writeIpcSync(1, -1, (value - 1) << 8);
 
     // Set subsystem init flags and finish the init process
     core->memory.write<uint32_t>(1, 0x27FFF8C, 0x3FFF0);
     inited = true;
 }
 
-void HleArm7::ipcFifo(uint32_t value)
-{
+void HleArm7::ipcFifo(uint32_t value) {
     // Handle FIFO commands based on the subsystem tag
     if (!inited) return;
     switch (value & 0x1F) { // Subsystem
-    case 0x6:               // Touch screen
+    case 0x6: // Touch screen
         // Poll touch input manually or enable auto-polling
         if ((value & 0xC0000000) == 0xC0000000) {
             pollTouch(value | BIT(21));
-        } else if ((value & 0xC0000000) == 0x40000000) {
+        }
+        else if ((value & 0xC0000000) == 0x40000000) {
             autoTouch = (value & BIT(22));
             pollTouch(0xC0204006);
         }
@@ -80,21 +77,20 @@ void HleArm7::ipcFifo(uint32_t value)
     }
 }
 
-void HleArm7::runFrame()
-{
+void HleArm7::runFrame() {
     // Automatically poll extra keys and touch if enabled
     if (!inited) return;
     core->memory.write<uint16_t>(1, 0x27FFFA8, (core->input.readExtKeyIn() & 0xB) << 10);
     if (autoTouch) pollTouch(0xC0240006);
 }
 
-void HleArm7::pollTouch(uint32_t value)
-{
+void HleArm7::pollTouch(uint32_t value) {
     // Update touch values in shared memory and send a FIFO reply
     if (core->input.readExtKeyIn() & BIT(6)) { // Released
         core->memory.write<uint16_t>(1, 0x27FFFAA, 0x000);
         core->memory.write<uint16_t>(1, 0x27FFFAC, 0x600);
-    } else { // Pressed
+    }
+    else { // Pressed
         core->memory.write<uint16_t>(1, 0x27FFFAA, (core->spi.touchX >> 0));
         core->memory.write<uint16_t>(1, 0x27FFFAC, (core->spi.touchY >> 4) | 0x100);
     }

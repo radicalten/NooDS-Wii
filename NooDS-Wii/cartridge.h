@@ -27,16 +27,22 @@
 #include "defines.h"
 
 extern "C" {
-#include <tuxedo/thread.h>
+    #include <tuxedo/thread.h>
 }
 
 class Core;
 
-enum NdsCmdMode { CMD_NONE = 0, CMD_HEADER, CMD_CHIP, CMD_SECURE, CMD_DATA };
+enum NdsCmdMode {
+    CMD_NONE = 0,
+    CMD_HEADER,
+    CMD_CHIP,
+    CMD_SECURE,
+    CMD_DATA
+};
 
 class Cartridge {
-  public:
-    Cartridge(Core *core) : core(core) {}
+public:
+    Cartridge(Core *core): core(core) {}
     virtual ~Cartridge();
 
     bool setRom(std::string romPath, int romFd = -1, int saveFd = -1, int stateFd = -1, int cheatFd = -1);
@@ -45,27 +51,17 @@ class Cartridge {
     void trimRom();
     void resizeSave(int newSize, bool dirty = true);
 
-    int getRomSize()
-    {
-        return romSize;
-    }
-    int getSaveSize()
-    {
-        return saveSize;
-    }
+    int getRomSize() { return romSize; }
+    int getSaveSize() { return saveSize; }
 
-  protected:
+protected:
     Core *core;
 
     FILE *romFile = nullptr;
     uint8_t *rom = nullptr, *save = nullptr;
-    // ROM slots for loadRomSection: card commands fetch small blocks, and one file read per block is slow on an SD
-    // card
-    static constexpr int kRomSlots = 8;
-    static constexpr size_t kRomSlotBytes = 16 * 1024;
+    // Read-ahead for loadRomSection: card commands fetch small blocks, and one file read per block is slow on an SD card
     uint8_t *romCache = nullptr;
-    size_t romSlotOff[kRomSlots] = {}, romSlotLen[kRomSlots] = {};
-    uint32_t romSlotUse[kRomSlots] = {}, romSlotClock = 0;
+    size_t romCacheOff = 0, romCacheLen = 0;
     int romSize = 0, saveSize = -1;
     bool saveDirty = false;
 
@@ -75,50 +71,29 @@ class Cartridge {
     virtual bool loadRom();
     void loadRomSection(size_t offset, size_t size);
 
-  private:
+private:
     std::string romPath, savePath;
     int romFd = -1, saveFd = -1;
 };
 
-class CartridgeNds : public Cartridge {
+class CartridgeNds: public Cartridge {
     friend class ArmPpcJit;
-    friend class ArmPpcJit;
-
-  public:
-    CartridgeNds(Core *core) : Cartridge(core) {}
+public:
+    CartridgeNds(Core *core): Cartridge(core) {}
     void saveState(FILE *file);
     void loadState(FILE *file);
 
     void directBoot();
     void wordReady(bool cpu);
 
-    uint16_t readAuxSpiCnt(bool cpu)
-    {
-        return auxSpiCnt[cpu];
-    }
-    uint8_t readAuxSpiData(bool cpu)
-    {
-        return auxSpiData[cpu];
-    }
-    uint32_t readRomCtrl(bool cpu)
-    {
-        syncWordReady(cpu);
-        return romCtrl[cpu];
-    }
-    // "Word ready" without a scheduler event: when no DMA channel waits for the cart, the ready bit is derived from
-    // the time it is read at. That keeps the event queue (and the JIT block it would end) out of every word poll.
+    uint16_t readAuxSpiCnt(bool cpu) { return auxSpiCnt[cpu]; }
+    uint8_t readAuxSpiData(bool cpu) { return auxSpiData[cpu]; }
+    uint32_t readRomCtrl(bool cpu) { syncWordReady(cpu); return romCtrl[cpu]; }
+    uint32_t readRomDataIn(bool cpu);
     void armWordReady(bool cpu);
-    // Cycle at which the next word of a CPU-polled transfer becomes ready, when that is pending (see armWordReady)
-    bool pendingWordAt(bool cpu, uint32_t &at) const
-    {
-        if (!lazyPending[cpu]) return false;
-        at = lazyAt[cpu];
-        return true;
-    }
     void syncWordReady(bool cpu);
     void materializeWordReady(bool cpu);
     void resetCycles(uint32_t base);
-    uint32_t readRomDataIn(bool cpu);
 
     void writeAuxSpiCnt(bool cpu, uint16_t mask, uint16_t value);
     void writeAuxSpiData(bool cpu, uint8_t value);
@@ -126,7 +101,7 @@ class CartridgeNds : public Cartridge {
     void writeRomCmdOutL(bool cpu, uint32_t mask, uint32_t value);
     void writeRomCmdOutH(bool cpu, uint32_t mask, uint32_t value);
 
-  private:
+private:
     uint32_t romCode = 0;
     bool romEncrypted = false;
     NdsCmdMode cmdMode = CMD_NONE;
@@ -158,14 +133,14 @@ class CartridgeNds : public Cartridge {
     void applyKeycode();
 };
 
-class CartridgeGba : public Cartridge {
-  public:
+class CartridgeGba: public Cartridge {
+public:
     static constexpr uint32_t GBA_BANK_SHIFT = 18; // 256 KiB per bank across MEM2 + MEM1 (zero arena-boundary waste!)
-    static constexpr uint32_t GBA_BANK_SIZE = 1u << GBA_BANK_SHIFT;
-    static constexpr uint32_t GBA_BANK_MASK = GBA_BANK_SIZE - 1u;
-    static constexpr size_t GBA_MAX_BANKS = 128; // 128 x 256 KiB = full 32 MiB GBA address space
+    static constexpr uint32_t GBA_BANK_SIZE  = 1u << GBA_BANK_SHIFT;
+    static constexpr uint32_t GBA_BANK_MASK  = GBA_BANK_SIZE - 1u;
+    static constexpr size_t   GBA_MAX_BANKS  = 128; // 128 x 256 KiB = full 32 MiB GBA address space
 
-    CartridgeGba(Core *core) : Cartridge(core) {}
+    CartridgeGba(Core *core): Cartridge(core) {}
     ~CartridgeGba() override;
     void saveState(FILE *file);
     void loadState(FILE *file);
@@ -179,7 +154,7 @@ class CartridgeGba : public Cartridge {
     uint8_t sramRead(uint32_t address);
     void sramWrite(uint32_t address, uint8_t value);
 
-  private:
+private:
     uint8_t *gbaBanks[GBA_MAX_BANKS] = {};
 
     uint8_t eepromCount = 0;
@@ -197,16 +172,13 @@ class CartridgeGba : public Cartridge {
     virtual bool loadRom();
 };
 
-FORCE_INLINE uint8_t *CartridgeGba::getRom(uint32_t address)
-{
+FORCE_INLINE uint8_t *CartridgeGba::getRom(uint32_t address) {
     address &= romMask;
     if (address >= (uint32_t)romSize) return nullptr;
     uint8_t *bank = gbaBanks[address >> GBA_BANK_SHIFT];
     return bank ? &bank[address & GBA_BANK_MASK] : nullptr;
 }
 
-FORCE_INLINE bool CartridgeGba::isEeprom(uint32_t address)
-{
-    return (saveSize == -1 || saveSize == 0x200 || saveSize == 0x2000) &&
-           (romSize <= 0x1000000 || address >= 0x0DFFFF00);
+FORCE_INLINE bool CartridgeGba::isEeprom(uint32_t address) {
+    return (saveSize == -1 || saveSize == 0x200 || saveSize == 0x2000) && (romSize <= 0x1000000 || address >= 0x0DFFFF00);
 }

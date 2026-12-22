@@ -26,8 +26,8 @@
 class Core;
 
 class HleArm7 {
-  public:
-    HleArm7(Core *core) : core(core) {}
+public:
+    HleArm7(Core *core): core(core) {}
     void init();
 
     void saveState(FILE *file);
@@ -37,7 +37,7 @@ class HleArm7 {
     void ipcFifo(uint32_t value);
     void runFrame();
 
-  private:
+private:
     Core *core;
     bool inited = false;
     bool autoTouch = false;
